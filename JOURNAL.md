@@ -90,3 +90,28 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
   rust1 > 60 s sur la parité → rustdeep sauté à tort → hints → échec). **Pré-semis sur
   rustdeep uniquement** : parité 64.8 s PROUVÉ coût 5 (solo, vs 472 s CI), avg_floor 53.4 s.
 - **Verdict** : ADOPTÉ si CI vert avec coûts identiques et mur en baisse.
+
+---
+
+## Itération 5 — RÉSULTAT CI : ADOPTÉ
+
+- **CI** : run 47791297738 — full **success, mur 4 min 11 s** (baseline 20.6 min, it3 8.4 min).
+- **Détail** : parity 207.9 s (coût 5 ✓ rustdeep), popcount 199.7 s (coût 11 ✓ hints),
+  avg_floor 168.8 s (coût 4 ✓ **rust1** — le retry sans dédup a trouvé la solution en CI),
+  mul45 38.6 s (coût 4 ✓), les 5 autres ≤ 2.2 s. **9/9 PROVED, coûts identiques.**
+- Somme séquentielle : 2964.7 → 1109.0 (it3) → **621.4 s**. **Verdict : ADOPTÉ.**
+
+---
+
+## Itération 6 — Budget nœuds stage1 + retry à budget plein + ordonnancement LPT
+
+- **Hypothèses** : (a) rust1 sur popcount brûle ~111 s pour rien (le coût 11 est hors
+  de portée du coût ≤ 4) — un `--node-budget 60M` en pass 1 coupe ce burn, et le burn
+  réduit (~54 s mesuré) reste > seuil de skip rustdeep (45 s) ; (b) le retry sans dédup
+  garde le budget complet 120M (mesuré : avg_floor trouve encore à 53.2 s) ; (c) LPT :
+  lancer les benchmarks les plus lourds d'abord (durées du run précédent via
+  `v12_results.json`, repli = coût IR décroissant) réduit le mur du run parallèle.
+- **Mesures locales** : mul45 c4 b60M → CAND 9.5 s (pas de régression) ; popcount c4
+  b60M → NOCAND 53.8 s (> 45 s : le skip rustdeep se déclenche toujours) ;
+  avg_floor c4 b60M → CAND coût 4 en 53.2 s (retry à 120M intact).
+- **Verdict** : ADOPTÉ (CI en cours) — commit `[full]` pour validation CI.

@@ -319,7 +319,8 @@ fn root_ok(op: Op, inst: Inst, n_base: usize, n_inputs: usize, kz: &[u64; MAX_RE
 // tirées via un compteur atomique partagé par available_parallelism() threads.
 fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
-             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH], use_seen: bool) -> Option<usize> {
+             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH], use_seen: bool,
+             node_budget: u64) -> Option<usize> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ALL.iter() {
         if op.cost() > m { continue; }
@@ -364,7 +365,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
         let consts: Vec<u64> = consts.to_vec();
         handles.push(thread::spawn(move || {
             let mut seen: HashMap<u64, usize> = HashMap::with_capacity(1 << 16);
-            let mut budget: u64 = NODE_BUDGET;
+            let mut budget: u64 = node_budget;
             for r in 0..n_base { seen.insert(hash_vec(&base[r]), 0); }
             let mut regs = base;
             let mut kz = bkz; let mut ko = bko;
@@ -454,6 +455,7 @@ fn main() {
     let mut consts: Vec<u64> = Vec::new();
     let mut tz: u64 = 0; let mut to: u64 = 0;
     let mut known_cost: usize = usize::MAX;
+    let mut node_budget: u64 = NODE_BUDGET;
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--cex" && i + 1 < args.len() {
@@ -467,6 +469,8 @@ fn main() {
             // constantes passées par Python : source unique (bugs 5, 24)
             consts.push(u64::from_str_radix(args[i + 1].trim_start_matches("0x"), 16).unwrap_or(0));
             i += 2;
+        } else if args[i] == "--node-budget" && i + 1 < args.len() {
+            node_budget = args[i + 1].parse().unwrap_or(NODE_BUDGET); i += 2;
         } else if args[i] == "--known-cost" && i + 1 < args.len() {
             known_cost = args[i + 1].parse().unwrap_or(usize::MAX); i += 2;
         } else if args[i] == "--kbz" && i + 1 < args.len() {
@@ -527,7 +531,8 @@ fn main() {
     for m in 1..=max_cost {
         let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
         if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                    &target, target_hash, tz, to, &consts, &mut prog, true) {
+                                    &target, target_hash, tz, to, &consts, &mut prog, true,
+                                    node_budget) {
             best = Some((m, prog)); break;
         }
     }
@@ -537,7 +542,8 @@ fn main() {
         for m in 1..=max_cost {
             let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
             if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                        &target, target_hash, tz, to, &consts, &mut prog, false) {
+                                        &target, target_hash, tz, to, &consts, &mut prog, false,
+                                        NODE_BUDGET) {
                 best = Some((m, prog)); break;
             }
         }
@@ -1475,12 +1481,15 @@ def compile_rust():
         raise RuntimeError("Compilation Rust échouée :\n" + r.stderr[-2000:])
     return rust_bin
 
-def run_rust_engine(rust_bin, bench, max_cost, cexs, timeout=900, known_cost=None):
+def run_rust_engine(rust_bin, bench, max_cost, cexs, timeout=900, known_cost=None,
+                    node_budget=None):
     spec = BENCHMARKS[bench]
     args = [bench, str(max_cost),
             "--kbz", f"0x{spec['kb'][0]:x}", "--kbo", f"0x{spec['kb'][1]:x}"]
     if known_cost is not None:
         args += ["--known-cost", str(known_cost)]
+    if node_budget is not None:
+        args += ["--node-budget", str(node_budget)]
     for c in spec["consts"]:
         args += ["--const", f"0x{c:x}"]
     for (cx, cy) in cexs:
@@ -1517,7 +1526,8 @@ def cegis_bench(rust_bin, bench):
     si = 0
     hint = HINTS_IR.get(bench)
     known_cost = sum(op_cost(p[0]) for p in hint[1]) if hint else None
-    rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "60"))
+    rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "45"))
+    stage1_budget = int(os.environ.get("V12_NODE_BUDGET_STAGE1", "60000000"))
     rust1_seconds = 0.0
 
     rust1_seconds = [0.0]
@@ -1531,7 +1541,8 @@ def cegis_bench(rust_bin, bench):
         if stage == "rust1":
             t0 = time.time()
             cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs,
-                                             known_cost=known_cost)
+                                             known_cost=known_cost,
+                                             node_budget=stage1_budget)
             rust1_seconds[0] = time.time() - t0
             return (cand, cost, ir, consts, True)
         if stage == "rustdeep":
@@ -1673,13 +1684,25 @@ def _bench_proc(bench, rust_bin, out_q):
             dt = time.time() - t0
     out_q.put((bench, (result, dt, orig_cost, buf.getvalue())))
 
+def _lpt_key(bench):
+    """Ordonnancement LPT : les plus longs d'abord (durée du run précédent si
+    disponible, sinon coût IR de la spec comme proxy)."""
+    try:
+        with open("v12_results.json") as f:
+            prev = {r["bench"]: r.get("seconds", 0) for r in json.load(f)["results"]}
+        if bench in prev:
+            return prev[bench]
+    except (OSError, ValueError, KeyError):
+        pass
+    return sum(op_cost(p[0]) for p in BENCHMARKS[bench]["target_ir"])
+
 def _run_benches_parallel(rust_bin, max_workers):
     """Lance les benchmarks dans des sous-processus (fork, pas de pickling
     de code) avec un scheduler borné ; tolère les crashs (OOM) d'un enfant."""
     methods = multiprocessing.get_all_start_methods()
     ctx = multiprocessing.get_context("fork") if "fork" in methods else multiprocessing.get_context()
     out_q = ctx.Queue()
-    pending = list(BENCHMARKS)
+    pending = sorted(BENCHMARKS, key=_lpt_key, reverse=True)
     running = {}
     results = {}
     max_workers = max(1, min(max_workers, len(pending)))
