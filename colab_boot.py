@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Amorce V15 pour Google Colab — UNE seule commande à coller dans une cellule :
 
-    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
+    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/colab_boot.py && python /tmp/v13boot.py
 
 Ce que fait l'amorce (stdlib uniquement, aucune dépendance) :
-  1. Récupère le dépôt dans ~/V13ProjectAlpha — `git clone --depth 1`
+  1. Récupère le dépôt dans ~/Aegis-bv — `git clone --depth 1`
      (ou mise à jour `git pull` si déjà présent), avec repli automatique
      sur l'archive tar.gz si git est absent ;
   2. Lance l'interface interactive (menu_v13.py), qui installe elle-même
      rustc, Bitwuzla et Lean 4.28.0 au premier lancement.
 
 Variables d'environnement :
-    V13_REPO_DIR — répertoire d'installation (défaut : ~/V13ProjectAlpha)
-    V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha)
+    V13_REPO_DIR — répertoire d'installation (défaut : ~/Aegis-bv)
+    V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/Aegis-bv)
     V13_BRANCH   — branche à récupérer (défaut : main)
 """
 
@@ -24,8 +24,8 @@ import sys
 import tarfile
 import urllib.request
 
-REPO = os.environ.get("V13_REPO", "ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha")
-DIR = os.path.expanduser(os.environ.get("V13_REPO_DIR", "~/V13ProjectAlpha"))
+REPO = os.environ.get("V13_REPO", "ZeroxLeVrai/Aegis-bv")
+DIR = os.path.expanduser(os.environ.get("V13_REPO_DIR", "~/Aegis-bv"))
 BRANCH = os.environ.get("V13_BRANCH", "main")
 
 

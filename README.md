@@ -1,4 +1,4 @@
-# Erdos688 — Superoptimiseur BitVec multi-largeur certifié Lean 4 (V15 « Or Massif »)
+# Aegis-bv — Superoptimiseur BitVec multi-largeur certifié Lean 4 (V15 « Or Massif »)
 
 Pipeline CEGIS généraliste qui **découvre from scratch** des candidats
 optimisés (aucun raccourci codé en dur) et les **certifie** en Lean 4
@@ -50,4 +50,4 @@ Coût : Mul=5, reste=1 — modèle ABSTRAIT, pas des cycles CPU.
 ## Test rapide — UNE seule commande (Colab)
 
 ```python
-!curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
+!curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/colab_boot.py && python /tmp/v13boot.py
