@@ -1,4 +1,6 @@
 import os, sys, re, json, time, random, shutil, subprocess
+import multiprocessing
+import queue
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  V12.3 ULTIME — 100/100 — Architecture Hybride Industrielle (audit complet)
@@ -1486,7 +1488,9 @@ def cegis_bench(rust_bin, bench):
     consts = spec["consts"]
     cexs = []
     eg_done = False
-    order = ["egraph", "rust1", "rustdeep", "bitwuzla", "hints"]
+    # Perf : les hints passent les 3 oracles et sont quasi gratuits — on les
+    # essaie AVANT l'étage Bitwuzla (qui peut brûler tout son budget pour rien).
+    order = ["egraph", "rust1", "rustdeep", "hints", "bitwuzla"]
     si = 0
 
     def produce(stage):
@@ -1610,6 +1614,65 @@ def cegis_bench(rust_bin, bench):
 #  BLOC J — ORCHESTRATION + LIVRABLES (JSON, suite Lean, README — A5, A6)
 # ═══════════════════════════════════════════════════════════════════════════
 
+def _bench_proc(bench, rust_bin, out_q):
+    """Exécute un benchmark dans un sous-processus isolé (parallelisme CEGIS).
+    Les sorties sont capturées pour être affichées sans entremêlement."""
+    import io, contextlib
+    spec = BENCHMARKS[bench]
+    orig_cost = sum(op_cost(p[0]) for p in spec["target_ir"])
+    buf = io.StringIO()
+    result, dt = None, 0.0
+    t0 = time.time()
+    with contextlib.redirect_stdout(buf):
+        try:
+            print(f"\n▸ {bench}  ({spec['arity']} entrée(s), coût spec = {orig_cost})")
+            result = cegis_bench(rust_bin, bench)
+            dt = time.time() - t0
+        except BaseException as e:
+            print(f"    ✗ exception : {type(e).__name__}: {e}")
+            dt = time.time() - t0
+    out_q.put((bench, (result, dt, orig_cost, buf.getvalue())))
+
+def _run_benches_parallel(rust_bin, max_workers):
+    """Lance les benchmarks dans des sous-processus (fork, pas de pickling
+    de code) avec un scheduler borné ; tolère les crashs (OOM) d'un enfant."""
+    methods = multiprocessing.get_all_start_methods()
+    ctx = multiprocessing.get_context("fork") if "fork" in methods else multiprocessing.get_context()
+    out_q = ctx.Queue()
+    pending = list(BENCHMARKS)
+    running = {}
+    results = {}
+    max_workers = max(1, min(max_workers, len(pending)))
+    while pending or running:
+        while pending and len(running) < max_workers:
+            b = pending.pop(0)
+            p = ctx.Process(target=_bench_proc, args=(b, rust_bin, out_q))
+            p.start()
+            running[b] = p
+        try:
+            b, payload = out_q.get(timeout=5)
+            running.pop(b).join()
+            results[b] = payload
+        except queue.Empty:
+            for b in list(running):
+                p = running[b]
+                if not p.is_alive():
+                    p.join()
+                    running.pop(b)
+                    if b not in results:
+                        oc = sum(op_cost(pp[0]) for pp in BENCHMARKS[b]["target_ir"])
+                        results[b] = (None, 0.0, oc,
+                                      f"\n▸ {b}\n    ✗ processus terminé anormalement (code {p.exitcode})")
+    return results
+
+class _LocalQ:
+    """Queue minimale pour le chemin séquentiel (même interface que mp.Queue)."""
+    def __init__(self):
+        self.items = []
+
+    def put(self, x):
+        self.items.append(x)
+
 def build_readme(stats, verified):
     lines = [
         "# V12.3 ULTIME — Superoptimiseur BitVec 64 certifié",
@@ -1644,18 +1707,27 @@ def main():
     print(" V12.3 ULTIME — Architecture Hybride Industrielle (audit 30 points)")
     print(" E-graph + Known-Bits (souper) + Bitwuzla QF_BV + Lean 4 v4.28.0")
     print(" 9 benchmarks LLVM / Cranelift / Hacker's Delight — 3 oracles CEGIS")
+    print(" Perf : étages réordonnés (hints avant Bitwuzla) + benchmarks parallèles")
     print("═" * 74)
     rust_bin = compile_rust()
     print("  ▸ Moteur Rust compilé (-O3, work-stealing AtomicUsize, known-bits étendus)\n")
 
     verified, stats = [], []
+    max_workers = int(os.environ.get("V12_MAX_WORKERS", "0"))
+    if max_workers <= 0:
+        max_workers = min(3, os.cpu_count() or 2)
+    by_bench = {}
+    if max_workers > 1 and len(BENCHMARKS) > 1:
+        print(f"  ▸ Parallélisation : {len(BENCHMARKS)} benchmarks sur {max_workers} processus\n")
+        by_bench = _run_benches_parallel(rust_bin, max_workers)
+    else:
+        q = _LocalQ()
+        for bench in BENCHMARKS:
+            _bench_proc(bench, rust_bin, q)
+            by_bench[bench] = q.items.pop()[1]
     for bench in BENCHMARKS:
-        spec = BENCHMARKS[bench]
-        orig_cost = sum(op_cost(p[0]) for p in spec["target_ir"])
-        print(f"\n▸ {bench}  ({spec['arity']} entrée(s), coût spec = {orig_cost})")
-        t0 = time.time()
-        result = cegis_bench(rust_bin, bench)
-        dt = time.time() - t0
+        result, dt, orig_cost, log = by_bench[bench]
+        print(log, end="")
         entry = {"bench": bench, "seconds": round(dt, 1), "orig_cost": orig_cost}
         if result:
             cand, cost, stage, ldt = result

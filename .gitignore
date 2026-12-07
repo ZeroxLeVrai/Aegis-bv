@@ -3,3 +3,5 @@ __pycache__/
 v12_engine
 v12_engine.rs
 v12_*.lean
+__pycache__/
+*.pyc
