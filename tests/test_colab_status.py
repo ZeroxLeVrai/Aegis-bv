@@ -148,5 +148,38 @@ class TestRunDemoStatuses(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestBoot(unittest.TestCase):
+    """Amorce Colab une-commande (colab_boot.py)."""
+
+    def test_have_repo_detects_launcher(self):
+        import colab_boot
+        tmp = tempfile.mkdtemp(prefix="v13_boot_")
+        try:
+            self.assertFalse(colab_boot.have_repo(tmp))
+            with open(os.path.join(tmp, "menu_v13.py"), "w") as f:
+                f.write("#\n")
+            self.assertTrue(colab_boot.have_repo(tmp))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_boot_targets_the_right_repo(self):
+        import colab_boot
+        self.assertIn("ZeroxLeVrai", colab_boot.REPO)
+        self.assertTrue(colab_boot.BRANCH)  # branche texte non vide
+        self.assertIsInstance(colab_boot.DIR, str)
+
+    def test_final_table_renders_failed_and_proved(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            colab_v13._final_table(
+                [("demo", True, ("PROVED", 2, "rust", 1.2), 3.0),
+                 ("fail", False, ("FAILED", None, None, None), 1.0)], 4.0)
+        out = buf.getvalue()
+        self.assertIn("RÉCAPITULATIF", out)
+        self.assertIn("PROVED", out)
+        self.assertIn("FAILED", out)
+        self.assertIn("aucun (pas de preuve)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

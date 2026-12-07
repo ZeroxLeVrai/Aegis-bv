@@ -26,9 +26,43 @@ sys.path.insert(0, os.path.join(HERE, "v13"))
 MASK = (1 << 64) - 1
 
 
-def banner(title):
+def _use_color():
+    """Couleurs ANSI : terminal interactif OU Colab (stdout capturé)."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    if sys.stdout.isatty():
+        return True
+    return "COLAB_RELEASE_TAG" in os.environ \
+        or "google.colab" in sys.modules
+
+
+_USE_COLOR = _use_color()
+
+
+def _c(code, text):
+    return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
+
+
+def good(msg):
+    return _c("92", msg)
+
+
+def bad(msg):
+    return _c("91", msg)
+
+
+def warn(msg):
+    return _c("93", msg)
+
+
+def title(msg):
+    return _c("1;96", msg)
+
+
+def banner(title_):
+    t = title(title_)
     print("\n╔" + "═" * 62 + "╗")
-    print(f"║ {title:<60} ║")
+    print(f"║ {t:<60} ║")
     print("╚" + "═" * 62 + "╝")
 
 
@@ -39,10 +73,10 @@ def ask_int(prompt, default=None, min_value=0):
     try:
         v = int(txt, 0)
     except ValueError:
-        print("  ⚠ entrée invalide — recommence (décimal ou 0x… hex)")
+        print(warn("  ⚠ entrée invalide — recommence (décimal ou 0x… hex)"))
         return ask_int(prompt, default, min_value)
     if v < min_value:
-        print(f"  ⚠ valeur négative refusée — minimum {min_value}")
+        print(warn(f"  ⚠ valeur négative refusée — minimum {min_value}"))
         return ask_int(prompt, default, min_value)
     return v & MASK
 
@@ -271,13 +305,13 @@ def mode_scan_consts():
         print(f"\n  Cas triviaux : {heads}"
               + (f" … (+{len(trivial) - 12})" if len(trivial) > 12 else ""))
     if not_found:
-        print(f"\n  ⚠ {len(not_found)} constantes sans candidat dans le budget "
-              f"(recherche incomplète ou domaine épuisé) — optimalité NON établie")
+        print(warn(f"\n  ⚠ {len(not_found)} constantes sans candidat dans le budget "
+              f"(recherche incomplète ou domaine épuisé) — optimalité NON établie"))
     if rejected:
-        print(f"  ⚠ {len(rejected)} constantes avec candidat rejeté par Bitwuzla")
+        print(warn(f"  ⚠ {len(rejected)} constantes avec candidat rejeté par Bitwuzla"))
     if proved:
         cheap = sum(1 for _, c in proved if c <= 2)
-        print(f"\n  ★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions")
+        print(good(f"\n  ★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions"))
         print("    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)")
     print("\n  Note : « coût candidat » signifie programme trouvé et équivalent,")
     print("  PAS minimal — la recherche est bornée par les budgets.")
@@ -297,7 +331,8 @@ def mode_demo():
             ok += run_demo(name, args)
         except Exception as e:
             print(f"  ✗ {name} : {type(e).__name__} : {e}")
-    print(f"\n  ★ {ok}/{len(DEMOS)} démos réussies — livrables Optimized_*.lean")
+    bilan = good if ok == len(DEMOS) else warn
+    print(bilan(f"\n  ★ {ok}/{len(DEMOS)} démos réussies — livrables Optimized_*.lean"))
 
 
 # ─── Mode 5 : à propos ───────────────────────────────────────────────────────
@@ -333,17 +368,17 @@ bitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.
 # ─── Boucle principale ───────────────────────────────────────────────────────
 
 MENU = """
-  ┌──────────────────────────────────────────────────────────┐
-  │   V13 — Superoptimiseur BitVec 64 certifié Lean 4        │
-  ├──────────────────────────────────────────────────────────┤
-  │   1  🚀  Optimiser une fonction (superoptimiseur)        │
-  │   2  🔍  Analyser un nombre (binaire, popcount…)         │
-  │   3  📊  Balayer une plage A → B (tous les popcounts)    │
-  │   4  🧪  Démo certifiée (4 fonctions inédites)           │
-  │   5  📈  Scanner les constantes (coût candidat de x*k)    │
-  │   6  ❓  À propos — comment ça marche                    │
-  │   q  Quitter                                             │
-  └──────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────┐
+  │   V13 — Superoptimiseur BitVec 64 certifié Lean 4            │
+  ├──────────────────────────────────────────────────────────────┤
+  │   1   Optimiser une fonction (superoptimiseur)               │
+  │   2   Analyser un nombre (binaire, popcount, rotations…)     │
+  │   3   Balayer une plage A → B (tous les popcounts)           │
+  │   4   Démo certifiée (4 fonctions inédites)                  │
+  │   5   Scanner les constantes (coût candidat de x*k)          │
+  │   6   À propos — comment ça marche                           │
+  │   q   Quitter                                                │
+  └──────────────────────────────────────────────────────────────┘
 """
 MODES = {"1": mode_optimize, "2": mode_analyze, "3": mode_scan,
          "4": mode_demo, "5": mode_scan_consts, "6": mode_about}
@@ -360,7 +395,7 @@ def main():
             return 0
         fn = MODES.get(choice)
         if fn is None:
-            print("  ⚠ choix inconnu — entre 1-6 ou q")
+            print(warn("  ⚠ choix inconnu — entre 1-6 ou q"))
             continue
         t0 = time.time()
         try:
@@ -368,7 +403,7 @@ def main():
         except KeyboardInterrupt:
             print("\n  ⏹ interrompu")
         except Exception as e:
-            print(f"\n  ✗ erreur : {type(e).__name__} : {e}")
+            print(bad(f"\n  ✗ erreur : {type(e).__name__} : {e}"))
         print(f"\n  ({time.time() - t0:.1f}s)")
         if not ask_restart():
             print("\n  À bientôt — les livrables Optimized_*.lean restent valides.")

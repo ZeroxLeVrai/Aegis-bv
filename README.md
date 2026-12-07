@@ -25,18 +25,34 @@ Trois niveaux à ne pas confondre :
 Le modèle de coût (Mul=5, autres opérations=1) est un modèle ABSTRAIT de
 recherche : il ne représente ni des cycles CPU ni une performance matérielle.
 
-## Test rapide — une seule commande
+## Test rapide — UNE seule commande (Colab)
 
-**Google Colab** (ou toute machine Linux avec Python 3) — télécharge le dépôt,
-installe l'environnement (Lean 4.28, rustc, Bitwuzla) et lance 4 démos avec
-découverte from scratch + preuves Lean :
+Colle cette **unique ligne** dans une cellule Colab : elle récupère le dépôt,
+l'installe et ouvre l'**interface interactive** (menu 6 modes — optimiser une
+fonction, analyser un nombre, balayer une plage, démo certifiée, scanner les
+constantes, à propos) :
 
 ```python
-!git clone --depth 1 https://github.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha.git && cd https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha && python colab_v13.py
+!curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
 ```
 
-Résultat attendu : `DÉMO TERMINÉE : 4/4` et un livrable `Optimized_*.lean`
-par fonction, recompilable tel quel (`!lean Optimized_mul73.lean`).
+Le premier lancement installe l'environnement (Lean 4.28, rustc, Bitwuzla,
+~2 min, chronométré et vérifié), puis le menu s'ouvre. Les lancements suivants
+sont immédiats (dépôt mis à jour automatiquement, outils déjà présents).
+
+Variantes :
+
+```python
+# démo automatique (4 fonctions inédites, sans menu) :
+!git clone --depth 1 https://github.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha.git && cd https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha && python colab_v13.py
+
+# interface interactive depuis un dépôt déjà cloné :
+!python colab_v13.py --menu
+```
+
+Résultat attendu : un **récapitulatif** par fonction (statut, coût candidat,
+temps de preuve Lean) et un livrable `Optimized_*.lean` par fonction prouvée,
+recompilable tel quel (`!lean Optimized_mul73.lean`).
 
 Ta propre fonction (après le clonage ci-dessus) :
 
