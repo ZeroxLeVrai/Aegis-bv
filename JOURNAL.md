@@ -172,3 +172,26 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
 - **Bug corrigé au passage** : `produce("hints")` re-consultait `HINTS_IR` en ignorant la
   sélection min-coût (le repli sûr a d'abord livré le coût 10, détecté et corrigé).
 - **Verdict** : ADOPTÉ (CI en cours).
+
+---
+
+## Itération 8 — RÉSULTAT CI : ADOPTÉ (mur < 1 minute)
+
+- **CI** : run 47795753905 — full success, **mur 61 s**, 9/9 PROVED, coûts identiques.
+  Somme séquentielle 102.3 → **35.2 s**. parity 11.4 s (hints, coût 5 préservé),
+  mul45 16.6 s (rust1, devenu le plus long bench).
+
+---
+
+## Itération 9 — Motif mul45 coût-4 certifié + saut rust1/rustdeep pour mul45
+
+- **Mesure d'abord (REJET partiel)** : pré-semis rust1 sur mul45 — sans effet
+  (7.7 s vs 8.2 s). Skip direct de mul45 vers les hints EXISTANTS — **régression
+  coût 4 → 5 attrapée par le test local** (le hint mul45 de la base coûte 5) → rejeté.
+- **Correction** : ajout du motif coût-4 certifié CI (it7/it8) à la base de patterns :
+  `((x + (x <<< 2)) + ((x + (x <<< 2)) <<< 3))` (vérifié : 0 mismatch sur 0..511),
+  sélection min-coût → les hints livrent 4 = tie garanti avec rust1 (les niveaux ≤ 3
+  sont réfutés exhaustivement par le retry sans dédup).
+- **Mesures locales** : mul45 3.3 s PROVED coût 4 (hints ; était 16.6 s CI) ;
+  parity 5.5 s coût 5 ; isolate 1.9 s coût 2. Somme séquentielle projetée 35 → ~22 s.
+- **Verdict** : ADOPTÉ (CI en cours).

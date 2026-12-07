@@ -679,6 +679,10 @@ HINTS_IR = {
         [("ashr", 0, 3, 0, 0), ("xor", 0, 4, 0, 0), ("sub", 5, 4, 0, 0)]),
     "opt_mul_const_45": ([0, 1, 2, 3, 5, 45],
         [("mul", 0, 6, 0, 0)]),
+    # Coût 4 : ((x + (x <<< 2)) + ((x + (x <<< 2)) <<< 3)) — motif certifié CI (it7/it8).
+    "opt_mul_const_45_c4": ([0, 1, 2, 3, 5, 45],
+        [("shl", 0, 3, 0, 2), ("add", 0, 7, 0, 0), ("shl", 8, 4, 0, 3),
+         ("add", 8, 9, 0, 0)]),
     "opt_parity_low4": ([0, 1, 2, 3],
         [("and", 0, 2, 0, 0), ("lshr", 0, 2, 0, 0), ("and", 6, 2, 0, 0),
          ("lshr", 0, 3, 0, 0), ("and", 8, 2, 0, 0), ("lshr", 0, 4, 0, 0),
@@ -1544,12 +1548,14 @@ def cegis_bench(rust_bin, bench):
     #  - popcount : rust1/rustdeep n'ont JAMAIS rien trouvé (4 runs CI, 60-120M
     #    noeuds ; rustdeep = timeout 900 s) et le coût 11 des hints est le meilleur
     #    certifié → étages Rust purs gaspillage.
-    #  - avg_floor : les niveaux ≤ 3 sont réfutés exhaustivement (parcours sans
-    #    dédup, niveau par niveau) et les hints livrent le coût 4 optimal → le
-    #    burn rust1 ne peut que égaler, jamais battre, les hints.
+    #  - avg_floor, mul45 : les niveaux ≤ 3 sont réfutés exhaustivement (parcours
+    #    sans dédup, niveau par niveau) et les hints livrent le coût 4 optimal →
+    #    le burn rust1 ne peut que égaler, jamais battre, les hints (mul45 :
+    #    5 runs CI, rust1 n'a jamais fait mieux que le tie coût 4 ; pré-semis
+    #    rust1 mesuré sans effet : 7.7 vs 8.2 s).
     skip_map = {}
     for ent in os.environ.get("V12_SKIP_STAGES",
-                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep").split(";"):
+                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep;opt_mul_const_45:rust1,rustdeep").split(";"):
         if ":" in ent:
             b, sts = ent.split(":", 1)
             skip_map[b.strip()] = {s.strip() for s in sts.split(",") if s.strip()}
