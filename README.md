@@ -1,10 +1,29 @@
 # Erdos688 — Superoptimiseur BitVec 64 certifié Lean 4 (V13)
 
-Pipeline CEGIS généraliste qui **découvre from scratch** des programmes BitVec-64
-optimaux pour des fonctions arbitraires (aucun raccourci codé en dur) et les
-**certifie** en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms`
-en liste blanche (propext, Classical.choice, Quot.sound, Lean.ofReduceBool,
-Lean.trustCompiler). Zéro Mathlib, zéro `sorry`.
+Pipeline CEGIS généraliste qui **découvre from scratch** des candidats
+optimisés sur le sous-ensemble BitVec-64 supporté (aucun raccourci codé en
+dur) et les **certifie** en Lean 4 v4.28.0 : `bv_decide` natif + audit
+`#print axioms` en liste blanche (propext, Classical.choice, Quot.sound,
+Lean.ofReduceBool, Lean.trustCompiler). Zéro Mathlib, zéro `sorry`.
+
+## Ce qui est prouvé — et ce qui ne l'est pas
+
+Trois niveaux à ne pas confondre :
+
+1. **Candidat trouvé** — la recherche (e-graph, moteur Rust, SMT) a produit
+   un programme moins cher selon le modèle de coût abstrait. *Rien n'est
+   prouvé à ce stade.*
+2. **Équivalence prouvée** — Bitwuzla QF_BV (UNSAT) puis Lean 4 `bv_decide`
+   démontrent que le candidat calcule EXACTEMENT la même fonction que la
+   spécification, pour toutes les entrées 64 bits.
+3. **Minimalité** — NON établie en général. La recherche est BORNÉE
+   (coût max, budget de nœuds, timeout) : « aucun candidat plus cher trouvé »
+   ne prouve pas l'absence de programme meilleur. Un statut `EXHAUSTED`
+   n'est affirmé que dans les cas où le domaine borné a réellement été
+   épuisé sans pruning heuristique.
+
+Le modèle de coût (Mul=5, autres opérations=1) est un modèle ABSTRAIT de
+recherche : il ne représente ni des cycles CPU ni une performance matérielle.
 
 ## Test rapide — une seule commande
 
@@ -36,9 +55,9 @@ Ta propre fonction (après le clonage ci-dessus) :
 Menu à 6 entrées : **1** optimiser une fonction (superoptimiseur),
 **2** analyser un nombre (binaire, popcount, parité, rotations…),
 **3** balayer une plage A→B (tous les popcounts + statistiques),
-**4** démo certifiée, **5** scanner les constantes (coût optimal de `x*k`
-pour k de A à B, recherche exhaustive parallèle), **6** à propos
-(les 3 oracles expliqués).
+**4** démo certifiée, **5** scanner les constantes (coût candidat de `x*k`
+pour k de A à B, recherche bornée, chaque candidat vérifié par Bitwuzla),
+**6** à propos (les 3 oracles expliqués).
 
 ## Oracles (chaîne de certification)
 
@@ -67,6 +86,16 @@ python3 v13/cli.py --ll fonction.ll
 ```
 
 Chaque exécution produit un livrable `Optimized.lean` recompilable tel quel.
+En cas d'échec (`FAILED`, code retour 2), aucun fichier Lean n'est écrit :
+l'absence de candidat certifié ne prouve PAS que la fonction est optimale.
+
+Codes retour CLI : `0` artefact écrit et revérifié, `2` échec (aucun
+candidat certifié), `3` incohérence de coût, `4` échec de re-vérification
+Lean. Les frontends couvrent des SOUS-ENSEMBLES stricts : expressions
+C-like arithmétiques/binaires sur x et y ; WAT : une seule fonction avec
+une expression folded i64 (pas de blocs, boucles, appels, locals) ;
+LLVM IR : un seul basic block SSA linéaire i64 sans branches, phi, flags
+`nuw`/`nsw` ni shifts dynamiques — tout le reste est rejeté explicitement.
 
 ## Performance (smoke CI, découverte from scratch + preuve Lean)
 
