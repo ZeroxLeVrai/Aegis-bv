@@ -40,3 +40,24 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
 - **Mesure avant** : avg_floor 910.6 s (CI, étage hints), popcount 1203.2 s, parity 785.2 s
   (somme séquentielle 2964.7 s, mur CI 1246.3 s).
 - **Verdict** : ADOPTÉ si CI vert avec avg_floor = coût 4 étage **rust1** et mur en baisse.
+
+---
+
+## Itération 3 — Anti-gaspillage : skip de `rustdeep` piloté par la mesure + retry conditionné
+
+- **Hypothèse** : (a) le retry-sans-dédup de l'itération 2 est un pari inutile quand aucune
+  solution de coût ≤ 4 n'existe (popcount connue à 11, parity à 10) — mesuré : +136-261 s de
+  brûlage ; (b) `rustdeep` (coût ≤ 8) brûle systématiquement son timeout de 900 s sur les
+  benchs dont `rust1` a déjà exploré longtemps sans trouver (mesuré : popcount rustdeep =
+  900.2 s = timeout, avg_floor rustdeep = 900.2 s = timeout) — l'espace coût-8 y est hors
+  budget de nœuds, le chercher est un gaspillage pur.
+- **Changements** : (1) le moteur reçoit `--known-cost c` (coût du meilleur candidat connu,
+  issu de HINTS_IR) et ne retry-sans-dédup que si `c ≤ max_cost` (une solution existe
+  forcément → le retry est ciblé) ; (2) si `rust1` a exploré > `V12_RUSTDEEP_SKIP_S` (60 s
+  par défaut) sans trouver, `rustdeep` est sauté — la preuve tombera de `hints` quasi
+  gratuitement.
+- **Mesures locales** : popcount rust1 136 s (solo) → skip rustdeep attendu ; parity rust1
+  2.0 s < 60 s → rustdeep conservé (son coût-5 réel est préservé, les faux « coût 4 » du
+  moteur étant rejetés par les oracles différentiel/Bitwuzla) ; avg_floor retry → coût 4.
+- **Verdict** : ADOPTÉ si CI vert, coûts non régressés, et mur nettement en baisse
+  (popcount 1203 s → ~300 s attendu).

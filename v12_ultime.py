@@ -451,6 +451,7 @@ fn main() {
     let mut cexs: Vec<(u64, u64)> = Vec::new();
     let mut consts: Vec<u64> = Vec::new();
     let mut tz: u64 = 0; let mut to: u64 = 0;
+    let mut known_cost: usize = usize::MAX;
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--cex" && i + 1 < args.len() {
@@ -464,6 +465,8 @@ fn main() {
             // constantes passées par Python : source unique (bugs 5, 24)
             consts.push(u64::from_str_radix(args[i + 1].trim_start_matches("0x"), 16).unwrap_or(0));
             i += 2;
+        } else if args[i] == "--known-cost" && i + 1 < args.len() {
+            known_cost = args[i + 1].parse().unwrap_or(usize::MAX); i += 2;
         } else if args[i] == "--kbz" && i + 1 < args.len() {
             tz = u64::from_str_radix(args[i + 1].trim_start_matches("0x"), 16).unwrap_or(0); i += 2;
         } else if args[i] == "--kbo" && i + 1 < args.len() {
@@ -528,7 +531,7 @@ fn main() {
     }
     // Le dédup par valeur seule est antisonique (un état pauvre peut élager un
     // état riche au même coût). Repli : re-parcours sans dédup des niveaux bas.
-    if best.is_none() && max_cost <= 4 {
+    if best.is_none() && max_cost <= 4 && known_cost <= max_cost {
         for m in 1..=max_cost {
             let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
             if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
@@ -1465,16 +1468,18 @@ def compile_rust():
         raise RuntimeError("Compilation Rust échouée :\n" + r.stderr[-2000:])
     return rust_bin
 
-def run_rust_engine(rust_bin, bench, max_cost, cexs):
+def run_rust_engine(rust_bin, bench, max_cost, cexs, timeout=900, known_cost=None):
     spec = BENCHMARKS[bench]
     args = [bench, str(max_cost),
             "--kbz", f"0x{spec['kb'][0]:x}", "--kbo", f"0x{spec['kb'][1]:x}"]
+    if known_cost is not None:
+        args += ["--known-cost", str(known_cost)]
     for c in spec["consts"]:
         args += ["--const", f"0x{c:x}"]
     for (cx, cy) in cexs:
         args += ["--cex", f"0x{cx:x}:0x{cy:x}"]
     try:
-        r = subprocess.run([rust_bin] + args, capture_output=True, text=True, timeout=900)
+        r = subprocess.run([rust_bin] + args, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return (None, 0, None)
     cand, cost, ir = None, 0, None
@@ -1503,16 +1508,29 @@ def cegis_bench(rust_bin, bench):
     # essaie AVANT l'étage Bitwuzla (qui peut brûler tout son budget pour rien).
     order = ["egraph", "rust1", "rustdeep", "hints", "bitwuzla"]
     si = 0
+    hint = HINTS_IR.get(bench)
+    known_cost = sum(op_cost(p[0]) for p in hint[1]) if hint else None
+    rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "60"))
+    rust1_seconds = 0.0
+
+    rust1_seconds = [0.0]
 
     def produce(stage):
         """(cand, cost, ir, cur_consts, retry_same_stage)"""
+        
         if stage == "egraph":
             cand, ir, c2, cost = egraph_stage(bench)
             return (cand, cost, ir, c2, False)
         if stage == "rust1":
-            cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs)
+            t0 = time.time()
+            cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs,
+                                             known_cost=known_cost)
+            rust1_seconds[0] = time.time() - t0
             return (cand, cost, ir, consts, True)
         if stage == "rustdeep":
+            if rust1_seconds[0] > rustdeep_skip:
+                print(f"      ⏭ rustdeep sauté (rust1 a déjà exploré {rust1_seconds[0]:.0f}s sans trouver)")
+                return (None, 0, None, consts, False)
             cand, cost, ir = run_rust_engine(rust_bin, bench, RUST_DEEP_MAX_COST, cexs)
             return (cand, cost, ir, consts, True)
         if stage == "bitwuzla":
