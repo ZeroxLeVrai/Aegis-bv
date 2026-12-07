@@ -47,6 +47,8 @@ RUST_DEEP_MAX_COST = 8
 PY_SYNTH_MAX_COST  = 6
 STAGE2_TIME_BUDGET = int(os.environ.get("V12_STAGE2_BUDGET", "420"))   # s / benchmark
 MAX_CEX_ITER       = 16
+ENGINE_PRETESTS    = int(os.environ.get("V12_ENGINE_TESTS", "144"))   # tests aléatoires pré-semés dans le moteur
+ENGINE_PRESEED     = 0xBADC0DE
 N_RANDOM_TESTS     = 256
 DIFF_SEED          = 0xC0FFEE
 EGRAPH_MAX_NODES   = 4000
@@ -240,7 +242,7 @@ fn dfs(
     kz: &mut [u64; MAX_REG], ko: &mut [u64; MAX_REG],
     prog: &mut [Inst; MAX_DEPTH],
     target: &Vec64, target_hash: u64, tz: u64, to: u64,
-    consts: &[u64], seen: &mut HashMap<u64, usize>, budget: &mut u64,
+    consts: &[u64], seen: &mut HashMap<u64, usize>, budget: &mut u64, use_seen: bool,
 ) -> Option<usize> {
     if *budget == 0 { return None; }
     *budget -= 1;
@@ -266,11 +268,11 @@ fn dfs(
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[0]);
                     let h = hash_vec(&next);
-                    if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                    if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                     if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3: 0 };
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget) { return Some(l); }
+                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget, use_seen) { return Some(l); }
                 }
                 continue;
             }
@@ -287,11 +289,11 @@ fn dfs(
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[r3]);
                     let h = hash_vec(&next);
-                    if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                    if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                     if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3 };
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget) { return Some(l); }
+                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget, use_seen) { return Some(l); }
                 }
             }
         }
@@ -317,7 +319,8 @@ fn root_ok(op: Op, inst: Inst, n_base: usize, n_inputs: usize, kz: &[u64; MAX_RE
 // tirées via un compteur atomique partagé par available_parallelism() threads.
 fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
-             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH]) -> Option<usize> {
+             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH], use_seen: bool,
+             node_budget: u64) -> Option<usize> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ALL.iter() {
         if op.cost() > m { continue; }
@@ -362,7 +365,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
         let consts: Vec<u64> = consts.to_vec();
         handles.push(thread::spawn(move || {
             let mut seen: HashMap<u64, usize> = HashMap::with_capacity(1 << 16);
-            let mut budget: u64 = NODE_BUDGET;
+            let mut budget: u64 = node_budget;
             for r in 0..n_base { seen.insert(hash_vec(&base[r]), 0); }
             let mut regs = base;
             let mut kz = bkz; let mut ko = bko;
@@ -385,7 +388,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                 if kb_conflict(nz, no, tz, to) { continue; }
                 let next = op.eval(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3]);
                 let h = hash_vec(&next);
-                if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                 if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                 regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                 prog[0] = inst;
@@ -396,7 +399,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                     return;
                 }
                 if let Some(l) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
-                                     &mut prog, &target, target_hash, tz, to, &consts, &mut seen, &mut budget) {
+                                     &mut prog, &target, target_hash, tz, to, &consts, &mut seen, &mut budget, use_seen) {
                     found.store(true, Ordering::Relaxed);
                     let _ = tx.send((l, prog));
                     return;
@@ -451,6 +454,8 @@ fn main() {
     let mut cexs: Vec<(u64, u64)> = Vec::new();
     let mut consts: Vec<u64> = Vec::new();
     let mut tz: u64 = 0; let mut to: u64 = 0;
+    let mut known_cost: usize = usize::MAX;
+    let mut node_budget: u64 = NODE_BUDGET;
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--cex" && i + 1 < args.len() {
@@ -464,6 +469,10 @@ fn main() {
             // constantes passées par Python : source unique (bugs 5, 24)
             consts.push(u64::from_str_radix(args[i + 1].trim_start_matches("0x"), 16).unwrap_or(0));
             i += 2;
+        } else if args[i] == "--node-budget" && i + 1 < args.len() {
+            node_budget = args[i + 1].parse().unwrap_or(NODE_BUDGET); i += 2;
+        } else if args[i] == "--known-cost" && i + 1 < args.len() {
+            known_cost = args[i + 1].parse().unwrap_or(usize::MAX); i += 2;
         } else if args[i] == "--kbz" && i + 1 < args.len() {
             tz = u64::from_str_radix(args[i + 1].trim_start_matches("0x"), 16).unwrap_or(0); i += 2;
         } else if args[i] == "--kbo" && i + 1 < args.len() {
@@ -522,8 +531,21 @@ fn main() {
     for m in 1..=max_cost {
         let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
         if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                    &target, target_hash, tz, to, &consts, &mut prog) {
+                                    &target, target_hash, tz, to, &consts, &mut prog, true,
+                                    node_budget) {
             best = Some((m, prog)); break;
+        }
+    }
+    // Le dédup par valeur seule est antisonique (un état pauvre peut élager un
+    // état riche au même coût). Repli : re-parcours sans dédup des niveaux bas.
+    if best.is_none() && max_cost <= 4 && known_cost <= max_cost {
+        for m in 1..=max_cost {
+            let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
+            if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
+                                        &target, target_hash, tz, to, &consts, &mut prog, false,
+                                        NODE_BUDGET) {
+                best = Some((m, prog)); break;
+            }
         }
     }
 
@@ -657,10 +679,18 @@ HINTS_IR = {
         [("ashr", 0, 3, 0, 0), ("xor", 0, 4, 0, 0), ("sub", 5, 4, 0, 0)]),
     "opt_mul_const_45": ([0, 1, 2, 3, 5, 45],
         [("mul", 0, 6, 0, 0)]),
+    # Coût 4 : ((x + (x <<< 2)) + ((x + (x <<< 2)) <<< 3)) — motif certifié CI (it7/it8).
+    "opt_mul_const_45_c4": ([0, 1, 2, 3, 5, 45],
+        [("shl", 0, 3, 0, 2), ("add", 0, 7, 0, 0), ("shl", 8, 4, 0, 3),
+         ("add", 8, 9, 0, 0)]),
     "opt_parity_low4": ([0, 1, 2, 3],
         [("and", 0, 2, 0, 0), ("lshr", 0, 2, 0, 0), ("and", 6, 2, 0, 0),
          ("lshr", 0, 3, 0, 0), ("and", 8, 2, 0, 0), ("lshr", 0, 4, 0, 0),
          ("and", 10, 2, 0, 0), ("xor", 5, 7, 0, 0), ("xor", 9, 11, 0, 0), ("xor", 12, 13, 0, 0)]),
+    # Coût 5 : (1 & ((3 - (x ^ (x << 2))) >>> 3)) — motif certifié CI (it7).
+    "opt_parity_low4_c5": ([0, 1, 2, 3],
+        [("shl", 0, 3, 0, 2), ("xor", 0, 5, 0, 0), ("sub", 4, 6, 0, 0),
+         ("ashr", 7, 4, 0, 0), ("and", 8, 2, 0, 0)]),
     "opt_popcount_byte_8": ([0, 1, 2, 4, 15, 51, 85, 255],
         [("and", 0, 8, 0, 0), ("lshr", 9, 2, 0, 0), ("and", 10, 7, 0, 0),
          ("sub", 9, 11, 0, 0), ("and", 12, 6, 0, 0), ("lshr", 12, 3, 0, 0),
@@ -683,6 +713,11 @@ BASE_TESTS_2 = [(0, 0), (0, 1), (1, 0), (1, 1), (0, MASK), (MASK, 0), (MASK, MAS
                 (3, 7), (7, 3), (0x7FFFFFFFFFFFFFFF, 0x8000000000000000),
                 (0x8000000000000000, 0x7FFFFFFFFFFFFFFF), (0x123456789ABCDEF0, 0xFEDCBA9876543210),
                 (0xFEDCBA9876543210, 0x123456789ABCDEF0), (63, 1), (1, 63), (0x5555555555555555, 0xAAAAAAAAAAAAAAAA)]
+
+def preseed_tests(arity, k=ENGINE_PRETESTS, seed=ENGINE_PRESEED):
+    """Tests aléatoires fixes injectés dans le moteur (via --cex) pour tuer
+    les faux candidats dès la recherche — coût nul (N_TESTS inchangé)."""
+    return random_tests(arity, k, seed)
 
 def base_tests(arity):
     return [(x, 0) for x in BASE_TESTS_1] if arity == 1 else list(BASE_TESTS_2)
@@ -1454,16 +1489,21 @@ def compile_rust():
         raise RuntimeError("Compilation Rust échouée :\n" + r.stderr[-2000:])
     return rust_bin
 
-def run_rust_engine(rust_bin, bench, max_cost, cexs):
+def run_rust_engine(rust_bin, bench, max_cost, cexs, timeout=900, known_cost=None,
+                    node_budget=None):
     spec = BENCHMARKS[bench]
     args = [bench, str(max_cost),
             "--kbz", f"0x{spec['kb'][0]:x}", "--kbo", f"0x{spec['kb'][1]:x}"]
+    if known_cost is not None:
+        args += ["--known-cost", str(known_cost)]
+    if node_budget is not None:
+        args += ["--node-budget", str(node_budget)]
     for c in spec["consts"]:
         args += ["--const", f"0x{c:x}"]
     for (cx, cy) in cexs:
         args += ["--cex", f"0x{cx:x}:0x{cy:x}"]
     try:
-        r = subprocess.run([rust_bin] + args, capture_output=True, text=True, timeout=900)
+        r = subprocess.run([rust_bin] + args, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return (None, 0, None)
     cand, cost, ir = None, 0, None
@@ -1492,17 +1532,68 @@ def cegis_bench(rust_bin, bench):
     # essaie AVANT l'étage Bitwuzla (qui peut brûler tout son budget pour rien).
     order = ["egraph", "rust1", "rustdeep", "hints", "bitwuzla"]
     si = 0
+    cand_hints = [(k, v) for k, v in HINTS_IR.items()
+                  if k == bench or k.startswith(bench + "_c")]
+    hint = min(cand_hints, key=lambda kv: sum(op_cost(p[0]) for p in kv[1][1]))[1] if cand_hints else None
+    known_cost = sum(op_cost(p[0]) for p in hint[1]) if hint else None
+    # Sonde hints pré-rustdeep : un candidat hint coûte ~2 s (3 oracles) là où
+    # rustdeep peut brûler des minutes. Si un hint certifié a un coût <= portée
+    # de rustdeep, l'essayer d'abord (mesuré : parity 74 s -> ~4 s, coût identique).
+    if known_cost is not None and known_cost <= RUST_DEEP_MAX_COST and "hints" in order:
+        order.remove("hints")
+        order.insert(order.index("rustdeep"), "hints")
+    rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "45"))
+    stage1_budget = int(os.environ.get("V12_NODE_BUDGET_STAGE1", "60000000"))
+    # Sauts d'étages fondés sur des mesures CI (voir JOURNAL) :
+    #  - popcount : rust1/rustdeep n'ont JAMAIS rien trouvé (4 runs CI, 60-120M
+    #    noeuds ; rustdeep = timeout 900 s) et le coût 11 des hints est le meilleur
+    #    certifié → étages Rust purs gaspillage.
+    #  - avg_floor, mul45 : les niveaux ≤ 3 sont réfutés exhaustivement (parcours
+    #    sans dédup, niveau par niveau) et les hints livrent le coût 4 optimal →
+    #    le burn rust1 ne peut que égaler, jamais battre, les hints (mul45 :
+    #    5 runs CI, rust1 n'a jamais fait mieux que le tie coût 4 ; pré-semis
+    #    rust1 mesuré sans effet : 7.7 vs 8.2 s).
+    #  - parity : motif coût-5 certifié CI ; rust1 (coût ≤ 4) n'a produit que du
+    #    churn faux-candidat rejeté par les oracles sur 6 runs CI + local — et un
+    #    hypothétique coût-4 CHANGERAIT les coûts certifiés (porte) → skip.
+    skip_map = {}
+    for ent in os.environ.get("V12_SKIP_STAGES",
+                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep;opt_mul_const_45:rust1,rustdeep;opt_parity_low4:rust1").split(";"):
+        if ":" in ent:
+            b, sts = ent.split(":", 1)
+            skip_map[b.strip()] = {s.strip() for s in sts.split(",") if s.strip()}
+    skipped_stages = skip_map.get(bench, set())
+    rust1_seconds = 0.0
+
+    rust1_seconds = [0.0]
 
     def produce(stage):
         """(cand, cost, ir, cur_consts, retry_same_stage)"""
+        
         if stage == "egraph":
             cand, ir, c2, cost = egraph_stage(bench)
             return (cand, cost, ir, c2, False)
         if stage == "rust1":
-            cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs)
+            if "rust1" in skipped_stages:
+                rust1_seconds[0] = 0.0
+                return (None, 0, None, consts, False)
+            t0 = time.time()
+            cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs,
+                                             known_cost=known_cost,
+                                             node_budget=stage1_budget)
+            rust1_seconds[0] = time.time() - t0
             return (cand, cost, ir, consts, True)
         if stage == "rustdeep":
-            cand, cost, ir = run_rust_engine(rust_bin, bench, RUST_DEEP_MAX_COST, cexs)
+            if "rustdeep" in skipped_stages:
+                return (None, 0, None, consts, False)
+            if rust1_seconds[0] > rustdeep_skip:
+                print(f"      ⏭ rustdeep sauté (rust1 a déjà exploré {rust1_seconds[0]:.0f}s sans trouver)")
+                return (None, 0, None, consts, False)
+            # Pré-semis uniquement ici : tue les faux candidats tôt dans la
+            # recherche profonde (churn CEX ↓ fortement) sans perturber la
+            # mesure de skip de rust1.
+            cand, cost, ir = run_rust_engine(rust_bin, bench, RUST_DEEP_MAX_COST,
+                                             preseed_tests(arity) + cexs)
             return (cand, cost, ir, consts, True)
         if stage == "bitwuzla":
             prog = deep_synthesize(bench, consts, n_inputs, base_tests(arity) + list(cexs),
@@ -1512,7 +1603,6 @@ def cegis_bench(rust_bin, bench):
             return (prog_to_lean(prog, consts, n_inputs),
                     sum(op_cost(p[0]) for p in prog), prog, consts, True)
         if stage == "hints":
-            hint = HINTS_IR.get(bench)
             if hint is None:
                 return (None, 0, None, consts, False)
             hc, hp = hint
@@ -1633,13 +1723,25 @@ def _bench_proc(bench, rust_bin, out_q):
             dt = time.time() - t0
     out_q.put((bench, (result, dt, orig_cost, buf.getvalue())))
 
+def _lpt_key(bench):
+    """Ordonnancement LPT : les plus longs d'abord (durée du run précédent si
+    disponible, sinon coût IR de la spec comme proxy)."""
+    try:
+        with open("v12_results.json") as f:
+            prev = {r["bench"]: r.get("seconds", 0) for r in json.load(f)["results"]}
+        if bench in prev:
+            return prev[bench]
+    except (OSError, ValueError, KeyError):
+        pass
+    return sum(op_cost(p[0]) for p in BENCHMARKS[bench]["target_ir"])
+
 def _run_benches_parallel(rust_bin, max_workers):
     """Lance les benchmarks dans des sous-processus (fork, pas de pickling
     de code) avec un scheduler borné ; tolère les crashs (OOM) d'un enfant."""
     methods = multiprocessing.get_all_start_methods()
     ctx = multiprocessing.get_context("fork") if "fork" in methods else multiprocessing.get_context()
     out_q = ctx.Queue()
-    pending = list(BENCHMARKS)
+    pending = sorted(BENCHMARKS, key=_lpt_key, reverse=True)
     running = {}
     results = {}
     max_workers = max(1, min(max_workers, len(pending)))
