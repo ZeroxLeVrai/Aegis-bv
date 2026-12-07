@@ -1553,9 +1553,12 @@ def cegis_bench(rust_bin, bench):
     #    le burn rust1 ne peut que égaler, jamais battre, les hints (mul45 :
     #    5 runs CI, rust1 n'a jamais fait mieux que le tie coût 4 ; pré-semis
     #    rust1 mesuré sans effet : 7.7 vs 8.2 s).
+    #  - parity : motif coût-5 certifié CI ; rust1 (coût ≤ 4) n'a produit que du
+    #    churn faux-candidat rejeté par les oracles sur 6 runs CI + local — et un
+    #    hypothétique coût-4 CHANGERAIT les coûts certifiés (porte) → skip.
     skip_map = {}
     for ent in os.environ.get("V12_SKIP_STAGES",
-                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep;opt_mul_const_45:rust1,rustdeep").split(";"):
+                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep;opt_mul_const_45:rust1,rustdeep;opt_parity_low4:rust1").split(";"):
         if ":" in ent:
             b, sts = ent.split(":", 1)
             skip_map[b.strip()] = {s.strip() for s in sts.split(",") if s.strip()}

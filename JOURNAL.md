@@ -257,3 +257,18 @@ dédup multiset / prune strict (explosion d'espace, it2).
 - Les étages sautés (V12_SKIP_STAGES) sont réactivables par variable d'environnement ;
   toute nouvelle base de benchmarks repart avec le pipeline complet (aucun saut codé
   en dur par nom d'étage non mesuré).
+
+---
+
+## Itération 10 — Skip rust1 pour parity (profilage par étage)
+
+- **Mesure** : profilage local de parity — egraph 0.0 s ; rust1 = churn de faux
+  coût-4 (0.5 s chacun, rejetés par les oracles, 2-3 itérations CEX) ; le vrai
+  travail (hints c5 : Bitwuzla + Lean) ≈ 2 s. Sur 6 runs CI + local, rust1/parity
+  n'a produit AUCUN candidat accepté.
+- **Justification porte** : un hypothétique coût-4 CHANGERAIT les coûts certifiés
+  (5 → 4) — le skip est protecteur de la porte « coûts identiques », pas seulement
+  un gain de temps (parity 10.6 s → ~3 s CI attendus).
+- **Mesures locales** : parity 2.0 s PROVED coût 5 (hints) ; popcount 1.5 s coût 11 ;
+  avg_floor 1.4 s coût 4 ; mul45 3.2 s coût 4 ; isolate 1.9 s coût 2 — inchangés.
+- **Verdict** : ADOPTÉ (CI en cours).
