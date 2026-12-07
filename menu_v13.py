@@ -8,7 +8,7 @@ Six modes :
   2. Analyser un nombre         (binaire, popcount, parité, bit faible, rotations)
   3. Balayer une plage A→B      (tous les popcounts + statistiques)
   4. Démo certifiée             (4 fonctions inédites optimisées + prouvées)
-  5. Scanner les constantes     (coût optimal de x*k pour k de A à B)
+  5. Scanner les constantes     (coût candidat de x*k pour k de A à B)
   6. À propos                   (les 3 oracles, Lean 4, comment ça marche)
 
 Fonctionne tel quel dans Colab (les `input()` s'affichent dans la cellule)
@@ -32,15 +32,19 @@ def banner(title):
     print("╚" + "═" * 62 + "╝")
 
 
-def ask_int(prompt, default=None):
+def ask_int(prompt, default=None, min_value=0):
     txt = input(prompt).strip().replace(" ", "")
     if not txt and default is not None:
         return default
     try:
-        return int(txt, 0) & MASK
+        v = int(txt, 0)
     except ValueError:
         print("  ⚠ entrée invalide — recommence (décimal ou 0x… hex)")
-        return ask_int(prompt, default)
+        return ask_int(prompt, default, min_value)
+    if v < min_value:
+        print(f"  ⚠ valeur négative refusée — minimum {min_value}")
+        return ask_int(prompt, default, min_value)
+    return v & MASK
 
 
 def ask_restart():
@@ -152,15 +156,69 @@ def mode_scan():
 
 # ─── Mode 5 : scanner les constantes ─────────────────────────────────────
 
+def scan_constant(k, max_cost=4, node_budget=20_000_000, timeout=20,
+                  engine_fn=None, verify_fn=None):
+    """Recherche bornée d'une expression sans mul pour x*k.
+
+    Retourne (status, cost, prog) — jamais de coût inventé :
+      ZERO                  k=0, coût 0 (x*0 = 0)
+      IDENTITY              k=1, coût 0 (x*1 = x)
+      EQUIVALENT_PROVED     candidat trouvé + équivalence symbolique Bitwuzla
+      CANDIDATE_REJECTED    candidat trouvé mais rejeté par Bitwuzla
+      BUDGET_EXHAUSTED / TIMEOUT / EXHAUSTED_NO_CANDIDATE / NOT_FOUND_WITHIN_BUDGET
+      ERROR
+
+    Le coût retourné est TOUJOURS recalculé par prog_cost. L'optimalité
+    n'est PAS établie : la recherche est bornée par max_cost et node_budget.
+    """
+    if engine_fn is None:
+        import engine as _engine
+        engine_fn = _engine.run_engine
+    if verify_fn is None:
+        from smt_synth import symbolic_equiv_ir
+        verify_fn = symbolic_equiv_ir
+    if k == 0:
+        return ("ZERO", 0, None)
+    if k == 1:
+        return ("IDENTITY", 0, None)
+    from ir import MASK as IR_MASK, parse_spec_ir, prog_cost
+    consts = list(dict.fromkeys(list(range(64)) + [k & IR_MASK]))
+    k_reg = 1 + consts.index(k & IR_MASK)
+    spec = parse_spec_ir(f"mul:0,{k_reg}")
+    try:
+        prog, _cost, status = engine_fn(spec, consts, 1, max_cost=max_cost,
+                                        node_budget=node_budget,
+                                        retry_noseen=False, timeout=timeout,
+                                        threads=1)
+    except Exception as e:
+        print(f"      ✗ k={k} : erreur moteur ({type(e).__name__} : {e})")
+        return ("ERROR", None, None)
+    if prog is None:
+        # Aucun candidat : AUCUN coût n'est établi — ni 0, ni une estimation.
+        if status in ("BUDGET_EXHAUSTED", "TIMEOUT", "EXHAUSTED_NO_CANDIDATE"):
+            return (status, None, None)
+        return ("NOT_FOUND_WITHIN_BUDGET", None, None)
+    actual = prog_cost(prog)
+    try:
+        ok, _cex = verify_fn(prog, spec, consts, 1)
+    except Exception as e:
+        print(f"      ✗ k={k} : erreur de vérification ({type(e).__name__})")
+        return ("ERROR", actual, prog)
+    if ok:
+        return ("EQUIVALENT_PROVED", actual, prog)
+    return ("CANDIDATE_REJECTED", actual, prog)
+
+
 def mode_scan_consts():
-    banner("MODE 5 — SCANNER LES CONSTANTES : coût optimal de x*k")
-    print("Pour chaque constante k de A à B, le moteur Rust recherche de façon")
-    print("EXHAUSTIVE le programme le moins cher qui calcule x*k sans mul")
-    print("(coûts Mul=5, autres=1). Le coût affiché est donc optimal au sein")
-    print("de la limite de recherche : k affiché 5 = le mul direct est déjà")
-    print("le meilleur connu. Chaque ligne peut ensuite être certifiée Lean 4")
-    print("individuellement via le mode 1 (--spec).")
-    print("Exemple : 45 → ((x<<<3)+x)<<<2 + ((x<<<3)+x), coût 4.\n")
+    banner("MODE 5 — SCANNER LES CONSTANTES : coût candidat de x*k")
+    print("Pour chaque constante k de A à B, le moteur Rust cherche (recherche")
+    print("BORNÉE par coût max et budget de nœuds) un programme moins cher qui")
+    print("calcule x*k sans mul (coûts Mul=5, autres=1). Chaque candidat est")
+    print("vérifié par équivalence symbolique Bitwuzla. Le coût affiché est un")
+    print("coût CANDIDAT : l'optimalité n'est PAS établie. Chaque ligne peut")
+    print("ensuite être certifiée Lean 4 individuellement via le mode 1.")
+    print("Exemple : 45 → ((x<<<3)+x)<<<2 + ((x<<<3)+x), coût candidat 4.")
+    print()
     a = ask_int("Constante de départ A [1] : ", default=1)
     b = ask_int("Constante de fin B   [64] : ", default=64)
     if b < a:
@@ -171,48 +229,59 @@ def mode_scan_consts():
         b = a + 1023
         n = 1024
     from concurrent.futures import ThreadPoolExecutor
-    import engine
-    from ir import parse_spec_ir
 
-    spec = parse_spec_ir("mul:0,3")
-
-    def cost_of(k):
-        if k == 1:
-            return k, 0  # x*1 = x : identité, aucun instruction
-        prog, cost = engine.run_engine(spec, [0, 1, k], 1, max_cost=4,
-                                       node_budget=20_000_000,
-                                       retry_noseen=False, timeout=20)
-        return k, (cost if prog is not None else 5)
-
-    print(f"\n  Recherche exhaustive pour {n} constantes (5 cœurs en parallèle)…")
+    print(f"\n  Recherche bornée pour {n} constantes (parallélisme contrôlé :")
+    print(f"  1 worker Rust par job, {min(5, (os.cpu_count() or 1))} jobs en parallèle)…")
     results = []
     done = 0
     with ThreadPoolExecutor(max_workers=min(5, (os.cpu_count() or 1))) as ex:
-        for k, c in ex.map(cost_of, range(a, b + 1)):
-            results.append((k, c))
+        for k, st, c, _prog in ex.map(lambda k: (k, *scan_constant(k)),
+                                      range(a, b + 1)):
+            results.append((k, st, c))
             done += 1
             if done % max(1, n // 10) == 0 or done == n:
                 print(f"    … {done}/{n}")
 
-    by_cost = {}
-    for k, c in results:
-        by_cost.setdefault(c, []).append(k)
-    print("\n  COÛT  ║  CONSTANTES")
-    print("  ──────╫──────────────────────────────────────────────")
-    for c in sorted(by_cost):
-        ks = by_cost[c]
-        head = ", ".join(str(k) for k in ks[:12])
-        more = f" … (+{len(ks) - 12})" if len(ks) > 12 else ""
-        print(f"   {c:2d}   ║  {head}{more}")
-    print("\n  Histogramme des coûts :")
-    scale = 40 / max(len(v) for v in by_cost.values())
-    for c in sorted(by_cost):
-        bar = "█" * max(1, round(len(by_cost[c]) * scale))
-        print(f"    coût {c} │ {bar} {len(by_cost[c])}")
-    cheap = sum(1 for _, c in results if c <= 2)
-    print(f"\n  ★ {cheap}/{n} constantes calculables en ≤ 2 instructions")
-    print("    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub ;")
-    print("     les autres passent par des décompositions binaires plus longues)")
+    proved = [(k, c) for k, st, c in results if st == "EQUIVALENT_PROVED"]
+    trivial = [(k, st) for k, st, _c in results if st in ("ZERO", "IDENTITY")]
+    not_found = [(k, st) for k, st, _c in results
+                 if st in ("NOT_FOUND_WITHIN_BUDGET", "BUDGET_EXHAUSTED",
+                           "TIMEOUT", "EXHAUSTED_NO_CANDIDATE")]
+    rejected = [(k, st) for k, st, _c in results
+                if st in ("CANDIDATE_REJECTED", "ERROR")]
+
+    if proved:
+        by_cost = {}
+        for k, c in proved:
+            by_cost.setdefault(c, []).append(k)
+        print("\n  COÛT CANDIDAT  ║  CONSTANTES (équivalence Bitwuzla prouvée)")
+        print("  ───────────────╫──────────────────────────────────────────")
+        for c in sorted(by_cost):
+            ks = by_cost[c]
+            head = ", ".join(str(k) for k in ks[:12])
+            more = f" … (+{len(ks) - 12})" if len(ks) > 12 else ""
+            print(f"   {c:2d}           ║  {head}{more}")
+        print("\n  Histogramme des coûts candidats :")
+        scale = 40 / max(len(v) for v in by_cost.values())
+        for c in sorted(by_cost):
+            bar = "█" * max(1, round(len(by_cost[c]) * scale))
+            print(f"    coût {c} │ {bar} {len(by_cost[c])}")
+    if trivial:
+        heads = ", ".join(f"{k} ({st})" for k, st in trivial[:12])
+        print(f"\n  Cas triviaux : {heads}"
+              + (f" … (+{len(trivial) - 12})" if len(trivial) > 12 else ""))
+    if not_found:
+        print(f"\n  ⚠ {len(not_found)} constantes sans candidat dans le budget "
+              f"(recherche incomplète ou domaine épuisé) — optimalité NON établie")
+    if rejected:
+        print(f"  ⚠ {len(rejected)} constantes avec candidat rejeté par Bitwuzla")
+    if proved:
+        cheap = sum(1 for _, c in proved if c <= 2)
+        print(f"\n  ★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions")
+        print("    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)")
+    print("\n  Note : « coût candidat » signifie programme trouvé et équivalent,")
+    print("  PAS minimal — la recherche est bornée par les budgets.")
+
 
 
 # ─── Mode 4 : démo certifiée ─────────────────────────────────────────────
@@ -234,7 +303,7 @@ def mode_demo():
 # ─── Mode 5 : à propos ───────────────────────────────────────────────────────
 
 def mode_about():
-    banner("MODE 5 — À PROPOS : COMMENT ÇA MARCHE")
+    banner("MODE 6 — À PROPOS : COMMENT ÇA MARCHE")
     print("""
 Le projet est un SUPEROPTIMISEUR : tu donnes une fonction, il trouve le
 programme de bits (add, sub, mul, xor, and, or, shifts, rotations,
@@ -248,7 +317,7 @@ Chaîne de certification — un candidat n'est JAMAIS cru sur parole :
 
 Les étages de découverte :
   • E-graph (style egg) : réécritures algébriques, extraction min-coût.
-  • Moteur Rust -O3     : recherche exhaustive parallèle + known-bits
+  • Moteur Rust -O3     : recherche bornée parallèle + known-bits
     (style google/souper).
   • SMT Bitwuzla        : synthèse de séquences inédites jusqu'à 6
     instructions, contrainte de coût dans le solveur.
@@ -271,7 +340,7 @@ MENU = """
   │   2  🔍  Analyser un nombre (binaire, popcount…)         │
   │   3  📊  Balayer une plage A → B (tous les popcounts)    │
   │   4  🧪  Démo certifiée (4 fonctions inédites)           │
-  │   5  📈  Scanner les constantes (coût optimal de x*k)    │
+  │   5  📈  Scanner les constantes (coût candidat de x*k)    │
   │   6  ❓  À propos — comment ça marche                    │
   │   q  Quitter                                             │
   └──────────────────────────────────────────────────────────┘

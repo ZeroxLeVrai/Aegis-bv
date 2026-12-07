@@ -42,8 +42,32 @@ DEMOS = [
 
 
 def sh(cmd, timeout=1800):
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                          timeout=timeout)
+    """Exécute une commande ; lève CalledProcessError en cas d'échec."""
+    return subprocess.run(cmd, shell=True, executable="/bin/bash",
+                          capture_output=True, text=True, timeout=timeout,
+                          check=True, env=os.environ.copy())
+
+
+def _lean_version_ok():
+    if shutil.which("lean") is None:
+        return False
+    try:
+        r = subprocess.run(["lean", "--version"], capture_output=True,
+                           text=True, timeout=120, check=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return False
+    return "4.28.0" in (r.stdout + r.stderr)
+
+
+def _rustc_version_ok():
+    if shutil.which("rustc") is None:
+        return False
+    try:
+        r = subprocess.run(["rustc", "--version"], capture_output=True,
+                           text=True, timeout=120, check=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return False
+    return r.stdout.strip().startswith("rustc")
 
 
 def install_all():
@@ -52,26 +76,36 @@ def install_all():
     print("═" * 70)
     print(" V13 — installation de l'environnement")
     print("═" * 70)
-    r = sh("lean --version")
-    if shutil.which("lean") is None or "4.28.0" not in (r.stdout + r.stderr):
+    if _lean_version_ok():
+        print("  ▸ Lean déjà présent :", subprocess.run(
+            ["lean", "--version"], capture_output=True, text=True).stdout.strip())
+    else:
         print("  ▸ Installation elan / Lean 4.28.0 (~1 min) ...")
-        sh(f'curl -fsSL {ELAN_URL} | sh -s -- -y --default-toolchain {LEAN_VERSION}')
-        r = sh("lean --version")
-        print("    lean :", (r.stdout or r.stderr).strip())
+        sh('set -euo pipefail; curl -fsSL ' + ELAN_URL
+           + ' | sh -s -- -y --default-toolchain ' + LEAN_VERSION)
+        if not _lean_version_ok():
+            raise RuntimeError("installation Lean 4.28.0 échouée — "
+                               "lean --version n'annonce pas 4.28.0")
+        print("    lean :", subprocess.run(["lean", "--version"],
+                                         capture_output=True, text=True).stdout.strip())
+    if _rustc_version_ok():
+        print("  ▸ rustc déjà présent :", subprocess.run(
+            ["rustc", "--version"], capture_output=True, text=True).stdout.strip())
     else:
-        print("  ▸ Lean déjà présent :", (r.stdout or r.stderr).strip())
-    if shutil.which("rustc") is None:
         print("  ▸ Installation rustup / rustc (~1 min) ...")
-        sh(f'curl -fsSL {RUSTUP_URL} | sh -s -- -y --profile minimal')
-        print("    rustc :", sh("rustc --version").stdout.strip())
-    else:
-        print("  ▸ rustc déjà présent :", sh("rustc --version").stdout.strip())
+        sh('set -euo pipefail; curl -fsSL ' + RUSTUP_URL
+           + ' | sh -s -- -y --profile minimal')
+        if not _rustc_version_ok():
+            raise RuntimeError("installation rustc échouée")
+        print("    rustc :", subprocess.run(["rustc", "--version"],
+                                           capture_output=True, text=True).stdout.strip())
     try:
         import bitwuzla  # noqa: F401
         print("  ▸ bitwuzla (Python) déjà présent")
     except ImportError:
-        print("  ▸ pip install bitwuzla ...")
-        sh(f"{sys.executable} -m pip install -q bitwuzla")
+        print("  ▸ pip install bitwuzla==0.11.1 ...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "bitwuzla==0.11.1"],
+                       check=True, timeout=600)
         import bitwuzla  # noqa: F401
         print("    bitwuzla installé")
 
@@ -92,16 +126,17 @@ def run_demo(name, args):
             status = json.load(f)["result"]["status"]
     except Exception:
         pass
-    if status in ("PROVED", "CACHED"):
+    if status in ("PROVED", "CACHED") and code == 0:
         print(f"  → {out} : OPTIMISÉ + PROUVÉ ({status}) "
               f"en {time.time() - t0:.1f}s\n")
     elif status == "FAILED":
-        print(f"  → {out} : déjà optimal (aucune amélioration trouvée, "
-              f"livrable vérifié) en {time.time() - t0:.1f}s\n")
-        code = 0
+        print("  → aucun candidat certifié trouvé dans cette recherche. "
+              "Cela ne prouve PAS que la fonction est optimale.\n")
     else:
-        print(f"  → {name} : {status} en {time.time() - t0:.1f}s\n")
-    return code == 0
+        print(f"  → {name} : {status} (code CLI {code}) "
+              f"en {time.time() - t0:.1f}s\n")
+    return code == 0 and status in ("PROVED", "CACHED")
+
 
 
 def main():
