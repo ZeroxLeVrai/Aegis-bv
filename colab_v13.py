@@ -12,7 +12,7 @@ Livrable : Optimized_*.lean (théorèmes bv_decide + audit #print axioms),
 recompilable tel quel avec Lean v4.28.0.
 
 Colab en UNE commande (amorce qui clone puis lance l'interface) :
-    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
+    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/colab_boot.py && python /tmp/v13boot.py
 """
 
 import os
