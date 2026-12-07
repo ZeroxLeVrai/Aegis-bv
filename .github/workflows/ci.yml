@@ -3,12 +3,36 @@ name: V12 CI
 on:
   push:
     branches: ["**"]
-    paths: ["v12_ultime.py", "ci_smoke.py", ".github/workflows/ci.yml"]
+    paths: ["v12_ultime.py", "ci_smoke.py", "v13/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["v12_ultime.py", "ci_smoke.py", ".github/workflows/ci.yml"]
+    paths: ["v12_ultime.py", "ci_smoke.py", "v13/**", ".github/workflows/ci.yml"]
   workflow_dispatch:
     inputs:
-      full:
+      v13-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Vérification syntaxe des modules V13
+        run: python -m py_compile v13/*.py
+
+      - name: Rustc présent ? (sinon installation minimale)
+        run: |
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustc --version
+
+      - name: V13 smoke — découverte from scratch + preuve Lean 4
+        run: python v13/ci_smoke.py
+
+  full:
         description: "Lancer aussi le pipeline complet (Lean 4.28 + Bitwuzla, ~50 min)"
         type: boolean
         default: false
