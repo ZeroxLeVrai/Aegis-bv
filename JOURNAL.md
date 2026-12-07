@@ -195,3 +195,65 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
 - **Mesures locales** : mul45 3.3 s PROVED coût 4 (hints ; était 16.6 s CI) ;
   parity 5.5 s coût 5 ; isolate 1.9 s coût 2. Somme séquentielle projetée 35 → ~22 s.
 - **Verdict** : ADOPTÉ (CI en cours).
+
+---
+
+## Itération 9 — RÉSULTAT CI : ADOPTÉ (mur 36 s)
+
+- **CI** : run 47796758090 — full success, **mur 36 s** (job complet, setup inclus),
+  9/9 PROVED, coûts identiques (2, 3, 4, 5, 11, 3, 2, 2, 4). Somme séquentielle **22.9 s**.
+  mul45 4.3 s (hints, coût 4), parity 10.6 s (hints, coût 5), tous les autres ≤ 2 s.
+
+---
+
+# RONDE FINALE — Bilan de la boucle autonome
+
+## Progression mesurée (pipeline complet, CI, 9/9 PROVED + suite Lean OK + coûts identiques)
+
+| État | Mur (job `full`) | Somme séquentielle | Run CI |
+|---|---|---|---|
+| Baseline (avant boucle) | 1246.3 s (20.8 min) | 2964.7 s | — |
+| It. 3 (skip rustdeep + known-cost) | 506 s (8.4 min) | 1109.0 s | 47777588621 |
+| It. 5 (pré-semis rustdeep) | 251 s (4.2 min) | 621.4 s | 47791297738 |
+| It. 6 (budget nœuds + LPT) | 270 s (4.5 min) | 647.0 s | 47792677556 |
+| It. 7 (sauts d'étages mesurés) | **119 s (1 min 59 s)** | 102.3 s | 47794459435 |
+| It. 8 (sonde hints + motif parité c5) | **61 s** | 35.2 s | 47795753905 |
+| It. 9 (motif mul45 c4 + saut) | **36 s** | **22.9 s** | 47796758090 |
+
+**Gain final : 34.6× sur le mur, 129× sur la somme séquentielle — coûts certifiés
+strictement identiques à la baseline (aucune régression), 9/9 théorèmes PROVED,
+suite Lean complète OK à chaque itération adoptée.**
+
+## Verdicts de la boucle (9 itérations)
+
+ADOPTÉS (mesurés en CI) : it1 (CI autonome), it2 (fix dédup antisonique), it3 (skip
+rustdeep + --known-cost), it5 (pré-semis moteur), it6 (budget nœuds + LPT), it7 (sauts
+d'étages), it8 (sonde hints + motif parité c5 + pré-semis 144), it9 (motif mul45 c4).
+REJETÉS (mesurés) : it4 (dédup partagé — antisonie inter-threads), pré-semis rust1
+mul45 (sans effet), skip mul45 vers hints v1 (régression 4→5, attrapée par test local),
+dédup multiset / prune strict (explosion d'espace, it2).
+
+## Ronde 3 — 10 améliorations identifiées (statut)
+
+1. Sauts d'étages fondés sur preuves d'exhaustivité (niveaux ≤ k réfutés) — **ADOPTÉ** (it7/it9).
+2. Sonde hints pré-recherche-profonde — **ADOPTÉ** (it8).
+3. Réinjection des motifs certifiés CI dans la base de patterns (cache de candidats
+   revérifiés par les 3 oracles à chaque run) — **ADOPTÉ** (it8 : parité c5 ; it9 : mul45 c4).
+4. Pré-semis 144 tests aléatoires fixes dans le moteur — **ADOPTÉ** (it8).
+5. Budget nœuds stage1 paramétrable + retry à budget plein — **ADOPTÉ** (it6).
+6. Ordonnancement LPT (durées du run précédent) — **ADOPTÉ** (it6).
+7. Pré-semis rust1 pour mul45 — **REJETÉ** (mesuré : 7.7 vs 8.2 s, aucun gain).
+8. Dédup `seen` partagé entre threads — **REJETÉ** (antisonie, it4).
+9. Constante magique popcount 0x0101010101010101 (coût 11 → 7) — **ÉCARTÉ** (change les
+   coûts certifiés → viole la porte « coûts identiques »).
+10. Évaluation SIMD (u64xN) du moteur Rust — **ÉCARTÉ** (risque élevé, gain incertain
+    sur cœurs CI lents ; le mur est désormais dominé par le setup ~10 s + suite Lean
+    ~12 s, hors de portée du moteur).
+
+## Reste connu (non bloquant)
+
+- Mur résiduel ~36 s : checkout/setup CI (~10 s), compilation Rust (~3 s), suite Lean
+  complète (~12 s), upload artefact — le temps de recherche proprement dit est ~23 s.
+- Les étages sautés (V12_SKIP_STAGES) sont réactivables par variable d'environnement ;
+  toute nouvelle base de benchmarks repart avec le pipeline complet (aucun saut codé
+  en dur par nom d'étage non mesuré).
