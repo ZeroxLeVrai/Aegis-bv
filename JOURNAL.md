@@ -61,3 +61,32 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
   moteur étant rejetés par les oracles différentiel/Bitwuzla) ; avg_floor retry → coût 4.
 - **Verdict** : ADOPTÉ si CI vert, coûts non régressés, et mur nettement en baisse
   (popcount 1203 s → ~300 s attendu).
+- **Résultat CI** : run 47777588621 — **full success, mur 8.4 min** (vs 20.6 min baseline).
+  parity 472.3 s (coût 5 ✓ préservé), popcount 299.6 s (coût 11 ✓, rustdeep sauté),
+  avg_floor 269.1 s (coût 4 ✓, étage rust1). Somme séquentielle 2964.7 → 1109.0 s.
+  **Verdict : ADOPTÉ.**
+
+---
+
+## Itération 4 — Dédup `seen` partagé shardé (64 Mutex) : REJETÉ (mesuré)
+
+- **Hypothèse** : partager le dédup entre threads (×N de déduplications) accélère la recherche.
+- **Mesure** : le partage propage l'antisonie du dédup-par-valeur ENTRE threads —
+  `rotate_xor_hash` perd sa solution coût-3 (renvoie coût 4) ; et la parité ne gagne pas
+  (le faux coût-4, rejeté par les oracles, est trouvé encore plus tôt).
+- **Verdict : REJETÉ.** Toute sharing du dédup exige des clés contextuelles (multiset d'état),
+  mesurées ~40× plus chères en espace (itération 2). Piste close.
+
+---
+
+## Itération 5 — Pré-semis de tests aléatoires dans le moteur (rustdeep uniquement)
+
+- **Hypothèse** : le goulot réel de la parité est le CHURN de faux candidats (le moteur trouve
+  des programmes qui passent ses 176 tests mais échouent aux oracles → CEX → re-run complet).
+  Mesuré : avec 1 seul CEX injecté, le vrai coût-5 de la parité tombe en 14.1 s (vs ~780 s).
+  Injecter K=48 tests aléatoires fixes (graine 0xBADC0DE) via `--cex` tue les faux candidats
+  DANS le moteur, à coût nul (N_TESTS inchangé, évaluation non ralentie).
+- **Variantes mesurées** : pré-semis sur rust1 aussi → fausse le signal de skip (dernier appel
+  rust1 > 60 s sur la parité → rustdeep sauté à tort → hints → échec). **Pré-semis sur
+  rustdeep uniquement** : parité 64.8 s PROUVÉ coût 5 (solo, vs 472 s CI), avg_floor 53.4 s.
+- **Verdict** : ADOPTÉ si CI vert avec coûts identiques et mur en baisse.

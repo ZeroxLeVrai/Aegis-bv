@@ -47,6 +47,8 @@ RUST_DEEP_MAX_COST = 8
 PY_SYNTH_MAX_COST  = 6
 STAGE2_TIME_BUDGET = int(os.environ.get("V12_STAGE2_BUDGET", "420"))   # s / benchmark
 MAX_CEX_ITER       = 16
+ENGINE_PRETESTS    = int(os.environ.get("V12_ENGINE_TESTS", "48"))   # tests aléatoires pré-semés dans le moteur
+ENGINE_PRESEED     = 0xBADC0DE
 N_RANDOM_TESTS     = 256
 DIFF_SEED          = 0xC0FFEE
 EGRAPH_MAX_NODES   = 4000
@@ -697,6 +699,11 @@ BASE_TESTS_2 = [(0, 0), (0, 1), (1, 0), (1, 1), (0, MASK), (MASK, 0), (MASK, MAS
                 (3, 7), (7, 3), (0x7FFFFFFFFFFFFFFF, 0x8000000000000000),
                 (0x8000000000000000, 0x7FFFFFFFFFFFFFFF), (0x123456789ABCDEF0, 0xFEDCBA9876543210),
                 (0xFEDCBA9876543210, 0x123456789ABCDEF0), (63, 1), (1, 63), (0x5555555555555555, 0xAAAAAAAAAAAAAAAA)]
+
+def preseed_tests(arity, k=ENGINE_PRETESTS, seed=ENGINE_PRESEED):
+    """Tests aléatoires fixes injectés dans le moteur (via --cex) pour tuer
+    les faux candidats dès la recherche — coût nul (N_TESTS inchangé)."""
+    return random_tests(arity, k, seed)
 
 def base_tests(arity):
     return [(x, 0) for x in BASE_TESTS_1] if arity == 1 else list(BASE_TESTS_2)
@@ -1531,7 +1538,11 @@ def cegis_bench(rust_bin, bench):
             if rust1_seconds[0] > rustdeep_skip:
                 print(f"      ⏭ rustdeep sauté (rust1 a déjà exploré {rust1_seconds[0]:.0f}s sans trouver)")
                 return (None, 0, None, consts, False)
-            cand, cost, ir = run_rust_engine(rust_bin, bench, RUST_DEEP_MAX_COST, cexs)
+            # Pré-semis uniquement ici : tue les faux candidats tôt dans la
+            # recherche profonde (churn CEX ↓ fortement) sans perturber la
+            # mesure de skip de rust1.
+            cand, cost, ir = run_rust_engine(rust_bin, bench, RUST_DEEP_MAX_COST,
+                                             preseed_tests(arity) + cexs)
             return (cand, cost, ir, consts, True)
         if stage == "bitwuzla":
             prog = deep_synthesize(bench, consts, n_inputs, base_tests(arity) + list(cexs),
