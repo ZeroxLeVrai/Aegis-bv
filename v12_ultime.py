@@ -240,7 +240,7 @@ fn dfs(
     kz: &mut [u64; MAX_REG], ko: &mut [u64; MAX_REG],
     prog: &mut [Inst; MAX_DEPTH],
     target: &Vec64, target_hash: u64, tz: u64, to: u64,
-    consts: &[u64], seen: &mut HashMap<u64, usize>, budget: &mut u64,
+    consts: &[u64], seen: &mut HashMap<u64, usize>, budget: &mut u64, use_seen: bool,
 ) -> Option<usize> {
     if *budget == 0 { return None; }
     *budget -= 1;
@@ -266,11 +266,11 @@ fn dfs(
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[0]);
                     let h = hash_vec(&next);
-                    if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                    if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                     if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3: 0 };
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget) { return Some(l); }
+                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget, use_seen) { return Some(l); }
                 }
                 continue;
             }
@@ -287,11 +287,11 @@ fn dfs(
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[r3]);
                     let h = hash_vec(&next);
-                    if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                    if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                     if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3 };
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget) { return Some(l); }
+                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko, prog, target, target_hash, tz, to, consts, seen, budget, use_seen) { return Some(l); }
                 }
             }
         }
@@ -317,7 +317,7 @@ fn root_ok(op: Op, inst: Inst, n_base: usize, n_inputs: usize, kz: &[u64; MAX_RE
 // tirées via un compteur atomique partagé par available_parallelism() threads.
 fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
-             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH]) -> Option<usize> {
+             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH], use_seen: bool) -> Option<usize> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ALL.iter() {
         if op.cost() > m { continue; }
@@ -385,7 +385,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                 if kb_conflict(nz, no, tz, to) { continue; }
                 let next = op.eval(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3]);
                 let h = hash_vec(&next);
-                if seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
+                if use_seen && seen.get(&h).map_or(false, |&c| c <= new_cost) { continue; }
                 if seen.len() < SEEN_CAP { seen.insert(h, new_cost); }
                 regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                 prog[0] = inst;
@@ -396,7 +396,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                     return;
                 }
                 if let Some(l) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
-                                     &mut prog, &target, target_hash, tz, to, &consts, &mut seen, &mut budget) {
+                                     &mut prog, &target, target_hash, tz, to, &consts, &mut seen, &mut budget, use_seen) {
                     found.store(true, Ordering::Relaxed);
                     let _ = tx.send((l, prog));
                     return;
@@ -522,8 +522,19 @@ fn main() {
     for m in 1..=max_cost {
         let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
         if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                    &target, target_hash, tz, to, &consts, &mut prog) {
+                                    &target, target_hash, tz, to, &consts, &mut prog, true) {
             best = Some((m, prog)); break;
+        }
+    }
+    // Le dédup par valeur seule est antisonique (un état pauvre peut élager un
+    // état riche au même coût). Repli : re-parcours sans dédup des niveaux bas.
+    if best.is_none() && max_cost <= 4 {
+        for m in 1..=max_cost {
+            let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
+            if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
+                                        &target, target_hash, tz, to, &consts, &mut prog, false) {
+                best = Some((m, prog)); break;
+            }
         }
     }
 
