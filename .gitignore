@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+v12_engine
+v12_engine.rs
+v12_*.lean
