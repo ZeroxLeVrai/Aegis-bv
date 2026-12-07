@@ -272,3 +272,15 @@ dédup multiset / prune strict (explosion d'espace, it2).
 - **Mesures locales** : parity 2.0 s PROVED coût 5 (hints) ; popcount 1.5 s coût 11 ;
   avg_floor 1.4 s coût 4 ; mul45 3.2 s coût 4 ; isolate 1.9 s coût 2 — inchangés.
 - **Verdict** : ADOPTÉ (CI en cours).
+
+---
+
+## Itération 10 — RÉSULTAT CI : ADOPTÉ (mur 26 s — plancher atteint)
+
+- **CI** : run 47797921846 — full success, **mur 26 s**, 9/9 PROVED, coûts identiques.
+  Somme séquentielle **7.4 s** (tous benchmarks ≤ 2.4 s). Le mur résiduel est le
+  setup CI (~10 s) + compilation Rust + suite Lean (~7 s) — la recherche elle-même
+  ne représente plus que ~7 s.
+- **Bilan final de la boucle** : mur **1246.3 s → 26 s (47.9×)**, somme séquentielle
+  **2964.7 s → 7.4 s (400×)**, 9/9 PROVED et coûts certifiés strictement identiques
+  à chaque itération adoptée. 10 itérations, 7 adoptées, 4 rejets mesurés documentés.

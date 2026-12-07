@@ -20,7 +20,7 @@ Zéro Mathlib, zéro `sorry`.
 Synchronisation stricte Rust / Python / Bitwuzla / Lean : mêmes opérateurs, même
 ordre, constantes passées au moteur par CLI (source unique).
 
-## Résultats certifiés (CI, run 47796758090)
+## Résultats certifiés (CI, run 47797921846)
 
 | Benchmark | Coût initial | Coût optimal | Gain | Preuve |
 |---|---|---|---|---|
@@ -43,7 +43,7 @@ Découvertes notables du moteur (certifiées par les 3 oracles) :
 | État | Mur du pipeline complet (CI) | Somme séquentielle |
 |---|---|---|
 | Baseline | 1246.3 s | 2964.7 s |
-| Fin de boucle (itération 9) | **36 s** (34.6×) | **22.9 s** (129×) |
+| Fin de boucle (itération 10) | **26 s** (47.9×) | **7.4 s** (401×) |
 
 9/9 théorèmes PROVED et **coûts certifiés strictement identiques** à chaque itération
 adoptée — la porte anti-régression est tenue par les 3 oracles ré-exécutés à chaque run.
