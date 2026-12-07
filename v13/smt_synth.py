@@ -38,10 +38,23 @@ class Bz:
             opts.set(bitwuzla.Option.PRODUCE_MODELS, True)
         except Exception:
             pass
-        try:
-            opts.set(bitwuzla.Option.TIMEOUT, str(max(1000, int(timeout_s * 1000))))
-        except Exception:
-            pass
+        # Timeout par check-sat en ms. Selon la version de bitwuzla, l'option
+        # s'appelle TIMEOUT ou TIME_LIMIT_PER — les deux sont tentées, et un
+        # échec est signalé (jamais avalé silencieusement : un timeout ignoré
+        # fait déborder tout le budget du pipeline).
+        ms = max(1000, int(timeout_s * 1000))
+        self.timeout_active = False
+        for opt_name in ("TIMEOUT", "TIME_LIMIT_PER"):
+            try:
+                opts.set(getattr(bitwuzla.Option, opt_name), ms)
+                self.timeout_active = True
+                break
+            except AttributeError:
+                continue
+        if not self.timeout_active:
+            import sys
+            print("avertissement : bitwuzla sans option de timeout — "
+                  "les budgets temps ne sont pas garanties", file=sys.stderr)
         self.bz = bitwuzla.Bitwuzla(self.tm, opts)
         self.sort = self.tm.mk_bv_sort(64)
         self.bsort = self.tm.mk_bv_sort(1)
@@ -213,8 +226,10 @@ def _exactly_one(ctx, sels):
 
 
 def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
-                  n_points):
+                  n_points, cost_cap=None):
     """Encode et résout la synthèse de m instructions sur n_points points.
+    cost_cap : contrainte Σ coûts < cost_cap dans le solveur (style souper) —
+    tout modèle SAT est alors automatiquement strictement moins cher.
     Retourne (prog | None, status)."""
     K = ctx.K
     n_ops = len(OPS)
@@ -233,7 +248,24 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
         _exactly_one(ctx, op_sels[i])
         _exactly_one(ctx, r1_sels[i])
         _exactly_one(ctx, r2_sels[i])
-        _exactly_one(ctx, r3_sels[i])
+        # r3 : pas de exactly-one (formule plus petite) — la chaîne ite et le
+        # décodage first-true restent cohérents ; l'au-plus-un des conflits
+        # select r2≠r3 est imposé plus bas.
+
+    # Contrainte de coût total (google/souper) : Σ_i Σ_k cost_k·op_sel[i][k] <
+    # cost_cap. Les sélecteurs sont one-hot → somme exacte de ITE coût/0.
+    if cost_cap is not None:
+        cost_terms = []
+        for i in range(m):
+            for k, op in enumerate(OPS):
+                if op_cost(op):
+                    cost_terms.append(
+                        ctx.ite(op_sels[i][k], ctx.val(op_cost(op)), ctx.zero()))
+        if cost_terms:
+            total = cost_terms[0]
+            for t in cost_terms[1:]:
+                total = ctx.add(total, t)
+            ctx.assert_(ctx.ult(total, ctx.val(cost_cap)))
 
     shift_names = [ops_by_name[s] for s in SHIFTS]
     icmp_names = [ops_by_name[s] for s in ICMPS]
@@ -270,7 +302,11 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                                       ctx.or_b(ctx.not_(r1_sels[i][j]), ctx.not_(r2_sels[i][j]))))
         # select : condition booléenne (valeur dans {0,1}) impossible à
         # connaître en général → contrainte retirée (le décodage est vérifié
-        # par le juge complet) ; on impose juste r2 ≠ r3.
+        # par le juge complet) ; on impose r2 ≠ r3 et r3 non vide.
+        r3_any = None
+        for j in range(cur):
+            r3_any = r3_sels[i][j] if r3_any is None else ctx.or_b(r3_any, r3_sels[i][j])
+        ctx.assert_(ctx.imply(op_sels[i][select_k], r3_any))
         for j in range(cur):
             ctx.assert_(ctx.imply(op_sels[i][select_k],
                                   ctx.or_b(ctx.not_(r2_sels[i][j]), ctx.not_(r3_sels[i][j]))))
@@ -333,9 +369,11 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
 
 
 def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
-                   max_points=32, time_budget=600, verbose=True):
+                   max_points=32, time_budget=600, cost_cap=None, verbose=True):
     """Synthèse CEGIS par SMT. Retourne (prog | None, cost).
 
+    cost_cap : si fourni, seuls les programmes de coût STRICTEMENT inférieur
+    sont acceptés (m-instructions coûtent ≥ m → on s'arrête au-delà).
     Les points de test partent de la base (16 edge cases) et s'enrichissent
     des contre-exemples Bitwuzla. La vérification finale est l'équivalence
     symbolique COMPLÈTE (x symbolique) — jamais les seuls points."""
@@ -343,11 +381,14 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
     tests = list(base_tests(n_inputs))
     cex_seen = set()
     for m in range(1, max_instrs + 1):
+        if cost_cap is not None and m >= cost_cap:
+            break  # m instructions coûtent au minimum m → jamais strictement moins
         while True:
-            if time.time() - t_start > time_budget:
+            remaining = time_budget - (time.time() - t_start)
+            if remaining < 2:
                 return (None, 0)
             target_vals = prog_on_tests(spec_prog, consts, n_inputs, tests)
-            ctx = Bz(timeout_s=max(30, time_budget - (time.time() - t_start)))
+            ctx = Bz(timeout_s=max(1.0, remaining))
             reg_vals = []
             for (x, y) in tests:
                 row = [ctx.val(x)] + ([ctx.val(y)] if n_inputs == 2 else [])
@@ -355,12 +396,17 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
                 reg_vals.append(row)
             tvals = [ctx.val(v) for v in target_vals]
             prog, status = _solve_length(ctx, m, n_inputs + len(consts), n_inputs,
-                                         consts, reg_vals, tvals, len(tests))
+                                         consts, reg_vals, tvals, len(tests),
+                                         cost_cap=cost_cap)
             if status == "UNSAT" or status == "UNKNOWN":
                 break  # aucun programme de longueur m sur ces points → m+1
-            ok, cex = symbolic_equiv_ir(prog, spec_prog, consts, n_inputs)
+            ok, cex = symbolic_equiv_ir(
+                prog, spec_prog, consts, n_inputs,
+                timeout_s=max(1.0, time_budget - (time.time() - t_start)))
+            cost = sum(op_cost(p[0]) for p in prog)
+            if ok and cost_cap is not None and cost >= cost_cap:
+                continue  # équivalent mais pas assez cher → longueur suivante
             if ok:
-                cost = sum(op_cost(p[0]) for p in prog)
                 if verbose:
                     print(f"      ★ SMT : programme de {m} instr. (coût {cost}) "
                           f"prouvé équivalent en {time.time() - t_start:.1f}s")

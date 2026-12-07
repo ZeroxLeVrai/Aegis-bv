@@ -229,6 +229,28 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS):
                                 g.union(c_root, g.add(("sub", ZERO, x)))
                             if 1 in x_consts:
                                 g.union(c_root, g.add(("sub", ZERO, y)))
+            # or(shl(x,c1), lshr(x,64−c1)) → rotl(x,c1) — fusion de rotation
+            # (Cranelift/instcombine ; sémantique Z/2^64, s1 ∈ [1..63])
+            if op == "or":
+                for (e1, e2) in ((a, b), (b, a)):
+                    for n1 in g.classes.get(e1, []):
+                        if n1[0] not in ("shl", "lshr") or len(n1) != 3:
+                            continue
+                        c1 = [k[1] for k in g.classes.get(n1[2], []) if k[0] == "const"]
+                        if not c1:
+                            continue
+                        s1 = c1[0] & 63
+                        want = "lshr" if n1[0] == "shl" else "shl"
+                        for n2 in g.classes.get(e2, []):
+                            if n2[0] != want or len(n2) != 3 or n2[1] != n1[1]:
+                                continue
+                            c2 = [k[1] for k in g.classes.get(n2[2], []) if k[0] == "const"]
+                            if not c2:
+                                continue
+                            s2 = c2[0] & 63
+                            if s1 != 0 and s2 == (64 - s1) & 63:
+                                rot = "rotl" if n1[0] == "shl" else "rotr"
+                                g.union(c_root, g.add((rot, n1[1], g.add(("const", s1)))))
             # rotl/rotr : même classe à quantités complémentaires
             if op == "rotl" and const_b:
                 g.union(c_root, g.add(("rotr", a, g.add(("const", (64 - (const_b[0] & 63)) & 63)))))

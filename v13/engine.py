@@ -23,7 +23,11 @@ ENGINE_RS = os.path.join(V13_DIR, "engine.rs")
 BUILD_DIR = os.path.join(V13_DIR, ".build")
 ENGINE_BIN = os.path.join(BUILD_DIR, "v13_engine")
 
+import threading
+
 COMPILE_FLAGS = ["-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native"]
+
+_COMPILE_LOCK = threading.Lock()
 
 
 def _src_fingerprint():
@@ -32,23 +36,26 @@ def _src_fingerprint():
 
 
 def compile_engine(force=False, rustc="rustc"):
-    """Compile le moteur si nécessaire (cache par empreinte du source Rust)."""
-    os.makedirs(BUILD_DIR, exist_ok=True)
-    fp = _src_fingerprint()
-    stamp = os.path.join(BUILD_DIR, "engine.stamp")
-    if not force and os.path.exists(ENGINE_BIN) and os.path.exists(stamp):
-        with open(stamp) as f:
-            if f.read().strip() == fp:
-                return ENGINE_BIN
-    t0 = time.time()
-    r = subprocess.run([rustc, *COMPILE_FLAGS, "-o", ENGINE_BIN, ENGINE_RS],
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        raise RuntimeError("Compilation du moteur V13 échouée :\n" + r.stderr[-3000:])
-    with open(stamp, "w") as f:
-        f.write(fp)
-    print(f"  ▸ Moteur Rust V13 compilé ({time.time() - t0:.1f}s, -O3, target-cpu=native)")
-    return ENGINE_BIN
+    """Compile le moteur si nécessaire (cache par empreinte du source Rust).
+    Thread-safe : double vérification sous verrou (le pipeline parallélise
+    les cibles, jamais deux rustc concurrents sur la même sortie)."""
+    with _COMPILE_LOCK:
+        os.makedirs(BUILD_DIR, exist_ok=True)
+        fp = _src_fingerprint()
+        stamp = os.path.join(BUILD_DIR, "engine.stamp")
+        if not force and os.path.exists(ENGINE_BIN) and os.path.exists(stamp):
+            with open(stamp) as f:
+                if f.read().strip() == fp:
+                    return ENGINE_BIN
+        t0 = time.time()
+        r = subprocess.run([rustc, *COMPILE_FLAGS, "-o", ENGINE_BIN, ENGINE_RS],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError("Compilation du moteur V13 échouée :\n" + r.stderr[-3000:])
+        with open(stamp, "w") as f:
+            f.write(fp)
+        print(f"  ▸ Moteur Rust V13 compilé ({time.time() - t0:.1f}s, -O3, target-cpu=native)")
+        return ENGINE_BIN
 
 
 def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),

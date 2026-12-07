@@ -57,10 +57,17 @@ def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs, c
 
 def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
              smt_instrs=6, node_budget=60_000_000, engine_timeout=600,
-             smt_time_budget=300, use_cache=True, verbose=True):
+             smt_time_budget=300, smt_bonus_s=5, use_cache=True, verbose=True,
+             lean="inline"):
     """Retourne un dict résultat :
-    {status: PROVED|FAILED|CACHED, cost, spec_cost, stage, prog, consts,
-     lean_s, seconds}"""
+    {status: PROVED|FAILED|CACHED|CANDIDATE, cost, spec_cost, stage, prog,
+     consts, lean_s, seconds}
+
+    lean="inline" : Oracle 3 (Lean) exécuté ici (défaut).
+    lean="defer"  : les oracles 1+2 tranchent, la preuve Lean est retournée
+    non exécutée (status CANDIDATE) pour que l'appelant la vérifie en lot
+    (certify_batch) — un seul démarrage Lean pour N cibles. Le stockage cache
+    est alors laissé à l'appelant APRÈS la preuve (jamais de non-prouvé)."""
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
     fp = cache_mod.fingerprint(spec_prog, consts, n_inputs)
@@ -93,23 +100,37 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         log(f"étage e-graph : coût {spec_cost} → {cost2}")
         candidates.append(("egraph", p2, c2, cost2))
 
-    # ── Étage 1/1b : moteur Rust (coût ≤ max_cost) ──
+    # ── Étage 1/1b : moteur Rust — bounded par le meilleur coût connu
+    # (aucun programme de coût ≥ best_known n'intéresse l'extraction) ──
+    best_known = min((c for _, _, _, c in candidates), default=None)
+    rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     engine.compile_engine()
-    prog_r, cost_r = engine.run_engine(spec_prog, consts, n_inputs, max_cost,
-                                       cexs=cexs, node_budget=node_budget,
-                                       retry_noseen=(max_cost <= 4),
-                                       timeout=engine_timeout)
-    if prog_r is not None:
-        log(f"étage rust : coût {cost_r}")
-        candidates.append(("rust", prog_r, list(consts), cost_r))
+    if rust_cap >= 1:
+        prog_r, cost_r = engine.run_engine(spec_prog, consts, n_inputs, rust_cap,
+                                           cexs=cexs, node_budget=node_budget,
+                                           retry_noseen=(max_cost <= 4),
+                                           timeout=engine_timeout)
+        if prog_r is not None:
+            log(f"étage rust : coût {cost_r}")
+            candidates.append(("rust", prog_r, list(consts), cost_r))
 
-    # ── Étage 2 : synthèse SMT (chantier 2) ──
-    prog_s, cost_s = smt_synthesize(spec_prog, consts, n_inputs,
-                                    max_instrs=smt_instrs,
-                                    time_budget=smt_time_budget, verbose=verbose)
-    if prog_s is not None and cost_s < spec_cost:
-        log(f"étage bitwuzla : coût {cost_s}")
-        candidates.append(("bitwuzla", prog_s, list(consts), cost_s))
+    # ── Étage 2 : synthèse SMT — mêmes bornes de coût saines : longueur ≤
+    # best_known − 1 et coût strictement inférieur au meilleur connu. Étage
+    # sauté si le plancher (0 ou 1 instr.) est déjà atteint.
+    best_known = min((c for _, _, _, c in candidates), default=None)
+    smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
+    if smt_cap >= 1:
+        # Budget complet pour la vraie découverte (aucun candidat) ; petit
+        # budget bonus sinon (chasse au strictement-moins-cher via la
+        # contrainte de coût du solveur).
+        budget = smt_time_budget if best_known is None else min(smt_time_budget, smt_bonus_s)
+        prog_s, cost_s = smt_synthesize(spec_prog, consts, n_inputs,
+                                        max_instrs=smt_cap,
+                                        time_budget=budget,
+                                        cost_cap=best_known, verbose=verbose)
+        if prog_s is not None and cost_s < spec_cost:
+            log(f"étage bitwuzla : coût {cost_s}")
+            candidates.append(("bitwuzla", prog_s, list(consts), cost_s))
 
     best = None
     for stage, cand, cconsts, cost in sorted(candidates, key=lambda x: x[3]):
@@ -130,6 +151,11 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         # ── Oracle 3 : Lean (chantier 4 : cfg immuable, repli portable) ──
         cand_lean = prog_to_lean(cand, cconsts, n_inputs)
         targ_lean = prog_to_lean(spec_prog, consts, n_inputs)
+        if lean == "defer":
+            best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
+                    "lean": build_lean(name, targ_lean, cand_lean, n_inputs),
+                    "lean_s": 0.0}
+            break
         cfg = LeanConfig()
         status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
                                     path=f"v13_{name}.lean")
@@ -152,6 +178,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         return {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
                 "stage": None, "prog": None, "consts": None, "lean": None,
                 "lean_s": 0.0, "seconds": round(time.time() - t0, 1)}
+
+    if lean == "defer":
+        # Aucun stockage cache ici : la preuve n'est pas encore exécutée.
+        return {"status": "CANDIDATE", "cost": best["cost"], "spec_cost": spec_cost,
+                "stage": best["stage"], "prog": best["prog"], "consts": best["consts"],
+                "lean": best["lean"], "lean_s": 0.0,
+                "targ_lean": targ_lean, "cand_lean": cand_lean,
+                "seconds": round(time.time() - t0, 1)}
 
     # ── Cache : on ne stocke QUE du déjà-prouvé ──
     if use_cache:

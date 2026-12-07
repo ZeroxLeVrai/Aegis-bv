@@ -101,10 +101,21 @@ impl Vec64 {
     fn zero() -> Vec64 { Vec64([0u64; N_TESTS]) }
 }
 
+// Hachage par blocs de 8 lanes (un mélange FNV par 64 octets) : 22 mélanges
+// au lieu de N_TESTS — le dédup est dans la boucle chaude du DFS.
 #[inline(always)]
 fn hash_vec(v: &Vec64) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     let mut i = 0;
+    while i + 8 <= N_TESTS {
+        let mut acc = 0u64;
+        for j in 0..8 {
+            acc = acc.rotate_left(9) ^ v.0[i + j].wrapping_mul(0x9E3779B97F4A7C15);
+        }
+        h ^= acc;
+        h = h.wrapping_mul(0x100000001b3);
+        i += 8;
+    }
     while i < N_TESTS {
         h ^= v.0[i];
         h = h.wrapping_mul(0x100000001b3);
@@ -175,7 +186,26 @@ fn kb_op(op: Op, kz: &[u64; MAX_REG], ko: &[u64; MAX_REG], r1: usize, r2: usize,
         Op::Xor => ((z1 & z2) | (o1 & o2), (z1 & o2) | (o1 & z2)),
         Op::IcmpEq | Op::IcmpUlt | Op::IcmpSlt => kb_icmp(),
         Op::Select => (z2 & kz[r3], o2 & ko[r3]),
-        Op::Add | Op::Sub => (((z1 & z2) | (o1 & o2)) & 1, ((z1 & o2) | (o1 & z2)) & 1),
+        // Add/Sub : known-bits EXACTS sous la première bit inconnue commune
+        // (google/souper) — les bits < p des deux opérandes sont connus, donc
+        // la retenue l'est aussi : la somme/diff basse est calculée exactement.
+        Op::Add | Op::Sub => {
+            let known_both = (z1 | o1) & (z2 | o2);
+            let unknown = !known_both;
+            if unknown == 0 {
+                // tous les bits connus : valeur exacte via les o (0 si connu à 0)
+                // NB : o = bits connus à 1, z = bits connus à 0 → valeur = o
+                ((!(o1.wrapping_add(o2))) , o1.wrapping_add(o2))
+            } else {
+                let p = unknown.trailing_zeros() as u32;
+                let low = if p == 0 { 0 } else { (1u64 << p) - 1 };
+                let (a_low, b_low) = (o1 & low, o2 & low);
+                let s = if matches!(op, Op::Add) { a_low.wrapping_add(b_low) }
+                        else { a_low.wrapping_sub(b_low) };
+                let s_low = s & low;
+                ((!s_low) & low, s_low)
+            }
+        }
         _ => (0, 0),
     }
 }

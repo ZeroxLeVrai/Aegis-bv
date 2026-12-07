@@ -141,3 +141,46 @@ def certify(name, target_lean, cand_lean, arity, path=None, timeout=300):
 def certify_suite(entries, path, timeout=600):
     """entries = [(name, targ, cand, arity, meta)] → (status, info, dt)."""
     return run_lean(build_suite(entries), path, arity=1, keep=True, timeout=timeout)
+
+
+def certify_batch(entries, path, timeout=600):
+    """Vérifie N théorèmes en UNE invocation de Lean (le démarrage de Lean,
+    ~1,5 s, est amorti). entries = [(name, targ, cand, arity)].
+    Retourne ({name: (status, info, dt)}, code, dt_global).
+    Parsing par théorème : `#print axioms {name}` en sortie + audit liste
+    blanche ; toute erreur citant le nom → FAIL pour ce théorème seul."""
+    metas = ["batch"] * len(entries)
+    built = [(n, t, c, a, m) for (n, t, c, a), m in zip(entries, metas)]
+    code = build_suite(built)
+    t0 = time.time()
+    try:
+        with open(path, "w") as f:
+            f.write(code)
+        r = subprocess.run(["lean", path], capture_output=True, text=True,
+                           timeout=timeout)
+    except FileNotFoundError:
+        return ({n: ("NO_LEAN", "lean introuvable (PATH ?)", 0.0) for n, _, _, _ in entries}, code, 0.0)
+    except subprocess.TimeoutExpired:
+        return ({n: ("TIMEOUT", None, time.time() - t0) for n, _, _, _ in entries}, code, time.time() - t0)
+    dt = time.time() - t0
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    low = out.lower()
+    results = {}
+    for (name, _t, _c, arity) in entries:
+        if "deterministic timeout" in low or "maxheartbeats" in low:
+            results[name] = ("TIMEOUT", out[-500:], dt)
+            continue
+        m = re.search(rf"'{name}' does not depend on any axioms", out)
+        m2 = re.search(rf"'{name}' depends on axioms:\s*\[([^\]]*)\]", out)
+        if m is not None:
+            results[name] = ("OK", name, dt)
+        elif m2 is not None:
+            axs = [a.strip() for a in m2.group(1).split(",") if a.strip()]
+            bad = [a for a in axs if a not in AXIOMS_ALLOWED]
+            results[name] = (("OK", name, dt) if not bad
+                             else ("FAIL", "audit axiomes : " + str(bad)[:200], dt))
+        else:
+            # erreur locale : bloc d'erreur citant le théorème
+            k = out.find(name)
+            results[name] = ("FAIL", (out[max(0, k - 200):k + 300] if k >= 0 else out[-500:]), dt)
+    return (results, code, dt)

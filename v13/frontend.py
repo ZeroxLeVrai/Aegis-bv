@@ -157,6 +157,8 @@ def _linearize(tree, consts, arity):
 _WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul", "i64.xor": "xor",
             "i64.and": "and", "i64.or": "or", "i64.shl": "shl", "i64.shr_s": "ashr",
             "i64.shr_u": "lshr", "i64.rotl": "rotl", "i64.rotr": "rotr"}
+# Mnémoniques nus tolérés (forme abrégée écrite à la main dans un .wat) :
+_WAT_OPS = {**_WAT_MAP, **{v: v for v in _WAT_MAP.values()}}
 
 
 def parse_wat(text):
@@ -183,8 +185,10 @@ def parse_wat(text):
                 args.append(a)
             else:
                 j += 1
-        if head in _WAT_MAP:
-            return ("op", _WAT_MAP[head], args), j + 1
+        if head in _WAT_OPS:
+            return ("op", _WAT_OPS[head], args), j + 1
+        if head.startswith("i64.") or head in _WAT_MAP.values():
+            raise ValueError(f"instruction WASM non supportée : {head}")
         for a in args:
             if a[0] == "op":
                 return a, j + 1
