@@ -1,22 +1,16 @@
-name: V12 CI
+name: V13 CI
 
 on:
   push:
     branches: ["**"]
-    paths: ["v12_ultime.py", "ci_smoke.py", ".github/workflows/ci.yml"]
+    paths: ["v13/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["v12_ultime.py", "ci_smoke.py", ".github/workflows/ci.yml"]
-  workflow_dispatch:
-    inputs:
-      full:
-        description: "Lancer aussi le pipeline complet (Lean 4.28 + Bitwuzla, ~50 min)"
-        type: boolean
-        default: false
+    paths: ["v13/**", ".github/workflows/ci.yml"]
 
 jobs:
-  smoke:
+  v13-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -24,8 +18,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Vérification syntaxe Python
-        run: python -m py_compile v12_ultime.py
+      - name: Vérification syntaxe des modules V13
+        run: python -m py_compile v13/*.py
 
       - name: Rustc présent ? (sinon installation minimale)
         run: |
@@ -35,28 +29,14 @@ jobs:
           fi
           rustc --version
 
-      - name: Compilation moteur Rust + smoke test (4 benchmarks)
-        run: python ci_smoke.py
+      - name: Installation Bitwuzla (QF_BV)
+        run: pip install bitwuzla
 
-  full:
-    if: (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full]'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
+      - name: Installation Lean 4.28.0 (elan)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Pipeline complet (installe automatiquement Lean 4.28, rustc, bitwuzla)
-        run: python v12_ultime.py
-
-      - name: Publication des livrables
-        uses: actions/upload-artifact@v4
-        with:
-          name: V12-livrables
-          path: |
-            V12_Certified.lean
-            v12_results.json
-            README_V12.md
+      - name: V13 smoke — découverte from scratch + preuve Lean 4
+        run: python v13/ci_smoke.py
