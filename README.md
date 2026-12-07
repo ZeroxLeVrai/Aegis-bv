@@ -27,6 +27,17 @@ Ta propre fonction (après le clonage ci-dessus) :
 !python colab_v13.py --ll kernel.ll        # LLVM IR
 ```
 
+## Mode interactif — interface guidée
+
+```python
+!python menu_v13.py
+```
+
+Menu à 5 entrées : **1** optimiser une fonction (superoptimiseur),
+**2** analyser un nombre (binaire, popcount, parité, rotations…),
+**3** balayer une plage A→B (tous les popcounts + statistiques),
+**4** démo certifiée, **5** à propos (les 3 oracles expliqués).
+
 ## Oracles (chaîne de certification)
 
 1. **Test différentiel** — 256 cas aléatoires + cas de base + contre-exemples.
