@@ -1,14 +1,28 @@
 """V13 — Frontends universels : expressions C-like, WebAssembly Text, LLVM IR.
 
-- `parse_expr("(x ^ (x & (x - 1)))", arity=1)` → (spec IR, consts)
-- `parse_wat(text)` : blocs arithmétiques purs i64 d'un fichier .wat
-  (i64.add/sub/mul/xor/and/or/shl/shr_s/shr_u/rotl, local.get, i64.const)
-- `parse_ll(text)` : instructions entières 64 bits d'un fichier .ll
-  (%r = add/sub/mul/xor/and/or/shl/lshr/ashr i64 %a, %b)
+SOUS-ENSEMBLES STRICTS (V13.2) — chaque frontend refuse explicitement tout ce
+qu'il ne modélise pas ; il ne transforme jamais silencieusement une entrée.
+
+- `parse_expr("(x ^ (x & (x - 1)))", arity=1)` → (spec IR, consts, arity)
+  Tokenizer strict : hexadécimal/binaire/octal/décimal, rejet de tout token
+  inconnu ou restant. `extra_consts` permet au CLI de fusionner le pool
+  utilisateur `--consts` avec les constantes littérales de l'expression.
+
+- `parse_wat(text)` : UNE fonction, forme folded, corps = une seule expression
+  i64, `(result i64)` obligatoire, `local.get` borné aux paramètres.
+  Blocs, boucles, appels, locals mutables, retours multiples : refusés.
+
+- `parse_ll(text)` : UNE fonction, SSA linéaire mono-bloc, instructions
+  add/sub/mul/xor/and/or/shl/lshr/ashr i64 SANS flags (nuw/nsw/exact → refus :
+  sémantique poison non modélisée par Z/2^64). Les quantités de shift sont
+  obligatoirement constantes dans [0,63] (au-delà : poison LLVM, refus).
+  La valeur de retour est lue depuis `ret i64 ...` (dead code éliminé) —
+  jamais la dernière ligne.
 
 Les constantes rencontrées alimentent le pool de constantes passé au moteur.
 Références : bytecodealliance/wasmtime (sémantique WASM i64), AliveToolkit/
-alive2 (sémantique LLVM, wrapping + shifts poison).
+alive2 (sémantique LLVM, wrapping + shifts poison), google/souper (IR séparé
+de l'encodage SMT).
 """
 
 import re
@@ -25,88 +39,138 @@ _EXPR_OPS = {
 }
 _CONSTS_RESERVED = {0, 1}
 
+_EXPR_TOKEN_RE = re.compile(
+    r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|<<|>>|[()]|[-+*&|^~]|[xy]|[0-9]+"
+)
 
-def parse_expr(text, arity=1):
-    """Parse une expression infixe C-like → (prog IR, consts).
-    Constantes 0 et 1 toujours présentes ; chaque autre constante rejoint le
-    pool (les shifts l'utilisent comme quantité)."""
-    tokens = re.findall(r"<<|>>|[()]|[-+*&|^~]|x|y|\d+|0x[0-9a-fA-F]+", text.replace(" ", ""))
+
+def _tokenize_expr(text):
+    """Tokenise sans ignorer les caractères inconnus."""
+    if not isinstance(text, str):
+        raise TypeError("l'expression doit être une chaîne")
+    tokens = []
+    cursor = 0
+    for match in _EXPR_TOKEN_RE.finditer(text):
+        gap = text[cursor:match.start()]
+        if gap.strip():
+            raise ValueError(f"token invalide : {gap.strip()!r}")
+        tokens.append(match.group(0))
+        cursor = match.end()
+    if text[cursor:].strip():
+        raise ValueError(f"token invalide : {text[cursor:].strip()!r}")
+    if not tokens:
+        raise ValueError("expression vide")
+    return tokens
+
+
+def parse_expr(text, arity=1, extra_consts=None):
+    """Parse une expression C-like en IR BitVec64.
+
+    extra_consts permet au CLI d'ajouter un pool de constantes candidates
+    sans perdre les constantes littérales de l'expression.
+    Les shifts restent à quantité constante dans cette version de l'IR.
+    """
+    if arity not in (1, 2):
+        raise ValueError("arity doit valoir 1 ou 2")
+
     consts = [0, 1]
+    for value in extra_consts or []:
+        value = int(value) & MASK
+        if value not in consts:
+            consts.append(value)
+
+    tokens = _tokenize_expr(text)
     pos = [0]
 
     def peek():
         return tokens[pos[0]] if pos[0] < len(tokens) else None
 
     def take():
-        t = peek()
-        pos[0] += 1
-        return t
+        token = peek()
+        if token is not None:
+            pos[0] += 1
+        return token
 
     def prim():
-        t = take()
-        if t == "(":
-            e = expr(0)
-            assert take() == ")", "parenthèse fermante attendue"
-            return e
-        if t == "~":
-            a = prim()
-            return ("xor", a, ("const", MASK))
-        if t == "-":
-            a = prim()
-            if a[0] == "const":
-                return ("const", (-a[1]) & MASK)
-            return ("sub", ("const", 0), a)
-        if t in ("x", "y"):
-            return ("var", 0 if t == "x" else 1)
-        v = int(t, 0) & MASK
-        if v not in consts:
-            consts.append(v)
-        return ("const", v)
+        token = take()
+        if token is None:
+            raise ValueError("opérande manquant ou expression incomplète")
 
-    def expr(minp):
+        if token == "(":
+            node = expr(0)
+            if take() != ")":
+                raise ValueError("parenthèse fermante attendue")
+            return node
+
+        if token == "~":
+            arg = prim()
+            return ("xor", arg, ("const", MASK))
+
+        if token == "-":
+            arg = prim()
+            if arg[0] == "const":
+                return ("const", (-arg[1]) & MASK)
+            return ("sub", ("const", 0), arg)
+
+        if token in ("x", "y"):
+            index = 0 if token == "x" else 1
+            if index >= arity:
+                raise ValueError("la variable y exige arity=2")
+            return ("var", index)
+
+        if token.lower().startswith(("0x", "0b", "0o")):
+            value = int(token, 0) & MASK
+        else:
+            value = int(token, 10) & MASK
+        if value not in consts:
+            consts.append(value)
+        return ("const", value)
+
+    def expr(min_precedence):
         lhs = prim()
         while True:
-            t = peek()
-            if t is None or t not in _EXPR_OPS:
+            token = peek()
+            if token is None or token not in _EXPR_OPS:
                 return lhs
-            p, op = _EXPR_OPS[t]
-            if p < minp:
+            precedence, op = _EXPR_OPS[token]
+            if precedence < min_precedence:
                 return lhs
             take()
-            rhs = expr(p + 1)
+            rhs = expr(precedence + 1)
             if op in ("shl", "lshr"):
-                if rhs[0] == "const":
-                    amt = rhs[1] & 63
-                    if amt not in consts:
-                        consts.append(amt)
-                    lhs = (op, lhs, ("cref", amt))
-                else:
+                if rhs[0] != "const":
                     raise ValueError("shift par une valeur non constante non supporté")
+                amount = rhs[1] & 63
+                if amount not in consts:
+                    consts.append(amount)
+                lhs = (op, lhs, ("cref", amount))
             else:
                 lhs = (op, lhs, rhs)
 
-    def resolve(e):
-        if e[0] == "cref":
-            return ("const", e[1])
-        if e[0] in ("var", "const"):
-            return e
-        return (e[0],) + tuple(resolve(k) for k in e[1:])
+    def resolve(node):
+        if node[0] == "cref":
+            return ("const", node[1])
+        if node[0] in ("var", "const"):
+            return node
+        return (node[0],) + tuple(resolve(child) for child in node[1:])
 
-    def fold(e):
-        if e[0] in ("var", "const"):
-            return e
-        kids = [fold(k) for k in e[1:]]
-        if e[0] in ("var", "const"):
-            return e
-        if all(k[0] == "const" for k in kids):
-            if e[0] in SHIFTS:
-                return ("const", ir_eval(e[0], kids[0][1], kids[1][1] & 63, 0))
-            if e[0] == SELECT:
-                return ("const", ir_eval(e[0], kids[0][1], kids[1][1], kids[2][1]))
-            return ("const", ir_eval(e[0], kids[0][1], kids[1][1], 0))
-        return (e[0],) + tuple(kids)
+    def fold(node):
+        if node[0] in ("var", "const"):
+            return node
+        children = [fold(child) for child in node[1:]]
+        if all(child[0] == "const" for child in children):
+            if node[0] in SHIFTS:
+                return ("const", ir_eval(node[0], children[0][1], children[1][1] & 63, 0))
+            if node[0] == SELECT:
+                return ("const", ir_eval(node[0], children[0][1], children[1][1], children[2][1]))
+            return ("const", ir_eval(node[0], children[0][1], children[1][1], 0))
+        return (node[0],) + tuple(children)
 
-    tree = fold(resolve(expr(0)))
+    parsed = expr(0)
+    if peek() is not None:
+        raise ValueError(f"token inattendu après l'expression : {peek()!r}")
+
+    tree = fold(resolve(parsed))
     prog, consts = _linearize(tree, consts, arity)
     return prog, consts, arity
 
@@ -152,7 +216,7 @@ def _linearize(tree, consts, arity):
     return prog, consts
 
 
-# ── WebAssembly Text (.wat) ────────────────────────────────────────────────
+# ── WebAssembly Text (.wat) — sous-ensemble strict ─────────────────────────
 
 _WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul", "i64.xor": "xor",
             "i64.and": "and", "i64.or": "or", "i64.shl": "shl", "i64.shr_s": "ashr",
@@ -160,23 +224,100 @@ _WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul", "i64.xor": "xo
 # Mnémoniques nus tolérés (forme abrégée écrite à la main dans un .wat) :
 _WAT_OPS = {**_WAT_MAP, **{v: v for v in _WAT_MAP.values()}}
 
+_WAT_FORBIDDEN = ("(block", "(loop", "(if", "(call", "(local.set", "(local.tee",
+                  "(local.declare", "(br", "(return", "(memory", "(table",
+                  "(global", "(i32.", "(i64.store", "(i64.load", "(f32.", "(f64.")
+
+_WAT_FUNC_RE = re.compile(r"\(func\b")
+
 
 def parse_wat(text):
-    """Extrait la valeur de retour d'une fonction i64 (forme folded) sous
-    forme IR. Retourne (prog, consts, n_inputs)."""
-    if "(func" not in text:
+    """Extrait la valeur de retour d'UNE fonction i64 (forme folded) sous
+    forme IR. Retourne (prog, consts, n_inputs).
+
+    Sous-ensemble strict : une seule fonction par module, `(result i64)`
+    obligatoire, corps = une seule expression folded, `local.get` limité aux
+    paramètres. Tout le reste est refusé explicitement.
+    """
+    n_funcs = len(_WAT_FUNC_RE.findall(text))
+    if n_funcs == 0:
         raise ValueError("aucune fonction trouvée dans le .wat")
-    n_inputs = len(re.findall(r"\(param i64\)", text))
+    if n_funcs > 1:
+        raise ValueError(f"{n_funcs} fonctions trouvées : la sélection d'une "
+                         "fonction n'est pas supportée — fournir un module à "
+                         "fonction unique")
+
+    for bad in _WAT_FORBIDDEN:
+        if bad in text:
+            raise ValueError(f"construction WASM non supportée : {bad})")
+
     toks = re.findall(r"\(|\)|[^\s()]+", text)
 
+    def func_span(start):
+        depth = 0
+        for j in range(start, len(toks)):
+            if toks[j] == "(":
+                depth += 1
+            elif toks[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    return j
+        raise ValueError("fonction .wat non fermée")
+
+    fstart = next(i for i, t in enumerate(toks) if t == "func") - 1
+    if toks[fstart] != "(":
+        raise ValueError("fonction .wat mal formée")
+    fend = func_span(fstart)
+
+    # Comptage des paramètres de CETTE fonction (groupés ou non), et type.
+    n_inputs = 0
+    has_result = False
+    j = fstart + 2
+    body_start = fend
+    while j < fend:
+        if toks[j] == "param":
+            k = j + 1
+            d = 1
+            while k < fend and d > 0:
+                if toks[k] == "(":
+                    d += 1
+                elif toks[k] == ")":
+                    d -= 1
+                k += 1
+            inner = toks[j + 1:k - 1]
+            types = [t for t in inner if t in ("i64", "i32", "f32", "f64")]
+            if any(t != "i64" for t in types):
+                raise ValueError("paramètre non-i64 non supporté dans le .wat")
+            n_inputs += len(types)
+            j = k
+            continue
+        if toks[j] == "result":
+            if toks[j + 1] != "i64":
+                raise ValueError("résultat non-i64 non supporté dans le .wat")
+            has_result = True
+            body_start = j + 3
+        j += 1
+    if not has_result:
+        raise ValueError("aucun (result i64) dans la fonction .wat")
+    if n_inputs > 2:
+        raise ValueError("plus de deux paramètres i64 non supporté")
+
+    # Corps = une seule expression folded entre body_start et fend.
     def node(i):
         if toks[i] != "(":
             raise ValueError("WAT mal formé")
         head = toks[i + 1]
         if head == "local.get":
-            return ("reg", int(toks[i + 2])), i + 4
+            idx = int(toks[i + 2])
+            if idx >= n_inputs:
+                raise ValueError(f"local.get {idx} hors des {n_inputs} paramètres")
+            return ("reg", idx), i + 4
         if head == "i64.const":
-            return ("const", int(toks[i + 2]) & MASK), i + 4
+            return ("const", int(toks[i + 2], 0) & MASK), i + 4
+        if head not in _WAT_OPS:
+            if head.startswith("i64.") or head in _WAT_MAP.values():
+                raise ValueError(f"instruction WASM non supportée : {head}")
+            raise ValueError(f"syntaxe .wat non supportée : {head}")
         j = i + 2
         args = []
         while toks[j] != ")":
@@ -187,14 +328,18 @@ def parse_wat(text):
                 j += 1
         if head in _WAT_OPS:
             return ("op", _WAT_OPS[head], args), j + 1
-        if head.startswith("i64.") or head in _WAT_MAP.values():
-            raise ValueError(f"instruction WASM non supportée : {head}")
-        for a in args:
-            if a[0] == "op":
-                return a, j + 1
-        return ("ignore",), j + 1
+        raise ValueError(f"instruction WASM non supportée : {head}")
 
-    root, _ = node(0)
+    # première s-expr du corps : le sous-ensemble supporté est UNE expression
+    # folded commençant par '('
+    if body_start >= fend or toks[body_start] != "(":
+        raise ValueError("corps .wat non supporté : une expression folded "
+                         "entre parenthèses est attendue")
+    first = body_start
+    root, after = node(first)
+    leftover = [t for t in toks[after:fend] if t != ")"]
+    if leftover:
+        raise ValueError(f"corps .wat non supporté (tokens restants : {leftover[:4]})")
     if root[0] != "op":
         raise ValueError("aucune expression i64 trouvée dans le .wat")
 
@@ -242,31 +387,67 @@ def parse_wat(text):
     return prog, consts, n_inputs
 
 
-# ── LLVM IR (.ll) ──────────────────────────────────────────────────────────
+# ── LLVM IR (.ll) — sous-ensemble SSA linéaire strict ──────────────────────
 
 _LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor", "and": "and",
            "or": "or", "shl": "shl", "lshr": "lshr", "ashr": "ashr"}
-_LL_LINE = re.compile(
-    r"%([\w.]+)\s*=\s*(\w+)\s+i64\s+(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))")
+
+_LL_INST_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr)\s+i64\s+"
+    r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
+_LL_RET_RE = re.compile(r"^ret\s+i64\s+(?:%([\w.]+)|(-?\d+))$")
+_LL_DEFINE_RE = re.compile(r"define\s+i64\s+@([\w.]+)\s*\(([^)]*)\)\s*\{")
+_LL_PARAM_RE = re.compile(r"^i64\s+%([\w.]+)$")
+
+_LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ", "select ",
+                 "getelementptr", "load ", "store ", "icmp ", "zext", "sext",
+                 "trunc", "alloca", "nuw", "nsw", "exact")
 
 
 def parse_ll(text):
-    """Extrait les instructions binaires i64 d'un .ll (une fonction, SSA
-    linéaire). Retourne (prog, consts, n_inputs)."""
-    mparams = re.search(r"define\s+i64\s+@[\w.]+\(([^)]*)\)", text)
-    if not mparams:
-        raise ValueError("aucune fonction i64 trouvée dans le .ll")
+    """Extrait la fonction retournée d'un .ll (une fonction, un bloc, SSA
+    linéaire). Retourne (prog, consts, n_inputs).
+
+    La sortie est lue depuis `ret i64 ...` (slicing arrière, code mort
+    éliminé) — JAMAIS la dernière instruction. Flags poison (nuw/nsw/exact),
+    shifts dynamiques ou ≥ 64, paramètres non-i64, plusieurs fonctions,
+    plusieurs blocs : refus explicites.
+    """
+    if len(_LL_DEFINE_RE.findall(text)) != 1:
+        raise ValueError("le frontend LLVM exige exactement une fonction "
+                         "define i64 @ ...")
+    for bad in _LL_FORBIDDEN:
+        if bad in text:
+            raise ValueError(f"construction LLVM non supportée : {bad!r} "
+                             "(sémantique non modélisée par l'IR BitVec64)")
+
+    mdef = _LL_DEFINE_RE.search(text)
+    open_brace = text.index("{", mdef.start())
+    close_brace = text.find("\n}", open_brace)
+    if close_brace < 0:
+        close_brace = text.find("}", open_brace)
+    if close_brace < 0:
+        raise ValueError("fonction LLVM non fermée")
+    body = text[open_brace + 1:close_brace]
+
     names = {}
     n_inputs = 0
-    for p in mparams.group(1).split(","):
+    for p in mdef.group(2).split(","):
         p = p.strip()
-        mm = re.search(r"%([\w.]+)", p)
-        if mm:
-            names[mm.group(1)] = n_inputs
-            n_inputs += 1
+        if not p:
+            continue
+        mp = _LL_PARAM_RE.match(p)
+        if not mp:
+            raise ValueError(f"paramètre LLVM non supporté (i64 attendu) : {p!r}")
+        names[mp.group(1)] = n_inputs
+        n_inputs += 1
+    if n_inputs > 2:
+        raise ValueError("plus de deux paramètres i64 non supporté")
+
     consts = [0, 1]
     regs = dict(names)
     prog = []
+    ret_operand = None
 
     def const_reg(v):
         v &= MASK
@@ -274,33 +455,88 @@ def parse_ll(text):
             consts.append(v)
         return n_inputs + consts.index(v)
 
-    def reg(name, const):
+    def reg_or_const(name, const):
         if const is not None:
             return const_reg(int(const) & MASK)
         if name not in regs:
-            raise ValueError(f"registre LLVM inconnu : %{name}")
+            raise ValueError(f"opérande SSA non défini ou inconnu : %{name}")
         return regs[name]
 
-    for m in _LL_LINE.finditer(text):
-        dst, op, s1, c1, s2, c2 = m.groups()
-        if op in _LL_MAP:
-            for c in (c1, c2):
-                if c is not None:
-                    const_reg(int(c) & MASK)
-
-    for m in _LL_LINE.finditer(text):
-        dst, op, s1, c1, s2, c2 = m.groups()
-        if op not in _LL_MAP:
+    # Passe 1 : parser TOUTES les instructions et collecter TOUTES les
+    # constantes AVANT d'allouer le moindre registre temporaire. Une
+    # allocation au fil de l'eau décalerait les indices déjà attribués dès
+    # qu'une constante tardive grossit le pool (bug V13.2 : `%a = add %x, 1`
+    # puis `%b = add %a, 2` faisait pointer l'opérande %a sur la constante 2).
+    parsed = []
+    for raw in body.splitlines():
+        line = raw.split(";")[0].strip()
+        if not line:
             continue
+        m = _LL_RET_RE.match(line)
+        if m:
+            ret_operand = (m.group(1), m.group(2))
+            break
+        m = _LL_INST_RE.match(line)
+        if not m:
+            raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
+        dst, op, s1, c1, s2, c2 = m.groups()
         ir_op = _LL_MAP[op]
-        r1 = reg(s1, c1)
-        r2 = reg(s2, c2)
         if ir_op in SHIFTS:
-            amt = (int(c2) if c2 is not None else 0) & 63
+            if c2 is None:
+                raise ValueError(f"shift LLVM dynamique non supporté pour %{dst} : "
+                                 "l'IR V13 exige une quantité constante")
+            amt = int(c2)
+            if amt < 0 or amt >= 64:
+                raise ValueError(f"shift LLVM hors plage ({amt}) : "
+                                 "sémantique poison, refus")
+        parsed.append((dst, op, s1, c1, s2, c2))
+        if c1 is not None:
+            const_reg(int(c1))
+        if c2 is not None and _LL_MAP[op] not in SHIFTS:
+            const_reg(int(c2))
+
+    # Passe 2 : allocation des registres sur le pool de constantes FINAL.
+    for dst, op, s1, c1, s2, c2 in parsed:
+        r1 = reg_or_const(s1, c1)
+        ir_op = _LL_MAP[op]
+        if ir_op in SHIFTS:
+            amt = int(c2)
             prog.append((ir_op, r1, const_reg(amt), 0, amt))
         else:
+            r2 = reg_or_const(s2, c2)
             prog.append((ir_op, r1, r2, 0, 0))
         regs[dst] = n_inputs + len(consts) + len(prog) - 1
-    if not prog:
+
+    if ret_operand is None:
+        raise ValueError("aucun `ret i64` trouvé dans la fonction LLVM")
+
+    rname, rconst = ret_operand
+    if rconst is not None:
+        raise ValueError("`ret i64 <constante>` non supporté (l'IR V13 exige "
+                         "au moins une instruction)")
+    if rname not in regs:
+        raise ValueError(f"ret vers un registre inconnu : %{rname}")
+
+    # Slicing arrière : garder uniquement les instructions qui alimentent ret.
+    n_base = n_inputs + len(consts)
+    ret_reg = regs[rname]
+    if ret_reg < n_base:
+        raise ValueError("ret vers un simple paramètre/constante non supporté")
+    keep = [False] * len(prog)
+    keep[ret_reg - n_base] = True
+    changed = True
+    while changed:
+        changed = False
+        for i, inst in enumerate(prog):
+            if not keep[i]:
+                continue
+            for r in inst[1:4]:
+                if n_base <= r < n_base + len(prog):
+                    if not keep[r - n_base]:
+                        keep[r - n_base] = True
+                        changed = True
+
+    kept = [inst for inst, k in zip(prog, keep) if k]
+    if not kept:
         raise ValueError("aucune instruction i64 exploitable dans le .ll")
-    return prog, consts, n_inputs
+    return kept, consts, n_inputs

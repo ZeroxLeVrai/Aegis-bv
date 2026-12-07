@@ -386,7 +386,7 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
         while True:
             remaining = time_budget - (time.time() - t_start)
             if remaining < 2:
-                return (None, 0)
+                return (None, 0, "TIMEOUT")
             target_vals = prog_on_tests(spec_prog, consts, n_inputs, tests)
             ctx = Bz(timeout_s=max(1.0, remaining))
             reg_vals = []
@@ -398,7 +398,14 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
             prog, status = _solve_length(ctx, m, n_inputs + len(consts), n_inputs,
                                          consts, reg_vals, tvals, len(tests),
                                          cost_cap=cost_cap)
-            if status == "UNSAT" or status == "UNKNOWN":
+            if status == "UNKNOWN":
+                # V13.2 : UNKNOWN (budget solveur / indéterminé) n'est PAS une
+                # preuve d'absence de programme — arrêt honnête de l'étage.
+                if verbose:
+                    print("      ⏱ SMT UNKNOWN (budget/indéterminé) — "
+                          "recherche SMT incomplète, aucun candidat cru")
+                return (None, 0, "UNKNOWN")
+            if status == "UNSAT":
                 break  # aucun programme de longueur m sur ces points → m+1
             ok, cex = symbolic_equiv_ir(
                 prog, spec_prog, consts, n_inputs,
@@ -410,7 +417,7 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
                 if verbose:
                     print(f"      ★ SMT : programme de {m} instr. (coût {cost}) "
                           f"prouvé équivalent en {time.time() - t_start:.1f}s")
-                return (prog, cost)
+                return (prog, cost, "FOUND")
             if cex is None or cex in cex_seen or len(tests) >= max_points:
                 break  # bloqué : passer à la longueur supérieure
             cex_seen.add(cex)
@@ -418,4 +425,4 @@ def smt_synthesize(spec_prog, consts, n_inputs, max_instrs=6,
             if verbose:
                 print(f"      ↻ CEX SMT x=0x{cex[0]:016x}"
                       + (f" y=0x{cex[1]:016x}" if n_inputs == 2 else ""))
-    return (None, 0)
+    return (None, 0, "NO_CANDIDATE")

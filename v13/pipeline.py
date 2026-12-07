@@ -79,9 +79,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
     def lean_verify(code, path, arity):
         return run_lean(code, path, arity)
 
-    # ── Cache (chantier 3) : hit → rejeu Lean uniquement ──
+    # ── Cache (chantier 3) : hit → preuve liée à la paire, rejeu Lean ──
     if use_cache:
-        entry = cache_mod.lookup(fp, None, None, n_inputs, lean_verify)
+        entry = cache_mod.lookup(fp, name, spec_prog, consts, n_inputs, lean_verify)
         if entry is not None:
             prog = [tuple(p) for p in entry["prog"]]
             log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en {entry.get('replay_s', '?')}s")
@@ -106,13 +106,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     engine.compile_engine()
     if rust_cap >= 1:
-        prog_r, cost_r = engine.run_engine(spec_prog, consts, n_inputs, rust_cap,
-                                           cexs=cexs, node_budget=node_budget,
-                                           retry_noseen=(max_cost <= 4),
-                                           timeout=engine_timeout)
+        prog_r, cost_r, rust_status = engine.run_engine(spec_prog, consts, n_inputs, rust_cap,
+                                                        cexs=cexs, node_budget=node_budget,
+                                                        retry_noseen=(max_cost <= 4),
+                                                        timeout=engine_timeout)
         if prog_r is not None:
             log(f"étage rust : coût {cost_r}")
             candidates.append(("rust", prog_r, list(consts), cost_r))
+        else:
+            log(f"étage rust : aucun candidat ({rust_status})")
 
     # ── Étage 2 : synthèse SMT — mêmes bornes de coût saines : longueur ≤
     # best_known − 1 et coût strictement inférieur au meilleur connu. Étage
@@ -124,13 +126,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         # budget bonus sinon (chasse au strictement-moins-cher via la
         # contrainte de coût du solveur).
         budget = smt_time_budget if best_known is None else min(smt_time_budget, smt_bonus_s)
-        prog_s, cost_s = smt_synthesize(spec_prog, consts, n_inputs,
-                                        max_instrs=smt_cap,
-                                        time_budget=budget,
-                                        cost_cap=best_known, verbose=verbose)
+        prog_s, cost_s, smt_status = smt_synthesize(spec_prog, consts, n_inputs,
+                                                    max_instrs=smt_cap,
+                                                    time_budget=budget,
+                                                    cost_cap=best_known, verbose=verbose)
         if prog_s is not None and cost_s < spec_cost:
             log(f"étage bitwuzla : coût {cost_s}")
             candidates.append(("bitwuzla", prog_s, list(consts), cost_s))
+        elif verbose and smt_status != "NO_CANDIDATE":
+            log(f"étage bitwuzla : recherche incomplète ({smt_status})")
 
     best = None
     for stage, cand, cconsts, cost in sorted(candidates, key=lambda x: x[3]):
@@ -187,11 +191,11 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
                 "targ_lean": targ_lean, "cand_lean": cand_lean,
                 "seconds": round(time.time() - t0, 1)}
 
-    # ── Cache : on ne stocke QUE du déjà-prouvé ──
+    # ── Cache : on ne stocke QUE du déjà-prouvé, lié à la paire ──
     if use_cache:
-        cache_mod.store(fp, {"prog": [list(p) for p in best["prog"]],
-                             "consts": best["consts"], "cost": best["cost"],
-                             "lean": best["lean"]})
+        cache_mod.store(fp, cache_mod.build_entry(
+            name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
+            best["lean"], cost=best["cost"]))
     return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
             "stage": best["stage"], "prog": best["prog"], "consts": best["consts"],
             "lean": best["lean"], "lean_s": best["lean_s"],
