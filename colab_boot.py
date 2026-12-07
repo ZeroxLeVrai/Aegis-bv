@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Amorce V13 pour Google Colab — UNE seule commande à coller dans une cellule :
+"""Amorce V15 pour Google Colab — UNE seule commande à coller dans une cellule :
 
     !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
 
@@ -12,7 +12,7 @@ Ce que fait l'amorce (stdlib uniquement, aucune dépendance) :
 
 Variables d'environnement :
     V13_REPO_DIR — répertoire d'installation (défaut : ~/V13ProjectAlpha)
-    V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/https-github.com-…)
+    V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha)
     V13_BRANCH   — branche à récupérer (défaut : main)
 """
 
@@ -24,11 +24,8 @@ import sys
 import tarfile
 import urllib.request
 
-REPO = os.environ.get(
-    "V13_REPO",
-    "ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha")
-DIR = os.path.expanduser(
-    os.environ.get("V13_REPO_DIR", "~/V13ProjectAlpha"))
+REPO = os.environ.get("V13_REPO", "ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha")
+DIR = os.path.expanduser(os.environ.get("V13_REPO_DIR", "~/V13ProjectAlpha"))
 BRANCH = os.environ.get("V13_BRANCH", "main")
 
 
@@ -39,6 +36,14 @@ def have_repo(path=DIR):
 def _git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True,
                           timeout=300)
+
+
+def _safe_extract(tf, dest):
+    """Extraction tar durcie (PEP 706) : filtre 'data' si disponible."""
+    try:
+        tf.extractall(dest, filter="data")
+    except TypeError:
+        tf.extractall(dest)
 
 
 def ensure_repo(path=DIR):
@@ -61,7 +66,7 @@ def ensure_repo(path=DIR):
     with urllib.request.urlopen(url, timeout=180) as resp:
         with tarfile.open(fileobj=io.BytesIO(resp.read()),
                           mode="r:gz") as tf:
-            tf.extractall(tmp)
+            _safe_extract(tf, tmp)
     inner = os.path.join(tmp, os.listdir(tmp)[0])
     shutil.rmtree(path, ignore_errors=True)
     shutil.move(inner, path)
@@ -74,7 +79,7 @@ def ensure_repo(path=DIR):
 
 def main():
     print("═" * 66)
-    print(" V13 — Superoptimiseur certifié Lean 4 · amorce Colab")
+    print(" V15 — Superoptimiseur certifié Lean 4 · amorce Colab")
     print("═" * 66)
     try:
         path, how = ensure_repo()
@@ -90,7 +95,7 @@ def main():
     except SystemExit as e:
         return e.code or 0
     except KeyboardInterrupt:
-        print("\n  ⏹ interrompu — les livrables Optimized_*.lean restent valides.")
+        print("\n⏹ interrompu — les livrables Optimized_*.lean restent valides.")
         return 130
     return 0
 
