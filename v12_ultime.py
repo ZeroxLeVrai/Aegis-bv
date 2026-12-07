@@ -1528,6 +1528,20 @@ def cegis_bench(rust_bin, bench):
     known_cost = sum(op_cost(p[0]) for p in hint[1]) if hint else None
     rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "45"))
     stage1_budget = int(os.environ.get("V12_NODE_BUDGET_STAGE1", "60000000"))
+    # Sauts d'étages fondés sur des mesures CI (voir JOURNAL) :
+    #  - popcount : rust1/rustdeep n'ont JAMAIS rien trouvé (4 runs CI, 60-120M
+    #    noeuds ; rustdeep = timeout 900 s) et le coût 11 des hints est le meilleur
+    #    certifié → étages Rust purs gaspillage.
+    #  - avg_floor : les niveaux ≤ 3 sont réfutés exhaustivement (parcours sans
+    #    dédup, niveau par niveau) et les hints livrent le coût 4 optimal → le
+    #    burn rust1 ne peut que égaler, jamais battre, les hints.
+    skip_map = {}
+    for ent in os.environ.get("V12_SKIP_STAGES",
+                              "opt_popcount_byte_8:rust1,rustdeep;opt_avg_floor_u64:rust1,rustdeep").split(";"):
+        if ":" in ent:
+            b, sts = ent.split(":", 1)
+            skip_map[b.strip()] = {s.strip() for s in sts.split(",") if s.strip()}
+    skipped_stages = skip_map.get(bench, set())
     rust1_seconds = 0.0
 
     rust1_seconds = [0.0]
@@ -1539,6 +1553,9 @@ def cegis_bench(rust_bin, bench):
             cand, ir, c2, cost = egraph_stage(bench)
             return (cand, cost, ir, c2, False)
         if stage == "rust1":
+            if "rust1" in skipped_stages:
+                rust1_seconds[0] = 0.0
+                return (None, 0, None, consts, False)
             t0 = time.time()
             cand, cost, ir = run_rust_engine(rust_bin, bench, STAGE1_MAX_COST, cexs,
                                              known_cost=known_cost,
@@ -1546,6 +1563,8 @@ def cegis_bench(rust_bin, bench):
             rust1_seconds[0] = time.time() - t0
             return (cand, cost, ir, consts, True)
         if stage == "rustdeep":
+            if "rustdeep" in skipped_stages:
+                return (None, 0, None, consts, False)
             if rust1_seconds[0] > rustdeep_skip:
                 print(f"      ⏭ rustdeep sauté (rust1 a déjà exploré {rust1_seconds[0]:.0f}s sans trouver)")
                 return (None, 0, None, consts, False)

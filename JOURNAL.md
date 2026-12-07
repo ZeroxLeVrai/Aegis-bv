@@ -115,3 +115,31 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
   b60M → NOCAND 53.8 s (> 45 s : le skip rustdeep se déclenche toujours) ;
   avg_floor c4 b60M → CAND coût 4 en 53.2 s (retry à 120M intact).
 - **Verdict** : ADOPTÉ (CI en cours) — commit `[full]` pour validation CI.
+
+---
+
+## Itération 6 — RÉSULTAT CI : ADOPTÉ (neutre sur le mur, prépare la suite)
+
+- **CI** : run 47792677556 — full success, mur 4 min 30 s (vs 4 min 11 s it5), 9/9 PROVED,
+  coûts identiques. Somme séquentielle 647.0 s (vs 621.4 s).
+- **Enseignement clé (mesuré)** : les cœurs CI sont ~3× plus lents que la sandbox → les
+  budgets en NŒUDS se facturent ~3× plus cher en secondes : popcount rust1 = 160 s de
+  burn (60M nœuds), avg_floor retry = 177 s. Le mur reste dominé par parity (221.5 s).
+- Décision : conserver le budget 60M (mul45 en dépend pour son coût 4), mais attaquer
+  les burns inutiles à la racine (itération 7).
+
+---
+
+## Itération 7 — Sauts d'étages mesurés (popcount et avg_floor → hints direct)
+
+- **Hypothèses** : (a) popcount : rust1 n'a JAMAIS rien trouvé (4 runs CI, 60-120M nœuds),
+  rustdeep = timeout 900 s mesuré (it3) → les deux étages Rust sont du gaspillage pur,
+  les hints livrent le coût 11 ; (b) avg_floor : le retry sans dédup explore les niveaux
+  1→4 exhaustivement et le niveau ≤ 3 est réfuté (aucune solution) → le coût 4 des hints
+  est optimal, le burn rust1 (177 s CI) ne peut que égaler, jamais battre.
+- **Mesures locales** : popcount 3.0 s PROVED coût 11 (hints) — était 201 s CI ;
+  avg_floor 3.0 s PROVED coût 4 (hints) — était 177 s CI ; mul45 22.3 s coût 4 (rust1,
+  inchangé) ; rotate 1.6 s coût 3 (inchangé). Somme séquentielle projetée : 647 → ~280 s.
+- **Implémentation** : `V12_SKIP_STAGES` (liste de sauts par bench, défaut mesuré) —
+  les étages sautés retournent None → machine à états passe au suivant.
+- **Verdict** : ADOPTÉ (CI en cours).
