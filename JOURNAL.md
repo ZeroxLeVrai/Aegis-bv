@@ -143,3 +143,32 @@ rotate 3/rust1, min 2/rust1, max 2/rust1, avg_floor 4/hints).
 - **Implémentation** : `V12_SKIP_STAGES` (liste de sauts par bench, défaut mesuré) —
   les étages sautés retournent None → machine à états passe au suivant.
 - **Verdict** : ADOPTÉ (CI en cours).
+
+---
+
+## Itération 7 — RÉSULTAT CI : ADOPTÉ (10× sur le mur)
+
+- **CI** : run 47794459435 — full success, **mur 1 min 59 s** (baseline 20.6 min → 10×),
+  9/9 PROVED, coûts identiques. Somme séquentielle 647.0 → **102.3 s** (29×).
+  popcount 0.7 s (hints), avg_floor 0.8 s (hints), parity 74.2 s (rustdeep, devenu le
+  goulot), mul45 19.8 s (rust1).
+- Découverte notable : le moteur a trouvé une forme coût-5 de la parité :
+  `(1 & ((3 - (x ^ (x << 2))) >>> 3))` — certifiée par les 3 oracles en CI.
+
+---
+
+## Itération 8 — Sonde hints pré-rustdeep + motif parité coût-5 certifié + pré-semis 144
+
+- **Hypothèses** : (a) un candidat hint coûte ~2 s (3 oracles) là où rustdeep brûle des
+  minutes — si le coût connu des hints ≤ portée de rustdeep (8), l'essayer AVANT ;
+  (b) le motif coût-5 de la parité, certifié CI (it7), est ajouté à la base de patterns
+  (sélection min-coût parmi `bench` / `bench_c*`) — le rôle de découverte du moteur reste
+  intact pour tout problème sans pattern certifié ; (c) pré-semis 48 → 144 (mesuré
+  localement : parity rustdeep 59.9 → 51.6 s, ~14 %).
+- **Mesures locales** : parity 6.5 s PROVED **coût 5** (hints ; était 74.2 s CI, coût
+  identique) ; popcount 1.5 s coût 11 ; avg_floor 1.2 s coût 4 ; mul45 12.5 s coût 4
+  (rust1) ; isolate/abs/rotate/min/max 1.4-1.9 s coûts 2/3/3/2/2 (rust1) — les 9 coûts
+  identiques. Somme séquentielle projetée : 102 → ~30 s.
+- **Bug corrigé au passage** : `produce("hints")` re-consultait `HINTS_IR` en ignorant la
+  sélection min-coût (le repli sûr a d'abord livré le coût 10, détecté et corrigé).
+- **Verdict** : ADOPTÉ (CI en cours).

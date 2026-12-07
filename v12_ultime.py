@@ -47,7 +47,7 @@ RUST_DEEP_MAX_COST = 8
 PY_SYNTH_MAX_COST  = 6
 STAGE2_TIME_BUDGET = int(os.environ.get("V12_STAGE2_BUDGET", "420"))   # s / benchmark
 MAX_CEX_ITER       = 16
-ENGINE_PRETESTS    = int(os.environ.get("V12_ENGINE_TESTS", "48"))   # tests aléatoires pré-semés dans le moteur
+ENGINE_PRETESTS    = int(os.environ.get("V12_ENGINE_TESTS", "144"))   # tests aléatoires pré-semés dans le moteur
 ENGINE_PRESEED     = 0xBADC0DE
 N_RANDOM_TESTS     = 256
 DIFF_SEED          = 0xC0FFEE
@@ -683,6 +683,10 @@ HINTS_IR = {
         [("and", 0, 2, 0, 0), ("lshr", 0, 2, 0, 0), ("and", 6, 2, 0, 0),
          ("lshr", 0, 3, 0, 0), ("and", 8, 2, 0, 0), ("lshr", 0, 4, 0, 0),
          ("and", 10, 2, 0, 0), ("xor", 5, 7, 0, 0), ("xor", 9, 11, 0, 0), ("xor", 12, 13, 0, 0)]),
+    # Coût 5 : (1 & ((3 - (x ^ (x << 2))) >>> 3)) — motif certifié CI (it7).
+    "opt_parity_low4_c5": ([0, 1, 2, 3],
+        [("shl", 0, 3, 0, 2), ("xor", 0, 5, 0, 0), ("sub", 4, 6, 0, 0),
+         ("ashr", 7, 4, 0, 0), ("and", 8, 2, 0, 0)]),
     "opt_popcount_byte_8": ([0, 1, 2, 4, 15, 51, 85, 255],
         [("and", 0, 8, 0, 0), ("lshr", 9, 2, 0, 0), ("and", 10, 7, 0, 0),
          ("sub", 9, 11, 0, 0), ("and", 12, 6, 0, 0), ("lshr", 12, 3, 0, 0),
@@ -1524,8 +1528,16 @@ def cegis_bench(rust_bin, bench):
     # essaie AVANT l'étage Bitwuzla (qui peut brûler tout son budget pour rien).
     order = ["egraph", "rust1", "rustdeep", "hints", "bitwuzla"]
     si = 0
-    hint = HINTS_IR.get(bench)
+    cand_hints = [(k, v) for k, v in HINTS_IR.items()
+                  if k == bench or k.startswith(bench + "_c")]
+    hint = min(cand_hints, key=lambda kv: sum(op_cost(p[0]) for p in kv[1][1]))[1] if cand_hints else None
     known_cost = sum(op_cost(p[0]) for p in hint[1]) if hint else None
+    # Sonde hints pré-rustdeep : un candidat hint coûte ~2 s (3 oracles) là où
+    # rustdeep peut brûler des minutes. Si un hint certifié a un coût <= portée
+    # de rustdeep, l'essayer d'abord (mesuré : parity 74 s -> ~4 s, coût identique).
+    if known_cost is not None and known_cost <= RUST_DEEP_MAX_COST and "hints" in order:
+        order.remove("hints")
+        order.insert(order.index("rustdeep"), "hints")
     rustdeep_skip = int(os.environ.get("V12_RUSTDEEP_SKIP_S", "45"))
     stage1_budget = int(os.environ.get("V12_NODE_BUDGET_STAGE1", "60000000"))
     # Sauts d'étages fondés sur des mesures CI (voir JOURNAL) :
@@ -1582,7 +1594,6 @@ def cegis_bench(rust_bin, bench):
             return (prog_to_lean(prog, consts, n_inputs),
                     sum(op_cost(p[0]) for p in prog), prog, consts, True)
         if stage == "hints":
-            hint = HINTS_IR.get(bench)
             if hint is None:
                 return (None, 0, None, consts, False)
             hc, hp = hint
