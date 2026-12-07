@@ -17,6 +17,9 @@ from frontend import parse_expr  # noqa: E402
 import unittest  # noqa: E402
 
 try:
+    # Sonde le module RÉEL : smt_synth importe bitwuzla paresseusement,
+    # donc son import seul ne prouve pas que le solveur est disponible.
+    import bitwuzla  # noqa: F401
     from smt_synth import symbolic_equiv_ir
     HAVE_BZ = True
 except Exception:
