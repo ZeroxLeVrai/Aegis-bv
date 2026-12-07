@@ -1,43 +1,13 @@
-name: V12 CI
+name: V13 CI
 
 on:
   push:
     branches: ["**"]
-    paths: ["v12_ultime.py", "ci_smoke.py", "v13/**", ".github/workflows/ci.yml"]
+    paths: ["v13/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["v12_ultime.py", "ci_smoke.py", "v13/**", ".github/workflows/ci.yml"]
-  workflow_dispatch:
-    inputs:
-      full:
-        description: "Lancer aussi le pipeline complet (Lean 4.28 + Bitwuzla, ~50 min)"
-        type: boolean
-        default: false
+    paths: ["v13/**", ".github/workflows/ci.yml"]
 
 jobs:
-  smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Vérification syntaxe Python
-        run: python -m py_compile v12_ultime.py
-
-      - name: Rustc présent ? (sinon installation minimale)
-        run: |
-          if ! command -v rustc >/dev/null 2>&1; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-          rustc --version
-
-      - name: Compilation moteur Rust + smoke test (4 benchmarks)
-        run: python ci_smoke.py
-
   v13-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -70,26 +40,3 @@ jobs:
 
       - name: V13 smoke — découverte from scratch + preuve Lean 4
         run: python v13/ci_smoke.py
-
-  full:
-    if: (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[full]'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Pipeline complet (installe automatiquement Lean 4.28, rustc, bitwuzla)
-        run: python v12_ultime.py
-
-      - name: Publication des livrables
-        uses: actions/upload-artifact@v4
-        with:
-          name: V12-livrables
-          path: |
-            V12_Certified.lean
-            v12_results.json
-            README_V12.md
