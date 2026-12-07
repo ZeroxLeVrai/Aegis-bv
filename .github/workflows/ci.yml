@@ -6,6 +6,7 @@ on:
     paths: ["v13/**", ".github/workflows/ci.yml"]
   pull_request:
     paths: ["v13/**", ".github/workflows/ci.yml"]
+  workflow_dispatch:
 
 jobs:
   v13-smoke:

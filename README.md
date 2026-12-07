@@ -33,10 +33,12 @@ Ta propre fonction (après le clonage ci-dessus) :
 !python menu_v13.py
 ```
 
-Menu à 5 entrées : **1** optimiser une fonction (superoptimiseur),
+Menu à 6 entrées : **1** optimiser une fonction (superoptimiseur),
 **2** analyser un nombre (binaire, popcount, parité, rotations…),
 **3** balayer une plage A→B (tous les popcounts + statistiques),
-**4** démo certifiée, **5** à propos (les 3 oracles expliqués).
+**4** démo certifiée, **5** scanner les constantes (coût optimal de `x*k`
+pour k de A à B, recherche exhaustive parallèle), **6** à propos
+(les 3 oracles expliqués).
 
 ## Oracles (chaîne de certification)
 
