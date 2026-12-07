@@ -6,6 +6,40 @@ optimaux pour des fonctions arbitraires (aucun raccourci codé en dur) et les
 en liste blanche (propext, Classical.choice, Quot.sound, Lean.ofReduceBool,
 Lean.trustCompiler). Zéro Mathlib, zéro `sorry`.
 
+## Test rapide — une seule commande
+
+**Google Colab** (ou toute machine Linux avec Python 3) — télécharge le dépôt,
+installe l'environnement (Lean 4.28, rustc, Bitwuzla) et lance 4 démos avec
+découverte from scratch + preuves Lean :
+
+```python
+!git clone --depth 1 https://github.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha.git && cd https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha && python colab_v13.py
+```
+
+Résultat attendu : `DÉMO TERMINÉE : 4/4` et un livrable `Optimized_*.lean`
+par fonction, recompilable tel quel (`!lean Optimized_mul73.lean`).
+
+Ta propre fonction (après le clonage ci-dessus) :
+
+```python
+!python colab_v13.py --expr "(x * 73)" --consts 0,1,3,73 --max-cost 4
+!python colab_v13.py --wat kernel.wat      # WebAssembly Text
+!python colab_v13.py --ll kernel.ll        # LLVM IR
+```
+
+## Mode interactif — interface guidée
+
+```python
+!python menu_v13.py
+```
+
+Menu à 6 entrées : **1** optimiser une fonction (superoptimiseur),
+**2** analyser un nombre (binaire, popcount, parité, rotations…),
+**3** balayer une plage A→B (tous les popcounts + statistiques),
+**4** démo certifiée, **5** scanner les constantes (coût optimal de `x*k`
+pour k de A à B, recherche exhaustive parallèle), **6** à propos
+(les 3 oracles expliqués).
+
 ## Oracles (chaîne de certification)
 
 1. **Test différentiel** — 256 cas aléatoires + cas de base + contre-exemples.
