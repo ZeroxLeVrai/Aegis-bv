@@ -213,8 +213,12 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS):
                             neg = g.add(("xor", t, MASKC))
                             g.union(c_root, g.add(("and", other, neg)))
                 # ~(x - 1) → 0 - x   (xor avec MASK d'un sub par 1)
+                # V13.2 : la règle symétrique ~(1 - y) → 0 - y était FAUSSE
+                # (en Z/2^64 : ~(1-y) = y-2, pas -y — contre-exemple y=3 :
+                #  ~(1-3) = 1 ≠ 2^64-3). La forme correcte à DEUX constantes :
                 ONE = g.add(("const", 1))
                 ZERO = g.add(("const", 0))
+                TWO = g.add(("const", 2))
                 for base in (a, b):
                     base_consts = [e[1] for e in g.classes.get(base, []) if e[0] == "const"]
                     if MASK not in base_consts:
@@ -228,7 +232,7 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS):
                             if 1 in y_consts:
                                 g.union(c_root, g.add(("sub", ZERO, x)))
                             if 1 in x_consts:
-                                g.union(c_root, g.add(("sub", ZERO, y)))
+                                g.union(c_root, g.add(("sub", y, TWO)))
             # or(shl(x,c1), lshr(x,64−c1)) → rotl(x,c1) — fusion de rotation
             # (Cranelift/instcombine ; sémantique Z/2^64, s1 ∈ [1..63])
             if op == "or":
@@ -256,48 +260,90 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS):
                 g.union(c_root, g.add(("rotr", a, g.add(("const", (64 - (const_b[0] & 63)) & 63)))))
             if op == "rotr" and const_b:
                 g.union(c_root, g.add(("rotl", a, g.add(("const", (64 - (const_b[0] & 63)) & 63)))))
-        # unions du tour → rehash des e-nodes canoniques
-        new_enodes = {}
+        # unions du tour → rehash complet des e-nodes canoniques +
+        # reconstruction des classes (V13.2 : plus de listes obsolètes
+        # mélangeant d'anciens ids d'enfants).
+        old_enodes = dict(g.enodes)
+        while True:
+            normalized = {}
+            extra_union = False
+            for key, cid in g.enodes.items():
+                if key[0] in ("var", "const"):
+                    new_key = key
+                else:
+                    new_key = (key[0],) + tuple(g.find(k) for k in key[1:])
+                    if key[0] in ("xor", "and", "or", "add", "mul") and new_key[2] < new_key[1]:
+                        new_key = (new_key[0], new_key[2], new_key[1]) + new_key[3:]
+                root_id = g.find(cid)
+                if new_key in normalized:
+                    root_id = g.union(normalized[new_key], root_id)
+                    extra_union = True
+                normalized[new_key] = g.find(root_id)
+            g.enodes = {key: g.find(cid) for key, cid in normalized.items()}
+            if not extra_union:
+                break
+        rebuilt_classes = {}
         for key, cid in g.enodes.items():
-            if key[0] in ("var", "const"):
-                new_enodes[key] = g.find(cid)
-            else:
-                ck = (key[0],) + tuple(g.find(c) for c in key[1:])
-                if ck in new_enodes and new_enodes[ck] != g.find(cid):
-                    g.union(new_enodes[ck], g.find(cid))
-                new_enodes.setdefault(ck, g.find(cid))
-        if new_enodes != g.enodes:
-            g.enodes = new_enodes
+            rebuilt_classes.setdefault(g.find(cid), []).append(key)
+        g.classes = rebuilt_classes
+        if extra_union or g.enodes != old_enodes:
             added = True
         if not added:
             break
 
 
 def extract(g, root, cache=None):
-    """Extraction min-coût bottom-up (DP) : retourne l'arbre extrait
-    ("var", i) | ("const", c) | (op, a, b[, c])."""
-    if cache is None:
-        cache = {}
-    c = g.find(root)
-    if c in cache:
-        return cache[c]
-    best = None
-    best_key = None
-    for key in g.classes.get(c, []):
-        if key[0] == "var":
-            cost, tree, k = 0, key, (0, key)
-        elif key[0] == "const":
-            cost, tree, k = 0, key, (0, key)
-        else:
-            sub = [extract(g, g.find(kid), cache) for kid in key[1:]]
-            cost = op_cost(key[0]) + sum(_tree_cost(s) for s in sub)
-            tree = (key[0],) + tuple(sub)
-            k = (cost, _tree_size(tree), str(tree))
-        if best_key is None or k < best_key:
-            best_key = k
-            best = tree
-    cache[c] = best
-    return best
+    """Extrait le plus petit représentant ACYCLIQUE connu de la classe.
+
+    V13.2 : relaxation bottom-up sur les représentants finis (l'ancienne
+    version récursive bouclait sans fin sur les classes cycliques créées
+    par x&x → x, x|x → x, select(c,x,x) → x). Une e-node n'est candidate
+    que si tous ses enfants possèdent déjà un représentant fini : les
+    cycles seuls ne créent donc jamais d'expression extractible.
+    """
+    del cache  # compatibilité de signature : la relaxation n'en a pas besoin
+    roots = sorted({g.find(cid) for cid in g.classes})
+    best = {}  # eclass -> (tie_key, tree)
+
+    # Les feuilles fournissent les premiers représentants de coût zéro.
+    for cid in roots:
+        for node in g.classes.get(cid, []):
+            if node[0] in ("var", "const"):
+                tree = node
+                key = (0, _tree_size(tree), str(tree))
+                old = best.get(cid)
+                if old is None or key < old[0]:
+                    best[cid] = (key, tree)
+
+    # Coûts d'opérateurs strictement positifs → |roots|+1 passes suffisent
+    # à propager les représentants finis minimaux ; arrêt au point fixe.
+    for _ in range(len(roots) + 1):
+        previous = dict(best)
+        updated = dict(best)
+        changed = False
+        for cid in roots:
+            for node in g.classes.get(cid, []):
+                if node[0] in ("var", "const"):
+                    continue
+                child_ids = [g.find(kid) for kid in node[1:]]
+                if not all(child in previous for child in child_ids):
+                    continue
+                children = [previous[child][1] for child in child_ids]
+                tree = (node[0],) + tuple(children)
+                cost = op_cost(node[0]) + sum(_tree_cost(child) for child in children)
+                key = (cost, _tree_size(tree), str(tree))
+                old = updated.get(cid)
+                if old is None or key < old[0]:
+                    updated[cid] = (key, tree)
+                    changed = True
+        best = updated
+        if not changed:
+            break
+
+    root = g.find(root)
+    if root not in best:
+        raise RuntimeError("aucun représentant acyclique extractible pour cette e-class")
+    return best[root][1]
 
 
 def _tree_cost(t):
@@ -353,6 +399,20 @@ def tree_to_prog(e, n_inputs):
         return r
 
     emit(e)
+    if not prog:
+        # Racine var/constante : l'IR ne peut pas exprimer « sortie = registre
+        # de base » avec zéro instruction — on émet une identité de coût 1
+        # (bug V13.2 : un prog vide faisait évaluer le DERNIER registre de
+        # base, ex. y au lieu de x pour (x^y)^y).
+        def const_reg_safe(v):
+            v &= MASK
+            if v not in consts:
+                consts.append(v)
+            return n_inputs + consts.index(v)
+        if e[0] == "var":
+            prog.append(("add", e[1], const_reg_safe(0), 0, 0))
+        else:
+            prog.append(("xor", const_reg_safe(e[1]), const_reg_safe(0), 0, 0))
     return prog, consts
 
 

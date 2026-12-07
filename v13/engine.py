@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from ir import parse_spec_ir  # noqa: F401  (ré-export pratique)
+from ir import parse_spec_ir, prog_cost  # noqa: F401  (ré-export pratique)
 
 V13_DIR = os.path.dirname(os.path.abspath(__file__))
 ENGINE_RS = os.path.join(V13_DIR, "engine.rs")
@@ -60,11 +60,21 @@ def compile_engine(force=False, rustc="rustc"):
 
 def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
                node_budget=120_000_000, retry_noseen=True, timeout=900,
-               engine_bin=None):
-    """Lance la recherche. Retourne (prog | None, cost).
+               engine_bin=None, dedup="candidate_only", threads=None):
+    """Lance la recherche. Retourne (prog | None, cost, status).
 
     spec_prog : programme IR (5-tuples) — la cible est évaluée côté Rust.
     cexs      : contre-exemples CEGIS [(x, y), ...] à injecter dans les tests.
+    dedup     : "candidate_only" (dédup heuristique par valeur) ou
+                "prove_minimality" (dédup désactivé — pruning sain).
+    threads   : borne le nombre de workers Rust internes (utile quand
+                l'appelant parallélise déjà lui-même — jamais 5 x CPU).
+
+    status ∈ {FOUND, EXHAUSTED_NO_CANDIDATE, EXHAUSTED_WITH_HEURISTIC_DEDUP,
+              BUDGET_EXHAUSTED, TIMEOUT, INVALID_SPEC, RESOURCE_LIMIT, ERROR}.
+    Aucune confusion : "aucun candidat" sous dédup heuristique n'est jamais
+    rapporté comme une exhaustion prouvée, et le coût transmis par le
+    binaire est RECALCULÉ côté Python (prog_cost) avant d'être retourné.
     """
     if engine_bin is None:
         engine_bin = compile_engine()
@@ -73,7 +83,10 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
             "--n-inputs", str(n_inputs),
             "--consts", ",".join(str(c & ((1 << 64) - 1)) for c in consts),
             "--max-cost", str(max_cost),
-            "--node-budget", str(node_budget)]
+            "--node-budget", str(node_budget),
+            "--dedup", dedup]
+    if threads is not None:
+        args += ["--threads", str(threads)]
     if retry_noseen:
         args.append("--retry-noseen")
     for (cx, cy) in cexs:
@@ -81,10 +94,14 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return (None, 0)
+        return (None, 0, "TIMEOUT")
+    status = "ERROR"
+    for line in (r.stdout or "").splitlines():
+        if line.startswith("STATUS "):
+            status = line[7:].strip()
     if r.returncode != 0:
-        return (None, 0)
-    prog, cost = None, 0
+        return (None, 0, status if status != "ERROR" else "INVALID_SPEC")
+    prog, cost, length = None, None, None
     for line in r.stdout.splitlines():
         parts = line.split()
         if len(parts) >= 5 and parts[0] == "IR":
@@ -97,10 +114,22 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
             try:
                 cost = int(line[5:].strip())
             except ValueError:
-                cost = 0
-    if prog is None or len(prog) != cost:
-        return (None, 0)
-    return (prog, cost)
+                cost = None
+        elif line.startswith("LENGTH "):
+            try:
+                length = int(line[7:].strip())
+            except ValueError:
+                length = None
+    if prog is None:
+        return (None, 0, status)
+    # Validation stricte (V13.2) : longueur == LENGTH annoncé, coût IR
+    # recalculé == COST annoncé. Une incohérence n'est jamais retournée.
+    if length is not None and len(prog) != length:
+        return (None, 0, "ERROR")
+    actual = prog_cost(prog)
+    if cost is not None and actual != cost:
+        return (None, 0, "ERROR")
+    return (prog, actual, status if status != "ERROR" else "FOUND")
 
 
 def main(argv):
@@ -111,12 +140,12 @@ def main(argv):
     spec = parse_spec_ir(spec_text)
     compile_engine()
     t0 = time.time()
-    prog, cost = run_engine(spec, consts, n_inputs, max_cost)
+    prog, cost, status = run_engine(spec, consts, n_inputs, max_cost)
     dt = time.time() - t0
     if prog is None:
-        print(f"NOCAND ({dt:.1f}s)")
+        print(f"aucun candidat [{status}] ({dt:.1f}s)")
         return 1
-    print(f"coût {cost} ({dt:.1f}s)")
+    print(f"coût {cost} [{status}] ({dt:.1f}s)")
     for p in prog:
         print(f"  {p[0]} {p[1]} {p[2]} {p[3]}")
     return 0

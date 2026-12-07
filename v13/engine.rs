@@ -28,10 +28,43 @@ const N_TESTS: usize = 176;
 const N_BASE_TESTS: usize = 16;
 const MAX_CEX: usize = N_TESTS - N_BASE_TESTS;
 const MAX_DEPTH: usize = 10;
-const MAX_REG: usize = 30;
+// 96 : le scanner de constantes (pool 0..63 + k) a besoin de ~76 registres.
+const MAX_REG: usize = 96;
 const SIGN: u64 = 0x8000000000000000;
 const SEEN_BITS: usize = 22; // 4M entrées par thread (~40 Mo)
 const NO_COST: u8 = u8::MAX;
+const MAX_PROBES: u32 = 64; // borne de sondage de la table de dédup
+
+// Statuts de recherche transmis au wrapper Python (V13.2 : exhaustion,
+// budget et dédup heuristique sont désormais distinguables).
+// NB : le budget est PAR WORKER (chaque thread reçoit node_budget nœuds) —
+// la ligne NODES_PER_WORKER le rend explicite côté wrapper.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SearchStatus {
+    Found,
+    ExhaustedNoCandidate,
+    ExhaustedWithHeuristicDedup,
+    BudgetExhausted,
+    InvalidSpec,
+    ResourceLimit,
+}
+
+impl SearchStatus {
+    fn name(self) -> &'static str {
+        match self {
+            SearchStatus::Found => "FOUND",
+            SearchStatus::ExhaustedNoCandidate => "EXHAUSTED_NO_CANDIDATE",
+            SearchStatus::ExhaustedWithHeuristicDedup => "EXHAUSTED_WITH_HEURISTIC_DEDUP",
+            SearchStatus::BudgetExhausted => "BUDGET_EXHAUSTED",
+            SearchStatus::InvalidSpec => "INVALID_SPEC",
+            SearchStatus::ResourceLimit => "RESOURCE_LIMIT",
+        }
+    }
+}
+
+// Résultat honnête : le coût pondéré (Mul = 5) est séparé du nombre
+// d'instructions — un mul unique s'imprime sur UNE ligne IR, COST 5,
+// LENGTH 1 (jamais d'Add fantômes).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op { Add, Sub, Mul, Xor, And, Or, Shl, Ashr, Lshr, Rotl, Rotr,
@@ -129,23 +162,29 @@ struct SeenTable {
     keys: Vec<u64>,
     vals: Vec<u8>,
     mask: u64,
+    occupied: usize,
 }
 
 impl SeenTable {
     fn new(bits: usize) -> SeenTable {
         let n = 1usize << bits;
-        SeenTable { keys: vec![0; n], vals: vec![NO_COST; n], mask: (n - 1) as u64 }
+        SeenTable { keys: vec![0; n], vals: vec![NO_COST; n], mask: (n - 1) as u64, occupied: 0 }
     }
     // Retourne true si l'état doit être élagué (déjà visité à coût <= new_cost).
+    // V13.2 : borne de sondage + compteur d'occupation — une table pleine
+    // retourne « non mémorisé » (perte de pruning) au lieu de boucler sans fin.
     #[inline(always)]
     fn check_insert(&mut self, key: u64, cost: usize) -> bool {
         let cost8 = cost.min(254) as u8;
         let mut slot = (key & self.mask) as usize;
+        let mut probes = 0u32;
         loop {
             let v = self.vals[slot];
             if v == NO_COST {
+                if self.occupied >= self.keys.len() { return false; }
                 self.keys[slot] = key;
                 self.vals[slot] = cost8;
+                self.occupied += 1;
                 return false;
             }
             if self.keys[slot] == key {
@@ -153,6 +192,8 @@ impl SeenTable {
                 self.vals[slot] = cost8;
                 return false;
             }
+            probes += 1;
+            if probes > MAX_PROBES { return false; }
             slot = (slot + 1) & self.mask as usize;
         }
     }
@@ -223,6 +264,12 @@ fn is_bool_reg(kz: &[u64; MAX_REG], r: usize) -> bool {
 #[derive(Clone, Copy, Debug)]
 struct Inst { op: Op, r1: usize, r2: usize, r3: usize }
 
+struct FoundProgram {
+    actual_cost: usize,
+    instruction_count: usize,
+    program: [Inst; MAX_DEPTH],
+}
+
 fn no_dead_code(prog: &[Inst], n_base: usize) -> bool {
     let m = prog.len();
     if m == 0 { return false; }
@@ -261,11 +308,12 @@ fn dfs(
     prog: &mut [Inst; MAX_DEPTH],
     target: &Vec64, target_hash: u64, tz: u64, to: u64,
     consts: &[u64], seen: &mut SeenTable, budget: &mut u64, use_seen: bool,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
+    // (coût réel courant, nombre réel d'instructions) — jamais le plafond m.
     if depth > 0 && last_hash == target_hash
         && regs[n_base + depth - 1].0 == target.0
         && no_dead_code(&prog[..depth], n_base) {
-        return Some(depth);
+        return Some((cur_cost, depth));
     }
     if depth >= MAX_DEPTH || cur_cost >= max_cost { return None; }
     if *budget == 0 { return None; }
@@ -290,9 +338,9 @@ fn dfs(
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3: 0 };
                     if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
+                    if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
                                          prog, target, target_hash, tz, to, consts, seen, budget, use_seen) {
-                        return Some(l);
+                        return Some((c, l));
                     }
                 }
                 continue;
@@ -314,9 +362,9 @@ fn dfs(
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3 };
                     if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
-                    if let Some(l) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
+                    if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
                                          prog, target, target_hash, tz, to, consts, seen, budget, use_seen) {
-                        return Some(l);
+                        return Some((c, l));
                     }
                 }
             }
@@ -341,7 +389,8 @@ fn root_ok(op: Op, inst: Inst, n_base: usize, n_inputs: usize, kz: &[u64; MAX_RE
 fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
              tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH],
-             node_budget: u64, use_seen: bool) -> Option<usize> {
+             node_budget: u64, use_seen: bool, requested_threads: Option<usize>,
+             budget_hit: Arc<AtomicBool>) -> Option<(usize, usize)> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ORDER.iter() {
         if op.cost() > m { continue; }
@@ -367,10 +416,15 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
     }
     if tasks.is_empty() { return None; }
 
-    let n_threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let avail = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let n_threads = match requested_threads {
+        Some(t) => t.max(1).min(avail),
+        None => avail,
+    };
     let tasks = Arc::new(tasks);
     let next_task = Arc::new(AtomicUsize::new(0));
     let found = Arc::new(AtomicBool::new(false));
+    let budget_hit_worker = Arc::clone(&budget_hit);
     let (tx, rx) = mpsc::channel();
     let mut handles = Vec::new();
 
@@ -379,6 +433,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
         let next_task = Arc::clone(&next_task);
         let found = Arc::clone(&found);
         let tx = tx.clone();
+        let budget_hit_worker = Arc::clone(&budget_hit_worker);
         let base = *base_regs;
         let bkz = *base_kz;
         let bko = *base_ko;
@@ -396,7 +451,10 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
             let cur = n_base;
             loop {
                 if found.load(Ordering::Relaxed) { break; }
-                if budget == 0 { break; }
+                if budget == 0 {
+                    budget_hit_worker.store(true, Ordering::Relaxed);
+                    break;
+                }
                 let i = next_task.fetch_add(1, Ordering::Relaxed);
                 if i >= tasks.len() { break; }
                 let inst = tasks[i];
@@ -417,14 +475,14 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                 prog[0] = inst;
                 if new_cost == m && h == target_hash && regs[cur].0 == target.0 {
                     found.store(true, Ordering::Relaxed);
-                    let _ = tx.send((1usize, prog));
+                    let _ = tx.send((new_cost, 1usize, prog));
                     return;
                 }
-                if let Some(l) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
+                if let Some((c, l)) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
                                      &mut prog, &target, target_hash, tz, to, &consts, &mut seen,
                                      &mut budget, use_seen) {
                     found.store(true, Ordering::Relaxed);
-                    let _ = tx.send((l, prog));
+                    let _ = tx.send((c, l, prog));
                     return;
                 }
             }
@@ -432,10 +490,10 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
     }
     drop(tx);
 
-    let mut result: Option<usize> = None;
-    for (l, prog) in rx {
+    let mut result: Option<(usize, usize)> = None;
+    for (c, l, prog) in rx {
         *prog_out = prog;
-        result = Some(l);
+        result = Some((c, l));
         break;
     }
     found.store(true, Ordering::Relaxed);
@@ -520,6 +578,8 @@ fn main() {
     let mut max_cost: usize = 4;
     let mut node_budget: u64 = 120_000_000;
     let mut retry_noseen = false;
+    let mut dedup_prove = false; // --dedup prove_minimality : dédup désactivé
+    let mut threads: Option<usize> = None;
     let mut cexs: Vec<(u64, u64)> = Vec::new();
 
     let mut i = 1;
@@ -537,6 +597,14 @@ fn main() {
             "--max-cost" => { max_cost = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(4); i += 2; }
             "--node-budget" => { node_budget = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(120_000_000); i += 2; }
             "--retry-noseen" => { retry_noseen = true; i += 1; }
+            "--dedup" => {
+                dedup_prove = matches!(args.get(i + 1).map(|s| s.as_str()), Some("prove_minimality"));
+                i += 2;
+            }
+            "--threads" => {
+                threads = args.get(i + 1).and_then(|s| s.parse::<usize>().ok());
+                i += 2;
+            }
             "--cex" => {
                 if let Some(s) = args.get(i + 1) {
                     let mut it = s.split(':');
@@ -550,7 +618,14 @@ fn main() {
         }
     }
 
-    // Parse de la spec IR : "op:r1,r2[,r3];..."
+    if !(1..=2).contains(&n_inputs) {
+        eprintln!("invalid --n-inputs (1 ou 2 attendu)");
+        println!("STATUS {}", SearchStatus::InvalidSpec.name());
+        std::process::exit(1);
+    }
+
+    // Parse de la spec IR : "op:r1,r2[,r3];..." — V13.2 : aucun indice
+    // invalide n'est converti silencieusement en registre 0.
     let mut spec: Vec<Inst> = Vec::new();
     for part in spec_text.split(';') {
         let part = part.trim();
@@ -558,17 +633,54 @@ fn main() {
         let (opname, rest) = part.split_once(':').unwrap_or((part, ""));
         let op = match Op::from_name(opname.trim()) {
             Some(o) => o,
-            None => { eprintln!("Unknown op in spec: {opname}"); std::process::exit(1); }
+            None => {
+                eprintln!("Unknown op in spec: {opname}");
+                println!("STATUS {}", SearchStatus::InvalidSpec.name());
+                std::process::exit(1);
+            }
         };
         let mut f = [0usize; 3];
         for (k, fld) in rest.split(',').enumerate().take(3) {
-            f[k] = fld.trim().parse::<usize>().unwrap_or(0);
+            let t = fld.trim();
+            if t.is_empty() { continue; }
+            match t.parse::<usize>() {
+                Ok(v) => f[k] = v,
+                Err(_) => {
+                    eprintln!("invalid register index in spec: {fld:?}");
+                    println!("STATUS {}", SearchStatus::InvalidSpec.name());
+                    std::process::exit(1);
+                }
+            }
         }
         spec.push(Inst { op, r1: f[0], r2: f[1], r3: f[2] });
     }
     if spec.is_empty() {
         eprintln!("Empty spec");
+        println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
+    }
+
+    // Validation des registres / limites (erreur lisible, jamais de panic).
+    let n_base = n_inputs + consts.len();
+    if n_base + MAX_DEPTH > MAX_REG {
+        eprintln!("resource limit: {} registres de base + profondeur {} > MAX_REG {}",
+                  n_base, MAX_DEPTH, MAX_REG);
+        println!("STATUS {}", SearchStatus::ResourceLimit.name());
+        std::process::exit(1);
+    }
+    for inst in &spec {
+        for r in [inst.r1, inst.r2, inst.r3] {
+            if r >= n_base + spec.len() {
+                eprintln!("register out of range in spec: {r} (max {})", n_base + spec.len() - 1);
+                println!("STATUS {}", SearchStatus::InvalidSpec.name());
+                std::process::exit(1);
+            }
+        }
+        if inst.op.is_shift() && inst.r2 < n_inputs {
+            eprintln!("shift requires a constant register (r2 >= n_inputs)");
+            println!("STATUS {}", SearchStatus::InvalidSpec.name());
+            std::process::exit(1);
+        }
     }
 
     // Vecteurs de tests : 16 cas de base + contre-exemples CEGIS
@@ -608,38 +720,61 @@ fn main() {
         base_ko[n_inputs + k] = o;
     }
 
-    let mut best: Option<(usize, [Inst; MAX_DEPTH])> = None;
+    let mut found: Option<FoundProgram> = None;
+    let mut any_budget_hit = false;
+    let mut exhaustive_pass_done = false; // passe complète sans dédup heuristique
+
+    // Passe principale : dédup candidat (heuristique) ou prouve-minimalité
+    // (dédup désactivé — le pruning par valeur du dernier registre seul
+    // n'est pas une clé de dominance valide, cf. commentaire SeenTable).
+    let mut best_prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
     for m in 1..=max_cost {
-        let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
-        if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                    &target, target_hash, tz, to, &consts, &mut prog,
-                                    node_budget, true) {
-            best = Some((m, prog));
+        let use_seen = !dedup_prove;
+        let hit = Arc::new(AtomicBool::new(false));
+        if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
+                                        &target, target_hash, tz, to, &consts, &mut best_prog,
+                                        node_budget, use_seen, threads, Arc::clone(&hit)) {
+            found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
             break;
         }
+        if hit.load(Ordering::Relaxed) { any_budget_hit = true; }
     }
     // Le dédup par valeur-hash est antisonique à coût égal (contextes différents).
-    // Repli : re-parcours exhaustif sans dédup pour les petits niveaux.
-    if best.is_none() && retry_noseen && max_cost <= 4 {
+    // Repli : re-parcours exhaustif sans dédup (uniquement si aucun candidat).
+    if found.is_none() && (retry_noseen || dedup_prove) && max_cost <= 4 && !any_budget_hit {
+        exhaustive_pass_done = true;
         for m in 1..=max_cost {
-            let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
-            if let Some(_l) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                        &target, target_hash, tz, to, &consts, &mut prog,
-                                        node_budget, false) {
-                best = Some((m, prog));
+            let hit = Arc::new(AtomicBool::new(false));
+            if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
+                                            &target, target_hash, tz, to, &consts, &mut best_prog,
+                                            node_budget, false, threads, Arc::clone(&hit)) {
+                found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
                 break;
             }
+            if hit.load(Ordering::Relaxed) { any_budget_hit = true; exhaustive_pass_done = false; }
         }
     }
 
-    match best {
-        None => { println!("NOCAND"); }
-        Some((m, prog)) => {
-            for i in 0..m {
-                let p = prog[i];
+    println!("NODES_PER_WORKER {}", node_budget);
+    match found {
+        None => {
+            let status = if any_budget_hit {
+                SearchStatus::BudgetExhausted
+            } else if exhaustive_pass_done || dedup_prove {
+                SearchStatus::ExhaustedNoCandidate
+            } else {
+                SearchStatus::ExhaustedWithHeuristicDedup
+            };
+            println!("STATUS {}", status.name());
+        }
+        Some(fp) => {
+            for i in 0..fp.instruction_count {
+                let p = fp.program[i];
                 println!("IR {} {} {} {}", p.op.name(), p.r1, p.r2, p.r3);
             }
-            println!("COST {}", m);
+            println!("COST {}", fp.actual_cost);
+            println!("LENGTH {}", fp.instruction_count);
+            println!("STATUS {}", SearchStatus::Found.name());
         }
     }
 }
