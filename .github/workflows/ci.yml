@@ -66,7 +66,7 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          lean --version
+          "$HOME/.elan/bin/lean" --version
 
       - name: V13 smoke — découverte from scratch + preuve Lean 4
         run: python v13/ci_smoke.py
