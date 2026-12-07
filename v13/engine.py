@@ -1,13 +1,13 @@
-"""V13 — Moteur Rust générique : wrapper subprocess.
+"""V15 — Moteur Rust générique : wrapper subprocess.
 
 Le binaire est compilé UNE fois (agnostique : la spec IR passe par CLI).
-Aucune fonction codée en dur : `run_engine` résout n'importe quelle
-fonction décrite par un programme IR.
+Nouveauté : `demanded=` transmet `--demanded 0x...` (analyse Souper, garde
+sonore côté Rust — égalité masquée acceptée seulement avec zéros prouvés
+hors masque des deux côtés, donc égalité pleine garantie).
+Le moteur Rust est le chemin rapide 64 bits ; les autres largeurs passent
+par e-graph + SMT (le pipeline ne l'appelle jamais hors width=64).
 
-Références :
-- google/souper : superoptimiseur piloté par une spec LLVM, moteur de
-  recherche séparé de la spécification (même découplage ici).
-- Hacker's Delight : idiomes bit-tricks découverts par énumération.
+Références : google/souper (spec découplée + demanded-bits), Hacker's Delight.
 """
 
 import hashlib
@@ -37,8 +37,7 @@ def _src_fingerprint():
 
 def compile_engine(force=False, rustc="rustc"):
     """Compile le moteur si nécessaire (cache par empreinte du source Rust).
-    Thread-safe : double vérification sous verrou (le pipeline parallélise
-    les cibles, jamais deux rustc concurrents sur la même sortie)."""
+    Thread-safe : double vérification sous verrou."""
     with _COMPILE_LOCK:
         os.makedirs(BUILD_DIR, exist_ok=True)
         fp = _src_fingerprint()
@@ -51,30 +50,27 @@ def compile_engine(force=False, rustc="rustc"):
         r = subprocess.run([rustc, *COMPILE_FLAGS, "-o", ENGINE_BIN, ENGINE_RS],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
-            raise RuntimeError("Compilation du moteur V13 échouée :\n" + r.stderr[-3000:])
+            raise RuntimeError("Compilation du moteur V15 échouée :\n" + r.stderr[-3000:])
         with open(stamp, "w") as f:
             f.write(fp)
-        print(f"  ▸ Moteur Rust V13 compilé ({time.time() - t0:.1f}s, -O3, target-cpu=native)")
+        print(f"  ▸ Moteur Rust V15 compilé ({time.time() - t0:.1f}s, -O3, target-cpu=native)")
         return ENGINE_BIN
 
 
 def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
                node_budget=120_000_000, retry_noseen=True, timeout=900,
-               engine_bin=None, dedup="candidate_only", threads=None):
+               engine_bin=None, dedup="candidate_only", threads=None,
+               demanded=None):
     """Lance la recherche. Retourne (prog | None, cost, status).
 
-    spec_prog : programme IR (5-tuples) — la cible est évaluée côté Rust.
-    cexs      : contre-exemples CEGIS [(x, y), ...] à injecter dans les tests.
-    dedup     : "candidate_only" (dédup heuristique par valeur) ou
-                "prove_minimality" (dédup désactivé — pruning sain).
-    threads   : borne le nombre de workers Rust internes (utile quand
-                l'appelant parallélise déjà lui-même — jamais 5 x CPU).
+    demanded : masque u64 (analyse Demanded-Bits) ou None. Le binaire
+    applique la garde sonore (zéros connus hors masque) — tout candidat
+    FOUND est intégralement égal à la cible sur les vecteurs de test,
+    puis re-vérifié symboliquement et par Lean dans le pipeline.
 
     status ∈ {FOUND, EXHAUSTED_NO_CANDIDATE, EXHAUSTED_WITH_HEURISTIC_DEDUP,
               BUDGET_EXHAUSTED, TIMEOUT, INVALID_SPEC, RESOURCE_LIMIT, ERROR}.
-    Aucune confusion : "aucun candidat" sous dédup heuristique n'est jamais
-    rapporté comme une exhaustion prouvée, et le coût transmis par le
-    binaire est RECALCULÉ côté Python (prog_cost) avant d'être retourné.
+    Le coût transmis est RECALCULÉ côté Python avant d'être retourné.
     """
     if engine_bin is None:
         engine_bin = compile_engine()
@@ -87,6 +83,8 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
             "--dedup", dedup]
     if threads is not None:
         args += ["--threads", str(threads)]
+    if demanded is not None:
+        args += ["--demanded", f"0x{demanded & ((1 << 64) - 1):x}"]
     if retry_noseen:
         args.append("--retry-noseen")
     for (cx, cy) in cexs:
@@ -122,8 +120,6 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
                 length = None
     if prog is None:
         return (None, 0, status)
-    # Validation stricte (V13.2) : longueur == LENGTH annoncé, coût IR
-    # recalculé == COST annoncé. Une incohérence n'est jamais retournée.
     if length is not None and len(prog) != length:
         return (None, 0, "ERROR")
     actual = prog_cost(prog)

@@ -1,33 +1,30 @@
-"""V13 — Frontends universels : expressions C-like, WebAssembly Text, LLVM IR.
+"""V15 — Frontends universels : expressions C-like, WAT, LLVM IR + SCANNER
+multi-blocs sur fichiers complets.
 
-SOUS-ENSEMBLES STRICTS (V13.2) — chaque frontend refuse explicitement tout ce
-qu'il ne modélise pas ; il ne transforme jamais silencieusement une entrée.
+SOUS-ENSEMBLES STRICTS — chaque frontend refuse explicitement tout ce qu'il
+ne modélise pas ; il ne transforme jamais silencieusement une entrée.
 
-- `parse_expr("(x ^ (x & (x - 1)))", arity=1)` → (spec IR, consts, arity)
-  Tokenizer strict : hexadécimal/binaire/octal/décimal, rejet de tout token
-  inconnu ou restant. `extra_consts` permet au CLI de fusionner le pool
-  utilisateur `--consts` avec les constantes littérales de l'expression.
+Nouveautés V15 :
+  • WAT : i64.eq / i64.lt_u / i64.lt_s (→ icmpeq/ult/slt, résultat 0/1 en i64,
+    extension documentée du sous-ensemble) et `select` (ordre WASM :
+    (select a b c) = c≠0 ? a : b → IR select(r1=c, r2=a, r3=b)).
+  • LLVM : `icmp eq/ult/slt i64` (produit i1, typage suivi) et
+    `select i1 %c, i64 a, i64 b` (condition obligatoirement i1 issue d'un
+    icmp du même bloc). nuw/nsw/exact, phi, br, call, load/store : refusés.
+  • scan_ll_blocks / scan_wat_blocks / scan_file : découpe un fichier COMPLET
+    (plusieurs fonctions, boucles, load/store) en sous-graphes purs. Chaque
+    segment droit pur est reconstruit en mini-fonction `define i64` puis
+    repassé dans parse_ll/parse_wat — TOUTE la validation V13 est réutilisée,
+    aucun raccourci. Les certificats sont PAR BLOC (∀ entrées du bloc) ;
+    l'équivalence du fichier entier n'est PAS revendiquée (rapport honnête).
 
-- `parse_wat(text)` : UNE fonction, forme folded, corps = une seule expression
-  i64, `(result i64)` obligatoire, `local.get` borné aux paramètres.
-  Blocs, boucles, appels, locals mutables, retours multiples : refusés.
-
-- `parse_ll(text)` : UNE fonction, SSA linéaire mono-bloc, instructions
-  add/sub/mul/xor/and/or/shl/lshr/ashr i64 SANS flags (nuw/nsw/exact → refus :
-  sémantique poison non modélisée par Z/2^64). Les quantités de shift sont
-  obligatoirement constantes dans [0,63] (au-delà : poison LLVM, refus).
-  La valeur de retour est lue depuis `ret i64 ...` (dead code éliminé) —
-  jamais la dernière ligne.
-
-Les constantes rencontrées alimentent le pool de constantes passé au moteur.
-Références : bytecodealliance/wasmtime (sémantique WASM i64), AliveToolkit/
-alive2 (sémantique LLVM, wrapping + shifts poison), google/souper (IR séparé
-de l'encodage SMT).
+Références : wasmtime (sémantique WASM), alive2 (LLVM wrapping/poison),
+google/souper (extraction de coupes pures), regehr/minotaur (slices).
 """
 
 import re
 
-from ir import MASK, SHIFTS, ICMPS, SELECT, OPS, ir_eval
+from ir import MASK, SHIFTS, ICMPS, SELECT, OPS, ir_eval, mask_for
 
 
 # ── Expressions C-like (Pratt) ──────────────────────────────────────────────
@@ -37,7 +34,6 @@ _EXPR_OPS = {
     ">>": (4, "lshr"), "<<": (4, "shl"), "+": (5, "add"), "-": (5, "sub"),
     "*": (6, "mul"),
 }
-_CONSTS_RESERVED = {0, 1}
 
 _EXPR_TOKEN_RE = re.compile(
     r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|<<|>>|[()]|[-+*&|^~]|[xy]|[0-9]+"
@@ -45,7 +41,6 @@ _EXPR_TOKEN_RE = re.compile(
 
 
 def _tokenize_expr(text):
-    """Tokenise sans ignorer les caractères inconnus."""
     if not isinstance(text, str):
         raise TypeError("l'expression doit être une chaîne")
     tokens = []
@@ -63,19 +58,14 @@ def _tokenize_expr(text):
     return tokens
 
 
-def parse_expr(text, arity=1, extra_consts=None):
-    """Parse une expression C-like en IR BitVec64.
-
-    extra_consts permet au CLI d'ajouter un pool de constantes candidates
-    sans perdre les constantes littérales de l'expression.
-    Les shifts restent à quantité constante dans cette version de l'IR.
-    """
+def parse_expr(text, arity=1, extra_consts=None, width=64):
+    """Parse une expression C-like en IR BitVec w (défaut 64, identique V13)."""
     if arity not in (1, 2):
         raise ValueError("arity doit valoir 1 ou 2")
-
+    mask = mask_for(width)
     consts = [0, 1]
     for value in extra_consts or []:
-        value = int(value) & MASK
+        value = int(value) & mask
         if value not in consts:
             consts.append(value)
 
@@ -95,33 +85,28 @@ def parse_expr(text, arity=1, extra_consts=None):
         token = take()
         if token is None:
             raise ValueError("opérande manquant ou expression incomplète")
-
         if token == "(":
             node = expr(0)
             if take() != ")":
                 raise ValueError("parenthèse fermante attendue")
             return node
-
         if token == "~":
             arg = prim()
-            return ("xor", arg, ("const", MASK))
-
+            return ("xor", arg, ("const", mask))
         if token == "-":
             arg = prim()
             if arg[0] == "const":
-                return ("const", (-arg[1]) & MASK)
+                return ("const", (-arg[1]) & mask)
             return ("sub", ("const", 0), arg)
-
         if token in ("x", "y"):
             index = 0 if token == "x" else 1
             if index >= arity:
                 raise ValueError("la variable y exige arity=2")
             return ("var", index)
-
         if token.lower().startswith(("0x", "0b", "0o")):
-            value = int(token, 0) & MASK
+            value = int(token, 0) & mask
         else:
-            value = int(token, 10) & MASK
+            value = int(token, 10) & mask
         if value not in consts:
             consts.append(value)
         return ("const", value)
@@ -140,7 +125,7 @@ def parse_expr(text, arity=1, extra_consts=None):
             if op in ("shl", "lshr"):
                 if rhs[0] != "const":
                     raise ValueError("shift par une valeur non constante non supporté")
-                amount = rhs[1] & 63
+                amount = rhs[1] & (width - 1)
                 if amount not in consts:
                     consts.append(amount)
                 lhs = (op, lhs, ("cref", amount))
@@ -160,25 +145,29 @@ def parse_expr(text, arity=1, extra_consts=None):
         children = [fold(child) for child in node[1:]]
         if all(child[0] == "const" for child in children):
             if node[0] in SHIFTS:
-                return ("const", ir_eval(node[0], children[0][1], children[1][1] & 63, 0))
+                return ("const", ir_eval(node[0], children[0][1],
+                                         children[1][1] & (width - 1), 0, width))
             if node[0] == SELECT:
-                return ("const", ir_eval(node[0], children[0][1], children[1][1], children[2][1]))
-            return ("const", ir_eval(node[0], children[0][1], children[1][1], 0))
+                return ("const", ir_eval(node[0], children[0][1],
+                                         children[1][1], children[2][1], width))
+            return ("const", ir_eval(node[0], children[0][1],
+                                     children[1][1], 0, width))
         return (node[0],) + tuple(children)
 
     parsed = expr(0)
     if peek() is not None:
         raise ValueError(f"token inattendu après l'expression : {peek()!r}")
-
     tree = fold(resolve(parsed))
-    prog, consts = _linearize(tree, consts, arity)
+    prog, consts = _linearize(tree, consts, arity, width)
     return prog, consts, arity
 
 
-def _linearize(tree, consts, arity):
+def _linearize(tree, consts, arity, width=64):
+    mask = mask_for(width)
+
     def collect(x):
         if x[0] == "const":
-            v = x[1] & MASK
+            v = x[1] & mask
             if v not in consts:
                 consts.append(v)
         elif x[0] != "var":
@@ -186,10 +175,11 @@ def _linearize(tree, consts, arity):
                 collect(k)
 
     collect(tree)
-    prog, memo = [], {}
+    prog, memo = [], []
+    memo = {}
 
     def const_reg(v):
-        v &= MASK
+        v &= mask
         if v not in consts:
             consts.append(v)
         return arity + consts.index(v)
@@ -203,7 +193,7 @@ def _linearize(tree, consts, arity):
             return memo[x]
         if x[0] in SHIFTS:
             r1 = emit(x[1])
-            amt = x[2][1] & 63
+            amt = x[2][1] & (width - 1)
             prog.append((x[0], r1, const_reg(amt), 0, amt))
         else:
             r1, r2 = emit(x[1]), emit(x[2])
@@ -218,11 +208,13 @@ def _linearize(tree, consts, arity):
 
 # ── WebAssembly Text (.wat) — sous-ensemble strict ─────────────────────────
 
-_WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul", "i64.xor": "xor",
-            "i64.and": "and", "i64.or": "or", "i64.shl": "shl", "i64.shr_s": "ashr",
-            "i64.shr_u": "lshr", "i64.rotl": "rotl", "i64.rotr": "rotr"}
-# Mnémoniques nus tolérés (forme abrégée écrite à la main dans un .wat) :
-_WAT_OPS = {**_WAT_MAP, **{v: v for v in _WAT_MAP.values()}}
+_WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul",
+            "i64.xor": "xor", "i64.and": "and", "i64.or": "or",
+            "i64.shl": "shl", "i64.shr_s": "ashr", "i64.shr_u": "lshr",
+            "i64.rotl": "rotl", "i64.rotr": "rotr",
+            "i64.eq": "icmpeq", "i64.lt_u": "icmpult", "i64.lt_s": "icmpslt"}
+_WAT_OPS = {**_WAT_MAP, **{v: v for v in _WAT_MAP.values()},
+            "select": "select"}
 
 _WAT_FORBIDDEN = ("(block", "(loop", "(if", "(call", "(local.set", "(local.tee",
                   "(local.declare", "(br", "(return", "(memory", "(table",
@@ -232,21 +224,15 @@ _WAT_FUNC_RE = re.compile(r"\(func\b")
 
 
 def parse_wat(text):
-    """Extrait la valeur de retour d'UNE fonction i64 (forme folded) sous
-    forme IR. Retourne (prog, consts, n_inputs).
-
-    Sous-ensemble strict : une seule fonction par module, `(result i64)`
-    obligatoire, corps = une seule expression folded, `local.get` limité aux
-    paramètres. Tout le reste est refusé explicitement.
-    """
+    """UNE fonction i64 folded → (prog, consts, n_inputs). icmp/select
+    acceptés ; tout le reste hors sous-ensemble est refusé explicitement."""
     n_funcs = len(_WAT_FUNC_RE.findall(text))
     if n_funcs == 0:
         raise ValueError("aucune fonction trouvée dans le .wat")
     if n_funcs > 1:
         raise ValueError(f"{n_funcs} fonctions trouvées : la sélection d'une "
                          "fonction n'est pas supportée — fournir un module à "
-                         "fonction unique")
-
+                         "fonction unique (ou utiliser --scan-file)")
     for bad in _WAT_FORBIDDEN:
         if bad in text:
             raise ValueError(f"construction WASM non supportée : {bad})")
@@ -269,7 +255,6 @@ def parse_wat(text):
         raise ValueError("fonction .wat mal formée")
     fend = func_span(fstart)
 
-    # Comptage des paramètres de CETTE fonction (groupés ou non), et type.
     n_inputs = 0
     has_result = False
     j = fstart + 2
@@ -302,7 +287,6 @@ def parse_wat(text):
     if n_inputs > 2:
         raise ValueError("plus de deux paramètres i64 non supporté")
 
-    # Corps = une seule expression folded entre body_start et fend.
     def node(i):
         if toks[i] != "(":
             raise ValueError("WAT mal formé")
@@ -326,17 +310,12 @@ def parse_wat(text):
                 args.append(a)
             else:
                 j += 1
-        if head in _WAT_OPS:
-            return ("op", _WAT_OPS[head], args), j + 1
-        raise ValueError(f"instruction WASM non supportée : {head}")
+        return ("op", _WAT_OPS[head], args), j + 1
 
-    # première s-expr du corps : le sous-ensemble supporté est UNE expression
-    # folded commençant par '('
     if body_start >= fend or toks[body_start] != "(":
         raise ValueError("corps .wat non supporté : une expression folded "
                          "entre parenthèses est attendue")
-    first = body_start
-    root, after = node(first)
+    root, after = node(body_start)
     leftover = [t for t in toks[after:fend] if t != ")"]
     if leftover:
         raise ValueError(f"corps .wat non supporté (tokens restants : {leftover[:4]})")
@@ -375,51 +354,61 @@ def parse_wat(text):
             amt = args[1][1] & 63
             r1 = emit(args[0])
             prog.append((op, r1, const_reg(amt), 0, amt))
+        elif op == SELECT:
+            # WASM : (select a b c) = c≠0 ? a : b → IR (cond=c, vrai=a, faux=b)
+            if len(args) != 3:
+                raise ValueError("select WASM exige 3 opérandes")
+            ra, rb, rc = emit(args[0]), emit(args[1]), emit(args[2])
+            prog.append((SELECT, rc, ra, rb, 0))
         else:
             if len(args) != 2:
                 raise ValueError(f"arité WASM non supportée : {op}")
             r1, r2 = emit(args[0]), emit(args[1])
             prog.append((op, r1, r2, 0, 0))
-        r = n_inputs + len(consts) + len(prog) - 1
-        return r
+        return n_inputs + len(consts) + len(prog) - 1
 
     emit(root)
     return prog, consts, n_inputs
 
 
-# ── LLVM IR (.ll) — sous-ensemble SSA linéaire strict ──────────────────────
+# ── LLVM IR (.ll) — sous-ensemble SSA linéaire strict + icmp/select ────────
 
-_LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor", "and": "and",
-           "or": "or", "shl": "shl", "lshr": "lshr", "ashr": "ashr"}
+_LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor",
+           "and": "and", "or": "or", "shl": "shl", "lshr": "lshr",
+           "ashr": "ashr"}
+_LL_ICMP_MAP = {"eq": "icmpeq", "ult": "icmpult", "slt": "icmpslt"}
 
 _LL_INST_RE = re.compile(
     r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr)\s+i64\s+"
     r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
+_LL_ICMP_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt)\s+i64\s+"
+    r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
+_LL_SELECT_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*i64\s+"
+    r"(?:%([\w.]+)|(-?\d+))\s*,\s*i64\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_RET_RE = re.compile(r"^ret\s+i64\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_DEFINE_RE = re.compile(r"define\s+i64\s+@([\w.]+)\s*\(([^)]*)\)\s*\{")
 _LL_PARAM_RE = re.compile(r"^i64\s+%([\w.]+)$")
 
-_LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ", "select ",
-                 "getelementptr", "load ", "store ", "icmp ", "zext", "sext",
+_LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
+                 "getelementptr", "load ", "store ", "zext", "sext",
                  "trunc", "alloca", "nuw", "nsw", "exact")
 
 
 def parse_ll(text):
-    """Extrait la fonction retournée d'un .ll (une fonction, un bloc, SSA
-    linéaire). Retourne (prog, consts, n_inputs).
-
-    La sortie est lue depuis `ret i64 ...` (slicing arrière, code mort
-    éliminé) — JAMAIS la dernière instruction. Flags poison (nuw/nsw/exact),
-    shifts dynamiques ou ≥ 64, paramètres non-i64, plusieurs fonctions,
-    plusieurs blocs : refus explicites.
-    """
+    """UNE fonction, SSA linéaire mono-bloc → (prog, consts, n_inputs).
+    icmp (i1 typé) et select acceptés ; le type i1 est suivi : une condition
+    select doit être un i1 issu d'un icmp, un ret i64 ne peut pas viser un i1.
+    Deux passes : TOUTES les constantes collectées AVANT toute allocation
+    (correctif V13.2 préservé). Slicing arrière depuis `ret i64`."""
     if len(_LL_DEFINE_RE.findall(text)) != 1:
         raise ValueError("le frontend LLVM exige exactement une fonction "
-                         "define i64 @ ...")
+                         "define i64 @ ... (ou utiliser --scan-file)")
     for bad in _LL_FORBIDDEN:
         if bad in text:
             raise ValueError(f"construction LLVM non supportée : {bad!r} "
-                             "(sémantique non modélisée par l'IR BitVec64)")
+                             "(sémantique non modélisée par l'IR BitVec)")
 
     mdef = _LL_DEFINE_RE.search(text)
     open_brace = text.index("{", mdef.start())
@@ -431,6 +420,7 @@ def parse_ll(text):
     body = text[open_brace + 1:close_brace]
 
     names = {}
+    types = {}
     n_inputs = 0
     for p in mdef.group(2).split(","):
         p = p.strip()
@@ -440,6 +430,7 @@ def parse_ll(text):
         if not mp:
             raise ValueError(f"paramètre LLVM non supporté (i64 attendu) : {p!r}")
         names[mp.group(1)] = n_inputs
+        types[mp.group(1)] = "i64"
         n_inputs += 1
     if n_inputs > 2:
         raise ValueError("plus de deux paramètres i64 non supporté")
@@ -462,11 +453,10 @@ def parse_ll(text):
             raise ValueError(f"opérande SSA non défini ou inconnu : %{name}")
         return regs[name]
 
-    # Passe 1 : parser TOUTES les instructions et collecter TOUTES les
-    # constantes AVANT d'allouer le moindre registre temporaire. Une
-    # allocation au fil de l'eau décalerait les indices déjà attribués dès
-    # qu'une constante tardive grossit le pool (bug V13.2 : `%a = add %x, 1`
-    # puis `%b = add %a, 2` faisait pointer l'opérande %a sur la constante 2).
+    def require_i64(name, const, ctx):
+        if const is None and types.get(name) != "i64":
+            raise ValueError(f"{ctx} : %{name} n'est pas un i64")
+
     parsed = []
     for raw in body.splitlines():
         line = raw.split(";")[0].strip()
@@ -477,47 +467,92 @@ def parse_ll(text):
             ret_operand = (m.group(1), m.group(2))
             break
         m = _LL_INST_RE.match(line)
-        if not m:
-            raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
-        dst, op, s1, c1, s2, c2 = m.groups()
-        ir_op = _LL_MAP[op]
-        if ir_op in SHIFTS:
-            if c2 is None:
-                raise ValueError(f"shift LLVM dynamique non supporté pour %{dst} : "
-                                 "l'IR V13 exige une quantité constante")
-            amt = int(c2)
-            if amt < 0 or amt >= 64:
-                raise ValueError(f"shift LLVM hors plage ({amt}) : "
-                                 "sémantique poison, refus")
-        parsed.append((dst, op, s1, c1, s2, c2))
-        if c1 is not None:
-            const_reg(int(c1))
-        if c2 is not None and _LL_MAP[op] not in SHIFTS:
-            const_reg(int(c2))
+        if m:
+            dst, op, s1, c1, s2, c2 = m.groups()
+            ir_op = _LL_MAP[op]
+            if ir_op in SHIFTS:
+                if c2 is None:
+                    raise ValueError(f"shift LLVM dynamique non supporté pour %{dst} : "
+                                     "l'IR exige une quantité constante")
+                amt = int(c2)
+                if amt < 0 or amt >= 64:
+                    raise ValueError(f"shift LLVM hors plage ({amt}) : "
+                                     "sémantique poison, refus")
+            require_i64(s1, c1, f"%{dst}")
+            if ir_op not in SHIFTS:
+                require_i64(s2, c2, f"%{dst}")
+            parsed.append(("bin", dst, op, s1, c1, s2, c2))
+            if c1 is not None:
+                const_reg(int(c1))
+            if c2 is not None and ir_op not in SHIFTS:
+                const_reg(int(c2))
+            types[dst] = "i64"
+            continue
+        m = _LL_ICMP_RE.match(line)
+        if m:
+            dst, pred, s1, c1, s2, c2 = m.groups()
+            require_i64(s1, c1, f"icmp %{dst}")
+            require_i64(s2, c2, f"icmp %{dst}")
+            parsed.append(("icmp", dst, pred, s1, c1, s2, c2))
+            if c1 is not None:
+                const_reg(int(c1))
+            if c2 is not None:
+                const_reg(int(c2))
+            types[dst] = "i1"
+            continue
+        m = _LL_SELECT_RE.match(line)
+        if m:
+            dst, cond, s1, c1, s2, c2 = m.groups()
+            if types.get(cond) != "i1":
+                raise ValueError(f"select %{dst} : condition %{cond} doit être "
+                                 "un i1 issu d'un icmp du même bloc")
+            require_i64(s1, c1, f"select %{dst}")
+            require_i64(s2, c2, f"select %{dst}")
+            parsed.append(("select", dst, cond, s1, c1, s2, c2))
+            if c1 is not None:
+                const_reg(int(c1))
+            if c2 is not None:
+                const_reg(int(c2))
+            types[dst] = "i64"
+            continue
+        raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
 
-    # Passe 2 : allocation des registres sur le pool de constantes FINAL.
-    for dst, op, s1, c1, s2, c2 in parsed:
-        r1 = reg_or_const(s1, c1)
-        ir_op = _LL_MAP[op]
-        if ir_op in SHIFTS:
-            amt = int(c2)
-            prog.append((ir_op, r1, const_reg(amt), 0, amt))
-        else:
+    for entry in parsed:
+        kind, dst = entry[0], entry[1]
+        if kind == "bin":
+            _, _, op, s1, c1, s2, c2 = entry
+            r1 = reg_or_const(s1, c1)
+            ir_op = _LL_MAP[op]
+            if ir_op in SHIFTS:
+                amt = int(c2)
+                prog.append((ir_op, r1, const_reg(amt), 0, amt))
+            else:
+                r2 = reg_or_const(s2, c2)
+                prog.append((ir_op, r1, r2, 0, 0))
+        elif kind == "icmp":
+            _, _, pred, s1, c1, s2, c2 = entry
+            r1 = reg_or_const(s1, c1)
             r2 = reg_or_const(s2, c2)
-            prog.append((ir_op, r1, r2, 0, 0))
+            prog.append((_LL_ICMP_MAP[pred], r1, r2, 0, 0))
+        else:
+            _, _, cond, s1, c1, s2, c2 = entry
+            rc = regs[cond]
+            r1 = reg_or_const(s1, c1)
+            r2 = reg_or_const(s2, c2)
+            prog.append((SELECT, rc, r1, r2, 0))
         regs[dst] = n_inputs + len(consts) + len(prog) - 1
 
     if ret_operand is None:
         raise ValueError("aucun `ret i64` trouvé dans la fonction LLVM")
-
     rname, rconst = ret_operand
     if rconst is not None:
-        raise ValueError("`ret i64 <constante>` non supporté (l'IR V13 exige "
+        raise ValueError("`ret i64 <constante>` non supporté (l'IR exige "
                          "au moins une instruction)")
     if rname not in regs:
         raise ValueError(f"ret vers un registre inconnu : %{rname}")
+    if types.get(rname) != "i64":
+        raise ValueError(f"ret i64 vers %{rname} de type {types.get(rname)} : refus")
 
-    # Slicing arrière : garder uniquement les instructions qui alimentent ret.
     n_base = n_inputs + len(consts)
     ret_reg = regs[rname]
     if ret_reg < n_base:
@@ -535,8 +570,207 @@ def parse_ll(text):
                     if not keep[r - n_base]:
                         keep[r - n_base] = True
                         changed = True
-
     kept = [inst for inst, k in zip(prog, keep) if k]
     if not kept:
         raise ValueError("aucune instruction i64 exploitable dans le .ll")
     return kept, consts, n_inputs
+
+
+# ── Scanner multi-blocs (fichiers COMPLETS) ─────────────────────────────────
+
+_LL_LABEL_RE = re.compile(r"^[\w.$-]+:\s*(;.*)?$")
+_LL_BREAK_RE = re.compile(
+    r"^(br\b|switch\b|indirectbr\b|invoke\b|callbr\b|resume\b|unreachable\b)")
+_LL_ANY_DEF_RE = re.compile(r"^%([\w.]+)\s*=")
+
+
+def _ll_func_bodies(text):
+    """(name, params_str, body) par fonction define i64 (accolade fermante)."""
+    out = []
+    for m in _LL_DEFINE_RE.finditer(text):
+        ob = text.index("{", m.start())
+        cb = text.find("\n}", ob)
+        if cb < 0:
+            cb = text.find("}", ob)
+        if cb < 0:
+            continue
+        out.append((m.group(1), m.group(2), text[ob + 1:cb]))
+    return out
+
+
+def _ll_supported(line):
+    return bool(_LL_INST_RE.match(line) or _LL_ICMP_RE.match(line)
+                or _LL_SELECT_RE.match(line))
+
+
+def _ll_line_uses(line):
+    """Noms SSA utilisés (opérandes) — hors destination."""
+    rhs = line.split("=", 1)[1] if "=" in line else line
+    return re.findall(r"%([\w.]+)", rhs)
+
+
+def scan_ll_blocks(text):
+    """Découpe un .ll COMPLET en blocs purs certifiables. Retourne
+    (blocks, skipped). Chaque bloc : mini-fonction reconstruite et repassée
+    dans parse_ll (validation intégrale réutilisée). Les variables libres
+    (≤ 2, typées i64) deviennent les paramètres p0/p1 du bloc."""
+    blocks, skipped = [], []
+    for fname, params, body in _ll_func_bodies(text):
+        gtypes = {}
+        for p in params.split(","):
+            mp = _LL_PARAM_RE.match(p.strip())
+            if mp:
+                gtypes[mp.group(1)] = "i64"
+        seg = []
+        seg_defs = {}
+
+        def flush(ret_name=None):
+            nonlocal seg, seg_defs
+            lines, defs = seg, seg_defs
+            seg, seg_defs = [], {}
+            if not lines:
+                return
+            target = ret_name if (ret_name and ret_name in defs
+                                  and defs[ret_name] == "i64") else None
+            if target is None:
+                i64_defs = [d for d, t in defs.items() if t == "i64"]
+                if not i64_defs:
+                    skipped.append({"func": fname,
+                                    "reason": "segment sans valeur i64"})
+                    return
+                target = i64_defs[-1]
+            free = []
+            for ln in lines:
+                for u in _ll_line_uses(ln):
+                    if u not in defs and u not in free:
+                        free.append(u)
+            if ret_name and ret_name not in defs and ret_name not in free:
+                free.append(ret_name)
+            if any(gtypes.get(u) != "i64" for u in free):
+                skipped.append({"func": fname,
+                                "reason": "variable libre non-i64 ou inconnue"})
+                return
+            if not 1 <= len(free) <= 2:
+                skipped.append({"func": fname,
+                                "reason": f"{len(free)} variables libres "
+                                          "(1 ou 2 supportées)"})
+                return
+            rename = {u: f"p{i}" for i, u in enumerate(free)}
+
+            def ren(ln):
+                return re.sub(r"%([\w.]+)",
+                              lambda m: "%" + rename.get(m.group(1), m.group(1)),
+                              ln)
+            ps = ", ".join(f"i64 %{rename[u]}" for u in free)
+            mini = (f"define i64 @blk({ps}) {{\n"
+                    + "\n".join(ren(ln) for ln in lines)
+                    + f"\nret i64 %{rename.get(target, target)}\n}}\n")
+            try:
+                prog, consts, n = parse_ll(mini)
+            except ValueError as e:
+                skipped.append({"func": fname, "reason": str(e)[:160]})
+                return
+            blocks.append({"func": fname, "index": len(
+                [b for b in blocks if b["func"] == fname]),
+                "prog": prog, "consts": consts, "n_inputs": n,
+                "inputs": free, "value": target})
+
+        for raw in body.splitlines():
+            line = raw.split(";")[0].strip()
+            if not line:
+                continue
+            if _LL_LABEL_RE.match(line) or _LL_BREAK_RE.match(line):
+                flush()
+                continue
+            mret = _LL_RET_RE.match(line)
+            if mret:
+                flush(ret_name=mret.group(1))
+                continue
+            if any(bad in line for bad in _LL_FORBIDDEN) or not _ll_supported(line):
+                flush()
+                continue
+            dst = _LL_ANY_DEF_RE.match(line).group(1)
+            typ = "i1" if _LL_ICMP_RE.match(line) else "i64"
+            seg.append(line)
+            seg_defs[dst] = typ
+            gtypes[dst] = typ
+        flush()
+    return blocks, skipped
+
+
+def _wat_func_spans(text):
+    """Spans (start, end) de chaque (func ...) — parenthésage conscient des
+    chaînes entre guillemets."""
+    spans = []
+    i = 0
+    while True:
+        j = text.find("(func", i)
+        if j < 0:
+            break
+        if j + 5 < len(text) and text[j + 5] not in " \t\n\r(":
+            i = j + 5
+            continue
+        depth, k, in_str = 0, j, False
+        while k < len(text):
+            ch = text[k]
+            if in_str:
+                if ch == "\\":
+                    k += 1
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        spans.append((j, k + 1))
+                        break
+            k += 1
+        else:
+            raise ValueError("fonction .wat non fermée")
+        i = k + 1
+    return spans
+
+
+def scan_wat_blocks(text):
+    """Découpe un module .wat COMPLET : chaque fonction folded pure est
+    repassée dans parse_wat (module à fonction unique reconstruit)."""
+    blocks, skipped = [], []
+    for idx, (a, b) in enumerate(_wat_func_spans(text)):
+        frag = text[a:b]
+        try:
+            prog, consts, n = parse_wat(f"(module {frag})")
+        except ValueError as e:
+            skipped.append({"func": f"func{idx}", "reason": str(e)[:160]})
+            continue
+        blocks.append({"func": f"func{idx}", "index": 0, "prog": prog,
+                       "consts": consts, "n_inputs": n,
+                       "inputs": [f"local{i}" for i in range(n)],
+                       "value": "result"})
+    if not blocks and not skipped:
+        skipped.append({"func": "?", "reason": "aucune fonction .wat trouvée"})
+    return blocks, skipped
+
+
+def scan_blocks(text, kind):
+    if kind == "ll":
+        return scan_ll_blocks(text)
+    if kind == "wat":
+        return scan_wat_blocks(text)
+    raise ValueError(f"kind inconnu : {kind!r} (attendu 'll' ou 'wat')")
+
+
+def scan_file(path):
+    """Dispatcher par extension (.ll / .wat). Retourne (blocks, skipped)."""
+    low = path.lower()
+    if low.endswith(".ll"):
+        kind = "ll"
+    elif low.endswith(".wat"):
+        kind = "wat"
+    else:
+        raise ValueError("extension attendue : .ll ou .wat")
+    with open(path, encoding="utf-8") as f:
+        return scan_blocks(f.read(), kind)

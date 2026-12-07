@@ -1,22 +1,23 @@
-// V13 — Moteur de synthèse générique BitVec-64 (aucune fonction codée en dur).
+// V15 — Moteur de synthèse générique BitVec-64 (aucune fonction codée en dur).
 //
-// La cible est décrite par une spec IR passée en CLI :
 //   v13_engine --spec "sub:0,2;and:0,3;xor:0,4" --n-inputs 1 --consts 0,1 \
-//              --max-cost 4 --node-budget 60000000 --retry-noseen --cex a:b
+//              --max-cost 4 --node-budget 60000000 --retry-noseen --cex a:b \
+//              [--demanded 0xFF]
 //
-// Le binaire se compile UNE fois et résout n'importe quelle fonction
-// arbitraire : la spec est évaluée sur les vecteurs de tests pour produire
-// la cible, et les known-bits de la cible sont propagés à travers la spec
-// (technique google/souper).
+// Nouveautés V15 :
+// - --demanded D (google/souper) : hachage ET égalité cible masqués par D.
+//   GARDE SONORE : un candidat masqué n'est accepté que si ses known-bits
+//   prouvent des zéros hors de D ; D est auto-étendu à D | !tz pour que la
+//   cible ait aussi des zéros prouvés hors de D. égalité masquée + garde
+//   ⇒ égalité PLEINE sur tous les vecteurs (jamais de preuve affaiblie ;
+//   la suite Bitwuzla + Lean re-prouve l'équivalence complète).
+// - max_cost > 250 → STATUS INVALID_SPEC (rejet explicite, V13.3).
+// - Le chemin sans --demanded est STRICTEMENT identique à la V13 (masque
+//   u64::MAX : mêmes hashs, mêmes statuts, même protocole).
 //
-// Accélérateurs (cf. README V13) :
-// - Vec64 aligné 64 octets + boucles par opérateur auto-vectorisables (AVX2/NEON).
-// - Table de transposition à adressage ouvert (Vec<u64> + Vec<u8>, pas de HashMap).
-// - Élagage de cancellation/absorption (a^b)^b, (a+b)-b, (a&b)&b, (a|b)|b
-//   dès la génération, avant eval.
-// - Ordonnancement des opérateurs par probabilité de succès (xor/add/sub/and/or
-//   d'abord, mul/select/icmp ensuite).
-// - Work-stealing : tâches racines tirées via compteur atomique partagé.
+// Accélérateurs : Vec64 aligné 64 octets auto-vectorisable (AVX2/NEON),
+// table de transposition à adressage ouvert, élagage cancellation/absorption,
+// known-bits, work-stealing par compteur atomique.
 
 use std::env;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,17 +29,13 @@ const N_TESTS: usize = 176;
 const N_BASE_TESTS: usize = 16;
 const MAX_CEX: usize = N_TESTS - N_BASE_TESTS;
 const MAX_DEPTH: usize = 10;
-// 96 : le scanner de constantes (pool 0..63 + k) a besoin de ~76 registres.
 const MAX_REG: usize = 96;
 const SIGN: u64 = 0x8000000000000000;
-const SEEN_BITS: usize = 22; // 4M entrées par thread (~40 Mo)
+const SEEN_BITS: usize = 22;
 const NO_COST: u8 = u8::MAX;
-const MAX_PROBES: u32 = 64; // borne de sondage de la table de dédup
+const MAX_PROBES: u32 = 64;
+const MAX_COST_CAP: usize = 250;
 
-// Statuts de recherche transmis au wrapper Python (V13.2 : exhaustion,
-// budget et dédup heuristique sont désormais distinguables).
-// NB : le budget est PAR WORKER (chaque thread reçoit node_budget nœuds) —
-// la ligne NODES_PER_WORKER le rend explicite côté wrapper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SearchStatus {
     Found,
@@ -62,15 +59,10 @@ impl SearchStatus {
     }
 }
 
-// Résultat honnête : le coût pondéré (Mul = 5) est séparé du nombre
-// d'instructions — un mul unique s'imprime sur UNE ligne IR, COST 5,
-// LENGTH 1 (jamais d'Add fantômes).
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op { Add, Sub, Mul, Xor, And, Or, Shl, Ashr, Lshr, Rotl, Rotr,
           IcmpEq, IcmpUlt, IcmpSlt, Select }
 
-// Ordre de recherche = probabilité de succès (idiomes bit-à-bit d'abord).
 const ORDER: [Op; 15] = [Op::Xor, Op::Add, Op::Sub, Op::And, Op::Or,
                          Op::Shl, Op::Lshr, Op::Ashr, Op::Rotl, Op::Rotr,
                          Op::IcmpEq, Op::IcmpUlt, Op::IcmpSlt, Op::Select, Op::Mul];
@@ -100,7 +92,6 @@ impl Op {
     #[inline(always)] fn is_shift(self) -> bool { matches!(self, Op::Shl | Op::Ashr | Op::Lshr | Op::Rotl | Op::Rotr) }
     #[inline(always)] fn is_icmp(self) -> bool { matches!(self, Op::IcmpEq | Op::IcmpUlt | Op::IcmpSlt) }
 
-    // Une boucle serrée par opérateur : rustc/LLVM auto-vectorise (AVX2/NEON).
     #[inline(never)]
     fn eval(self, a: &Vec64, b: &Vec64, c: &Vec64) -> Vec64 {
         let mut out = [0u64; N_TESTS];
@@ -125,7 +116,6 @@ impl Op {
     }
 }
 
-// Vecteur de tests aligné 64 octets : lignes de cache propres, SIMD.
 #[repr(align(64))]
 #[derive(Clone, Copy)]
 struct Vec64([u64; N_TESTS]);
@@ -134,30 +124,37 @@ impl Vec64 {
     fn zero() -> Vec64 { Vec64([0u64; N_TESTS]) }
 }
 
-// Hachage par blocs de 8 lanes (un mélange FNV par 64 octets) : 22 mélanges
-// au lieu de N_TESTS — le dédup est dans la boucle chaude du DFS.
+// Hachage par blocs de 8 lanes, masqué par `demanded` (V15). Sans masque
+// (u64::MAX), valeurs IDENTIQUES à la V13.
 #[inline(always)]
-fn hash_vec(v: &Vec64) -> u64 {
+fn hash_vec(v: &Vec64, demanded: u64) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     let mut i = 0;
     while i + 8 <= N_TESTS {
         let mut acc = 0u64;
         for j in 0..8 {
-            acc = acc.rotate_left(9) ^ v.0[i + j].wrapping_mul(0x9E3779B97F4A7C15);
+            acc = acc.rotate_left(9) ^ (v.0[i + j] & demanded).wrapping_mul(0x9E3779B97F4A7C15);
         }
         h ^= acc;
         h = h.wrapping_mul(0x100000001b3);
         i += 8;
     }
     while i < N_TESTS {
-        h ^= v.0[i];
+        h ^= v.0[i] & demanded;
         h = h.wrapping_mul(0x100000001b3);
         i += 1;
     }
     h
 }
 
-// ── Table de transposition à adressage ouvert (linéaire, puissance de 2) ──
+#[inline(always)]
+fn masked_eq(a: &Vec64, b: &Vec64, demanded: u64) -> bool {
+    for i in 0..N_TESTS {
+        if ((a.0[i] ^ b.0[i]) & demanded) != 0 { return false; }
+    }
+    true
+}
+
 struct SeenTable {
     keys: Vec<u64>,
     vals: Vec<u8>,
@@ -170,9 +167,6 @@ impl SeenTable {
         let n = 1usize << bits;
         SeenTable { keys: vec![0; n], vals: vec![NO_COST; n], mask: (n - 1) as u64, occupied: 0 }
     }
-    // Retourne true si l'état doit être élagué (déjà visité à coût <= new_cost).
-    // V13.2 : borne de sondage + compteur d'occupation — une table pleine
-    // retourne « non mémorisé » (perte de pruning) au lieu de boucler sans fin.
     #[inline(always)]
     fn check_insert(&mut self, key: u64, cost: usize) -> bool {
         let cost8 = cost.min(254) as u8;
@@ -227,16 +221,11 @@ fn kb_op(op: Op, kz: &[u64; MAX_REG], ko: &[u64; MAX_REG], r1: usize, r2: usize,
         Op::Xor => ((z1 & z2) | (o1 & o2), (z1 & o2) | (o1 & z2)),
         Op::IcmpEq | Op::IcmpUlt | Op::IcmpSlt => kb_icmp(),
         Op::Select => (z2 & kz[r3], o2 & ko[r3]),
-        // Add/Sub : known-bits EXACTS sous la première bit inconnue commune
-        // (google/souper) — les bits < p des deux opérandes sont connus, donc
-        // la retenue l'est aussi : la somme/diff basse est calculée exactement.
         Op::Add | Op::Sub => {
             let known_both = (z1 | o1) & (z2 | o2);
             let unknown = !known_both;
             if unknown == 0 {
-                // tous les bits connus : valeur exacte via les o (0 si connu à 0)
-                // NB : o = bits connus à 1, z = bits connus à 0 → valeur = o
-                ((!(o1.wrapping_add(o2))) , o1.wrapping_add(o2))
+                ((!(o1.wrapping_add(o2))), o1.wrapping_add(o2))
             } else {
                 let p = unknown.trailing_zeros() as u32;
                 let low = if p == 0 { 0 } else { (1u64 << p) - 1 };
@@ -282,15 +271,9 @@ fn no_dead_code(prog: &[Inst], n_base: usize) -> bool {
     true
 }
 
-// Élagage de cancellation/absorption : l'instruction courante recrée une valeur
-// déjà représentable plus cheapment via l'instruction précédente.
-//   (a^b)^b = a, (a^b)^a = b, (a&b)&b = a&b, (a|b)|b = a|b,
-//   (a+b)-b = a, (a+b)-a = b, (a-b)+b = a.
-// Les valeurs résultantes sont atteignables à coût inférieur ou égal → aucun
-// programme OPTIMAL n'est perdu. (Technique Alive2/instcombine : règles locales.)
 #[inline(always)]
 fn cancels(prev: Inst, cur: Inst, prev_temp_reg: usize) -> bool {
-    if cur.r1 != prev_temp_reg { return false; } // cur doit consommer le temp précédent
+    if cur.r1 != prev_temp_reg { return false; }
     match (prev.op, cur.op) {
         (Op::Xor, Op::Xor) => cur.r2 == prev.r1 || cur.r2 == prev.r2,
         (Op::And, Op::And) | (Op::Or, Op::Or) => cur.r2 == prev.r1 || cur.r2 == prev.r2,
@@ -308,10 +291,13 @@ fn dfs(
     prog: &mut [Inst; MAX_DEPTH],
     target: &Vec64, target_hash: u64, tz: u64, to: u64,
     consts: &[u64], seen: &mut SeenTable, budget: &mut u64, use_seen: bool,
+    demanded: u64,
 ) -> Option<(usize, usize)> {
-    // (coût réel courant, nombre réel d'instructions) — jamais le plafond m.
+    // Acceptation V15 : égalité masquée + GARDE known-bits (zéros prouvés
+    // hors masque côté candidat ; côté cible garanti par D | !tz en main).
     if depth > 0 && last_hash == target_hash
-        && regs[n_base + depth - 1].0 == target.0
+        && masked_eq(&regs[n_base + depth - 1], target, demanded)
+        && (kz[n_base + depth - 1] | demanded) == u64::MAX
         && no_dead_code(&prog[..depth], n_base) {
         return Some((cur_cost, depth));
     }
@@ -325,7 +311,6 @@ fn dfs(
         let new_cost = cur_cost + op.cost();
         if new_cost > max_cost { continue; }
         for r1 in 0..cur {
-            // Select : condition booléenne uniquement (miroir des autres étages)
             if matches!(op, Op::Select) && !is_bool_reg(kz, r1) { continue; }
             if op.is_shift() {
                 for r2 in n_inputs..n_base {
@@ -333,13 +318,14 @@ fn dfs(
                     let (nz, no) = kb_shift(op, kz[r1], ko[r1], amt);
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[0]);
-                    let h = hash_vec(&next);
+                    let h = hash_vec(&next, demanded);
                     if use_seen && seen.check_insert(h, new_cost) { continue; }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3: 0 };
                     if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
                     if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
-                                         prog, target, target_hash, tz, to, consts, seen, budget, use_seen) {
+                                         prog, target, target_hash, tz, to, consts, seen, budget, use_seen,
+                                         demanded) {
                         return Some((c, l));
                     }
                 }
@@ -357,13 +343,14 @@ fn dfs(
                     let (nz, no) = kb_op(op, kz, ko, r1, r2, r3);
                     if kb_conflict(nz, no, tz, to) { continue; }
                     let next = op.eval(&regs[r1], &regs[r2], &regs[r3]);
-                    let h = hash_vec(&next);
+                    let h = hash_vec(&next, demanded);
                     if use_seen && seen.check_insert(h, new_cost) { continue; }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                     prog[depth] = Inst { op, r1, r2, r3 };
                     if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
                     if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
-                                         prog, target, target_hash, tz, to, consts, seen, budget, use_seen) {
+                                         prog, target, target_hash, tz, to, consts, seen, budget, use_seen,
+                                         demanded) {
                         return Some((c, l));
                     }
                 }
@@ -390,7 +377,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
              tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH],
              node_budget: u64, use_seen: bool, requested_threads: Option<usize>,
-             budget_hit: Arc<AtomicBool>) -> Option<(usize, usize)> {
+             budget_hit: Arc<AtomicBool>, demanded: u64) -> Option<(usize, usize)> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ORDER.iter() {
         if op.cost() > m { continue; }
@@ -442,7 +429,7 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
         handles.push(thread::spawn(move || {
             let mut seen = SeenTable::new(SEEN_BITS);
             for r in 0..n_base {
-                seen.check_insert(hash_vec(&base[r]), 0);
+                seen.check_insert(hash_vec(&base[r], demanded), 0);
             }
             let mut budget: u64 = node_budget;
             let mut regs = base;
@@ -469,18 +456,20 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
                 };
                 if kb_conflict(nz, no, tz, to) { continue; }
                 let next = op.eval(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3]);
-                let h = hash_vec(&next);
+                let h = hash_vec(&next, demanded);
                 if use_seen && seen.check_insert(h, new_cost) { continue; }
                 regs[cur] = next; kz[cur] = nz; ko[cur] = no;
                 prog[0] = inst;
-                if new_cost == m && h == target_hash && regs[cur].0 == target.0 {
+                if new_cost == m && h == target_hash
+                    && masked_eq(&regs[cur], &target, demanded)
+                    && (kz[cur] | demanded) == u64::MAX {
                     found.store(true, Ordering::Relaxed);
                     let _ = tx.send((new_cost, 1usize, prog));
                     return;
                 }
                 if let Some((c, l)) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
                                      &mut prog, &target, target_hash, tz, to, &consts, &mut seen,
-                                     &mut budget, use_seen) {
+                                     &mut budget, use_seen, demanded) {
                     found.store(true, Ordering::Relaxed);
                     let _ = tx.send((c, l, prog));
                     return;
@@ -500,8 +489,6 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
     for h in handles { let _ = h.join(); }
     result
 }
-
-// ── Évaluation de la spec IR sur les vecteurs de tests (cible générique) ──
 
 fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)]) -> Vec64 {
     let n_base = n_inputs + consts.len();
@@ -526,7 +513,6 @@ fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)
         let c = &regs[inst.r3];
         let is_shift = inst.op.is_shift();
         let amt_vec = if is_shift {
-            // shift : r2 est un registre constant → quantité fixe
             let amt = (consts[inst.r2 - n_inputs] & 63) as u32;
             let mut v = Vec64::zero();
             for i in 0..N_TESTS { v.0[i] = amt as u64; }
@@ -578,9 +564,10 @@ fn main() {
     let mut max_cost: usize = 4;
     let mut node_budget: u64 = 120_000_000;
     let mut retry_noseen = false;
-    let mut dedup_prove = false; // --dedup prove_minimality : dédup désactivé
+    let mut dedup_prove = false;
     let mut threads: Option<usize> = None;
     let mut cexs: Vec<(u64, u64)> = Vec::new();
+    let mut demanded: u64 = u64::MAX;
 
     let mut i = 1;
     while i < args.len() {
@@ -601,10 +588,8 @@ fn main() {
                 dedup_prove = matches!(args.get(i + 1).map(|s| s.as_str()), Some("prove_minimality"));
                 i += 2;
             }
-            "--threads" => {
-                threads = args.get(i + 1).and_then(|s| s.parse::<usize>().ok());
-                i += 2;
-            }
+            "--threads" => { threads = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()); i += 2; }
+            "--demanded" => { demanded = args.get(i + 1).map(|s| parse_u64(s)).unwrap_or(u64::MAX); i += 2; }
             "--cex" => {
                 if let Some(s) = args.get(i + 1) {
                     let mut it = s.split(':');
@@ -618,14 +603,19 @@ fn main() {
         }
     }
 
+    // V13.3 : rejet explicite des budgets de coût déraisonnables.
+    if max_cost > MAX_COST_CAP {
+        eprintln!("max_cost > {} rejected (budget cap)", MAX_COST_CAP);
+        println!("STATUS {}", SearchStatus::InvalidSpec.name());
+        std::process::exit(1);
+    }
+
     if !(1..=2).contains(&n_inputs) {
         eprintln!("invalid --n-inputs (1 ou 2 attendu)");
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
     }
 
-    // Parse de la spec IR : "op:r1,r2[,r3];..." — V13.2 : aucun indice
-    // invalide n'est converti silencieusement en registre 0.
     let mut spec: Vec<Inst> = Vec::new();
     for part in spec_text.split(';') {
         let part = part.trim();
@@ -660,7 +650,6 @@ fn main() {
         std::process::exit(1);
     }
 
-    // Validation des registres / limites (erreur lisible, jamais de panic).
     let n_base = n_inputs + consts.len();
     if n_base + MAX_DEPTH > MAX_REG {
         eprintln!("resource limit: {} registres de base + profondeur {} > MAX_REG {}",
@@ -683,7 +672,6 @@ fn main() {
         }
     }
 
-    // Vecteurs de tests : 16 cas de base + contre-exemples CEGIS
     let base1: [u64; N_BASE_TESTS] = [0, 1, 2, 3, 7, 15, 31, 63, 0x5555555555555555,
                                       0xAAAAAAAAAAAAAAAA, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000,
                                       0xFFFFFFFFFFFFFFFF, 0x123456789ABCDEF0, 0xFEDCBA9876543210,
@@ -701,10 +689,15 @@ fn main() {
     }
 
     let target = eval_spec(&spec, &consts, n_inputs, &tests);
-    let target_hash = hash_vec(&target);
-    let (tz, to) = spec_known_bits(&spec, &consts, n_inputs);
+    let (tz_full, to_full) = spec_known_bits(&spec, &consts, n_inputs);
 
-    let n_base = n_inputs + consts.len();
+    // Garde sonore demanded : D étendu pour couvrir tous les bits non
+    // prouvés-zéro de la cible ; conflits known-bits restreints à D.
+    let demanded = demanded | !tz_full;
+    let tz = tz_full & demanded;
+    let to = to_full & demanded;
+    let target_hash = hash_vec(&target, demanded);
+
     let mut base_regs: [Vec64; MAX_REG] = std::array::from_fn(|_| Vec64::zero());
     let mut base_kz: [u64; MAX_REG] = [0; MAX_REG];
     let mut base_ko: [u64; MAX_REG] = [0; MAX_REG];
@@ -722,32 +715,27 @@ fn main() {
 
     let mut found: Option<FoundProgram> = None;
     let mut any_budget_hit = false;
-    let mut exhaustive_pass_done = false; // passe complète sans dédup heuristique
+    let mut exhaustive_pass_done = false;
 
-    // Passe principale : dédup candidat (heuristique) ou prouve-minimalité
-    // (dédup désactivé — le pruning par valeur du dernier registre seul
-    // n'est pas une clé de dominance valide, cf. commentaire SeenTable).
     let mut best_prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
     for m in 1..=max_cost {
         let use_seen = !dedup_prove;
         let hit = Arc::new(AtomicBool::new(false));
         if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
                                         &target, target_hash, tz, to, &consts, &mut best_prog,
-                                        node_budget, use_seen, threads, Arc::clone(&hit)) {
+                                        node_budget, use_seen, threads, Arc::clone(&hit), demanded) {
             found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
             break;
         }
         if hit.load(Ordering::Relaxed) { any_budget_hit = true; }
     }
-    // Le dédup par valeur-hash est antisonique à coût égal (contextes différents).
-    // Repli : re-parcours exhaustif sans dédup (uniquement si aucun candidat).
     if found.is_none() && (retry_noseen || dedup_prove) && max_cost <= 4 && !any_budget_hit {
         exhaustive_pass_done = true;
         for m in 1..=max_cost {
             let hit = Arc::new(AtomicBool::new(false));
             if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
                                             &target, target_hash, tz, to, &consts, &mut best_prog,
-                                            node_budget, false, threads, Arc::clone(&hit)) {
+                                            node_budget, false, threads, Arc::clone(&hit), demanded) {
                 found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
                 break;
             }

@@ -1,4 +1,4 @@
-name: V13 CI
+name: V15 CI
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
       - "v13/**"
       - "menu_v13.py"
       - "colab_v13.py"
+      - "colab_boot.py"
       - "tests/**"
       - "README.md"
       - "v13/README.md"
@@ -16,6 +17,7 @@ on:
       - "v13/**"
       - "menu_v13.py"
       - "colab_v13.py"
+      - "colab_boot.py"
       - "tests/**"
       - "README.md"
       - "v13/README.md"
@@ -26,9 +28,9 @@ permissions:
   contents: read
 
 jobs:
-  v13-smoke:
+  v15-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -36,8 +38,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      # ── Outils installés AVANT les tests : les 143 tests doivent tous
-      #    s'exécuter réellement (0 skip) — Bitwuzla, rustc et Lean compris.
+      # ── Outils installés AVANT les tests : 0 skip en CI (143 tests
+      #    historiques + nouveaux tests V15 s'exécutent réellement). ──
       - name: Rustc présent ? (sinon installation minimale)
         run: |
           if ! command -v rustc >/dev/null 2>&1; then
@@ -57,18 +59,18 @@ jobs:
 
       # ── Vérifications ──
       - name: Vérification syntaxe Python
-        run: python -m py_compile v13/*.py menu_v13.py colab_v13.py tests/*.py
+        run: python -m py_compile v13/*.py menu_v13.py colab_v13.py colab_boot.py tests/*.py
 
-      - name: Tests de régression (143 tests, outils réels)
+      - name: Tests de régression (143 historiques + V15, outils réels)
         run: python -m unittest discover -s tests -v
 
-      - name: V13 smoke — découverte from scratch + preuve Lean 4
+      - name: V15 smoke — découverte from scratch + preuve Lean 4
         run: python v13/ci_smoke.py
 
       - name: Publication des résultats du smoke
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v13-smoke-results
+          name: v15-smoke-results
           path: v13/v13_smoke_results.json
           if-no-files-found: ignore

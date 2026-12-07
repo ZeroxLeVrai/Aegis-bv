@@ -12,7 +12,7 @@ Livrable : Optimized_*.lean (théorèmes bv_decide + audit #print axioms),
 recompilable tel quel avec Lean v4.28.0.
 
 Colab en UNE commande (amorce qui clone puis lance l'interface) :
-    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/https-github.com-ZeroxLeVrai-Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
+    !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Erdos688RUSTProjectAlpha/main/colab_boot.py && python /tmp/v13boot.py
 """
 
 import os
@@ -93,7 +93,7 @@ def install_all():
                           + os.environ.get("PATH", ""))
     t_all = time.time()
     print("═" * 70)
-    print(" V13 — installation de l'environnement")
+    print(" V15 — installation de l'environnement")
     print("═" * 70)
     steps = []
     if _lean_version_ok():

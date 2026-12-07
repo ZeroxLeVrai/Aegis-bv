@@ -1,10 +1,5 @@
 __pycache__/
 *.pyc
-v12_engine
-v12_engine.rs
-v12_*.lean
-__pycache__/
-*.pyc
 v13/__pycache__/
 v13/v13_smoke_results.json
 v13/Optimized.lean
@@ -13,3 +8,10 @@ v13/v13_engine
 v13/v13_engine.rs
 v13/.build/
 v13/.cache/
+Optimized_*.lean
+Certified_Project.lean
+scan_report.json
+*.json.tmp
+v12_engine
+v12_engine.rs
+learned_rules.json
