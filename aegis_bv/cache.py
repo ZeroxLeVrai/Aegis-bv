@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — Cache persistant content-addressed, multi-largeur, thread-safe.
+"""Aegis-bv — Cache persistant content-addressed, multi-largeur, thread-safe.
 
 AEGIS_CACHE (repli V13_CACHE pour compatibilité). `_invalidate` recharge frais
 sous verrou. Preuve liée à (prog, consts, width), rejeu Lean à chaque hit.

@@ -286,7 +286,7 @@ Chaîne de certification — un candidat n'est JAMAIS cru sur parole :
      `#print axioms` (liste blanche stricte, zéro Mathlib, zéro sorry).
 
 Étages : E-graph (egg) + règles apprises ; moteur Rust -O3+LTO (known-bits,
-coupes exactes V18, table lock-free) ; SMT Bitwuzla (constantes magiques).
+coupes exactes, table lock-free) ; SMT Bitwuzla (constantes magiques).
 
 Références : google/souper, egraphs-good/egg, AliveToolkit/alive2,
 bitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.

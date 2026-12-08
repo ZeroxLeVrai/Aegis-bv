@@ -68,7 +68,7 @@ def install_all():
     os.environ["PATH"] = f"{HOME}/.elan/bin:{HOME}/.cargo/bin:" + os.environ.get("PATH", "")
     t_all = time.time()
     print("═" * 70)
-    print(" Aegis-bv V18 — installation de l'environnement")
+    print(" Aegis-bv — installation de l'environnement")
     print("═" * 70)
     steps = []
     if _lean_version_ok():

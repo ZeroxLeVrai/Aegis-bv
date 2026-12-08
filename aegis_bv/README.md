@@ -1,9 +1,9 @@
-# Aegis-bv V18 — architecture
+# Aegis-bv — architecture
 
 | Module | Rôle |
 |---|---|
 | `ir.py` | IR BitVec 8/16/32/64/128 + SIMD 4×32, known/demanded-bits, coûts |
-| `engine.rs`/`engine.py` | Moteur Rust -O3+LTO : pool+Barrier, 16-lanes L1, coupes exactes V18, seen lock-free, garde demanded |
+| `engine.rs`/`engine.py` | Moteur Rust -O3+LTO : pool+Barrier, 16-lanes L1, coupes exactes, seen lock-free, garde demanded |
 | `smt_synth.py` | Bitwuzla QF_BV multi-largeur, free_consts ordonnés, CEGIS tiède |
 | `egraph.py` | E-graph + identités Hyperion sonores + règles apprises (AEGIS_RULES) |
 | `cache.py` | Cache content-addressed thread-safe (AEGIS_CACHE), rejeu Lean |

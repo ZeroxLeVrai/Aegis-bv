@@ -1,4 +1,4 @@
-# Aegis-bv — Superoptimiseur BitVec multi-largeur certifié Lean 4 (V18 « Hyperion »)
+# Aegis-bv — Superoptimiseur BitVec multi-largeur certifié Lean 4 (V19)
 
 [![CI](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml/badge.svg)](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -17,7 +17,7 @@ liste blanche. Zéro Mathlib, zéro `sorry`.
 
 Coût : Mul=5, reste=1 — modèle ABSTRAIT, pas des cycles CPU.
 
-## V18 « Hyperion »
+## Moteur & innovations (V18 « Hyperion » → V19)
 - **Moteur Rust** : évaluation 16 lanes L1 d'abord, coupe registre mort,
   ordre canonique des instructions indépendantes, neutres/absorbants sonores,
   cancels étendu (double négation, shifts fusionnables), **table de dédup

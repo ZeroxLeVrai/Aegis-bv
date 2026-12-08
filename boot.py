@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Amorce Aegis-bv V18 pour Google Colab — UNE seule commande :
+"""Amorce Aegis-bv pour Google Colab — UNE seule commande :
 
     !curl -fsSL -o /tmp/boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/boot.py && python /tmp/boot.py
 
@@ -23,6 +23,12 @@ BRANCH = os.environ.get("AEGIS_BRANCH", os.environ.get("V13_BRANCH", "main"))
 def have_repo(path=DIR):
     return (os.path.isfile(os.path.join(path, "menu.py"))
             or os.path.isfile(os.path.join(path, "menu_v13.py")))
+
+
+def is_git_checkout(path=DIR):
+    """Vrai checkout Git (.git est un dossier ; un fichier pour worktree/submodule)."""
+    dotgit = os.path.join(path, ".git")
+    return os.path.isdir(dotgit) or os.path.isfile(dotgit)
 
 
 def _git(*args):
@@ -65,16 +71,9 @@ def _install_staged(path, staged_repo):
     return backup
 
 
-def ensure_repo(path=DIR):
-    if os.path.islink(path):
-        raise RuntimeError(f"chemin du dépôt est un lien symbolique : {path}")
-    if have_repo(path):
-        r = _git("-C", path, "pull", "--ff-only", "-q")
-        if r.returncode == 0:
-            return path, "git pull"
-        print("  ⚠ git pull impossible — checkout existant conservé.")
-        return path, "git pull failed; checkout preserved"
-
+def _fetch_staged(path):
+    """Télécharge le dépôt en staging (clone ou archive) puis installe par
+    rename ; l'ancien contenu, s'il existe, est conservé en `.previous`."""
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
     stage_root = tempfile.mkdtemp(prefix=".aegis-bv-stage-", dir=parent)
@@ -83,12 +82,12 @@ def ensure_repo(path=DIR):
             clone_dir = os.path.join(stage_root, "clone")
             r = _git("clone", "-q", "--depth", "1", "--branch", BRANCH,
                      f"https://github.com/{REPO}.git", clone_dir)
-            if r.returncode == 0 and have_repo(clone_dir):
+            if r.returncode == 0 and have_repo(clone_dir) and is_git_checkout(clone_dir):
                 backup = _install_staged(path, clone_dir)
                 how = "git clone"
                 if backup:
                     how += f" (ancien dépôt conservé : {backup})"
-                return path, how
+                return how
 
         archive_dir = os.path.join(stage_root, "archive")
         os.makedirs(archive_dir)
@@ -107,14 +106,32 @@ def ensure_repo(path=DIR):
         how = "archive tar.gz"
         if backup:
             how += f" (ancien dépôt conservé : {backup})"
-        return path, how
+        return how
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
 
 
+def ensure_repo(path=DIR):
+    if os.path.islink(path):
+        raise RuntimeError(f"chemin du dépôt est un lien symbolique : {path}")
+    if have_repo(path):
+        if not is_git_checkout(path):
+            # Installation par archive (pas de .git) : un `git pull` est
+            # voué à l'échec et laisserait une version obsolète. On
+            # re-télécharge ; l'ancien contenu est sauvegardé en `.previous`.
+            print("  ▸ installation sans .git — mise à jour par re-téléchargement.")
+            return path, _fetch_staged(path)
+        r = _git("-C", path, "pull", "--ff-only", "-q")
+        if r.returncode == 0:
+            return path, "git pull"
+        print("  ⚠ git pull impossible — checkout existant conservé.")
+        return path, "git pull failed; checkout preserved"
+    return path, _fetch_staged(path)
+
+
 def main():
     print("═" * 66)
-    print(" Aegis-bv V18 — Superoptimiseur certifié Lean 4 · amorce Colab")
+    print(" Aegis-bv — Superoptimiseur certifié Lean 4 · amorce Colab")
     print("═" * 66)
     try:
         path, how = ensure_repo()
