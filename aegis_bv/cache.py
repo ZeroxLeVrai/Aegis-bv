@@ -44,15 +44,22 @@ def fingerprint(prog, consts, n_inputs, width=64):
 def _validate_prog(prog, consts, n_inputs, width=64):
     if not isinstance(prog, list) or not prog:
         return False
-    n_base = n_inputs + len(consts); n_total = n_base + len(prog)
-    for p in prog:
+    if not isinstance(n_inputs, int) or isinstance(n_inputs, bool) or n_inputs < 1:
+        return False
+    if not isinstance(consts, list):
+        return False
+    n_base = n_inputs + len(consts)
+    for i, p in enumerate(prog):
         if not isinstance(p, (list, tuple)) or len(p) < 4:
             return False
         op, r1, r2, r3 = p[0], p[1], p[2], p[3]
         if op not in OPS:
             return False
+        # À l'instruction i : registres de base + sorties 0..i-1 uniquement.
+        reg_limit = n_base + i
         for r in (r1, r2, r3):
-            if not isinstance(r, int) or not 0 <= r < n_total:
+            if (not isinstance(r, int) or isinstance(r, bool)
+                    or not 0 <= r < reg_limit):
                 return False
         if op in SIMD_OPS and width != 128:
             return False
@@ -110,7 +117,13 @@ def build_entry(name, spec_prog, spec_consts, cand_prog, cand_consts, n_inputs,
             "spec_prog": [list(p) for p in spec_prog], "spec_consts": list(spec_consts)}
 
 
-def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn):
+def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn, width=64):
+    try:
+        expected_fp = fingerprint(spec_prog, spec_consts, n_inputs, width)
+    except Exception:
+        return None
+    if not isinstance(fp, str) or fp != expected_fp:
+        return None
     with _IO_LOCK:
         data = _load()
     entry = data.get(fp)
@@ -123,7 +136,24 @@ def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn):
     if (entry.get("ir_semantics_version") != IR_SEMANTICS_VERSION
             or entry.get("cost_model_version") != COST_MODEL_VERSION):
         return reject()
-    prog = entry.get("prog"); consts = entry.get("consts"); width = entry.get("width", 64)
+    if entry.get("width", 64) != width:
+        return reject()
+    stored_spec = entry.get("spec_prog")
+    stored_consts = entry.get("spec_consts")
+    stored_n_inputs = entry.get("n_inputs")
+    if not isinstance(stored_spec, list) or not isinstance(stored_consts, list):
+        return reject()
+    if stored_n_inputs != n_inputs:
+        return reject()
+    try:
+        stored_fp = fingerprint(
+            [tuple(p) for p in stored_spec], stored_consts,
+            stored_n_inputs, width)
+    except Exception:
+        return reject()
+    if stored_fp != fp:
+        return reject()
+    prog = entry.get("prog"); consts = entry.get("consts")
     if not isinstance(prog, list) or not isinstance(consts, list):
         return reject()
     if width not in (8, 16, 32, 64, 128):

@@ -24,6 +24,34 @@ PROOF_WIDTHS = (8, 16, 32, 64, 128)
 AXIOMS_ALLOWED = {"propext", "Classical.choice", "Quot.sound",
                   "Lean.ofReduceBool", "Lean.trustCompiler"}
 
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*\Z")
+
+
+def _validate_name(name):
+    if not isinstance(name, str) or _NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"nom de théorème Lean invalide : {name!r}")
+    return name
+
+
+def _axiom_report(out, name):
+    """Accepte exactement un rapport #print axioms pour le théorème demandé."""
+    name = _validate_name(name)
+    escaped = re.escape(name)
+    no_axioms = re.findall(
+        rf"'{escaped}' does not depend on any axioms", out)
+    with_axioms = re.findall(
+        rf"'{escaped}' depends on axioms:\s*\[([^\]]*)\]", out)
+    if len(no_axioms) + len(with_axioms) != 1:
+        return False, "rapport d'axiomes absent ou dupliqué"
+    if no_axioms:
+        return True, []
+    axioms = [a.strip() for a in with_axioms[0].split(",") if a.strip()]
+    if "sorryAx" in axioms or "sorryAx" in out:
+        return False, ["sorryAx"]
+    forbidden = [a for a in axioms if a not in AXIOMS_ALLOWED]
+    return (not forbidden), forbidden
+
+
 LEAN_HEADER = """-- ═══════════════════════════════════════════════════════════════════
 -- Aegis-bv V18 — Suite certifiée générée automatiquement (outil généraliste)
 -- Juge final : Lean 4, `bv_decide` natif, zéro Mathlib, zéro sorry.
@@ -38,6 +66,7 @@ set_option linter.unusedVariables false
 
 def build_lean(name, target_lean, cand_lean, arity, width=64):
     """Théorème d'équivalence candidat == spec, prouvé par bv_decide."""
+    _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
     call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
     call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
@@ -57,6 +86,7 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity):
     symbolique : cette tentative ÉCHOUE le plus souvent — c'est attendu et
     rapporté honnêtement par certify_polymorphic (jamais converti en succès).
     """
+    _validate_name(name)
     sig = f"(w : Nat) (x : BitVec w)" if arity == 1 \
         else f"(w : Nat) (x y : BitVec w)"
     call_c = f"{name}_cand w x" if arity == 1 else f"{name}_cand w x y"
@@ -71,6 +101,11 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity):
 
 def build_suite(entries, width=64):
     """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)]."""
+    names = [entry[0] for entry in entries]
+    for name in names:
+        _validate_name(name)
+    if len(names) != len(set(names)):
+        raise ValueError("noms de théorèmes dupliqués dans build_suite")
     out = [LEAN_HEADER]
     for name, targ, cand, arity, meta in entries:
         sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
@@ -195,43 +230,51 @@ def certify_suite(entries, path, timeout=600, width=64):
 
 
 def certify_batch(entries, path, timeout=600, width=64):
-    """N théorèmes en UNE invocation Lean. entries = [(name, targ, cand, arity)].
-    Retourne ({name: (status, info, dt)}, code, dt_global)."""
-    metas = ["batch"] * len(entries)
-    built = [(n, t, c, a, m) for (n, t, c, a), m in zip(entries, metas)]
+    """N théorèmes en une invocation Lean ; fail-closed sur le code retour."""
+    if not entries:
+        return ({}, build_suite([], width), 0.0)
+
+    names = [entry[0] for entry in entries]
+    for name in names:
+        _validate_name(name)
+    if len(names) != len(set(names)):
+        raise ValueError("noms de théorèmes dupliqués dans certify_batch")
+
+    built = [(n, t, c, a, "batch") for (n, t, c, a) in entries]
     code = build_suite(built, width)
     t0 = time.time()
     try:
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(code)
-        r = subprocess.run(["lean", path], capture_output=True, text=True,
-                           timeout=timeout)
+        r = subprocess.run(
+            ["lean", path], capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
-        return ({n: ("NO_LEAN", "lean introuvable (PATH ?)", 0.0)
-                 for n, _, _, _ in entries}, code, 0.0)
+        dt = time.time() - t0
+        return ({n: ("NO_LEAN", "lean introuvable (PATH ?)", dt)
+                 for n in names}, code, dt)
     except subprocess.TimeoutExpired:
-        return ({n: ("TIMEOUT", None, time.time() - t0)
-                 for n, _, _, _ in entries}, code, time.time() - t0)
+        dt = time.time() - t0
+        return ({n: ("TIMEOUT", None, dt) for n in names}, code, dt)
+    except OSError as exc:
+        dt = time.time() - t0
+        return ({n: ("FAIL", f"erreur E/S Lean : {exc}", dt)
+                 for n in names}, code, dt)
+
     dt = time.time() - t0
     out = (r.stdout or "") + "\n" + (r.stderr or "")
-    low = out.lower()
+    if r.returncode != 0 or re.search(
+            r"(?im)^\s*(?:error|fatal error):", out):
+        reason = f"Lean returncode={r.returncode}: {out[-700:]}"
+        return ({n: ("FAIL", reason, dt) for n in names}, code, dt)
+    if "sorryAx" in out:
+        return ({n: ("FAIL", "sorryAx détecté dans la sortie Lean", dt)
+                 for n in names}, code, dt)
+    if "deterministic timeout" in out.lower() or "maxheartbeats" in out.lower():
+        return ({n: ("TIMEOUT", out[-700:], dt) for n in names}, code, dt)
+
     results = {}
-    for (name, _t, _c, arity) in entries:
-        if "deterministic timeout" in low or "maxheartbeats" in low:
-            results[name] = ("TIMEOUT", out[-500:], dt)
-            continue
-        m = re.search(rf"'{name}' does not depend on any axioms", out)
-        m2 = re.search(rf"'{name}' depends on axioms:\s*\[([^\]]*)\]", out)
-        if m is not None:
-            results[name] = ("OK", name, dt)
-        elif m2 is not None:
-            axs = [a.strip() for a in m2.group(1).split(",") if a.strip()]
-            bad = [a for a in axs if a not in AXIOMS_ALLOWED]
-            results[name] = (("OK", name, dt) if not bad
-                             else ("FAIL", "audit axiomes : " + str(bad)[:200], dt))
-        else:
-            k = out.find(name)
-            results[name] = ("FAIL",
-                             (out[max(0, k - 200):k + 300] if k >= 0
-                              else out[-500:]), dt)
+    for name in names:
+        ok, detail = _axiom_report(out, name)
+        results[name] = (("OK", name, dt) if ok else
+                         ("FAIL", f"audit axiomes : {detail}", dt))
     return (results, code, dt)
