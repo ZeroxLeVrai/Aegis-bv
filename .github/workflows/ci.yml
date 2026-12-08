@@ -4,25 +4,29 @@ on:
   push:
     branches: ["**"]
     paths:
+      - "aegis_bv/**"
       - "v13/**"
+      - "menu.py"
+      - "colab_setup.py"
+      - "boot.py"
       - "menu_v13.py"
       - "colab_v13.py"
       - "colab_boot.py"
       - "bench.py"
+      - "pyproject.toml"
       - "tests/**"
       - "README.md"
-      - "v13/README.md"
+      - "aegis_bv/README.md"
       - ".github/workflows/ci.yml"
   pull_request:
     paths:
+      - "aegis_bv/**"
       - "v13/**"
-      - "menu_v13.py"
-      - "colab_v13.py"
-      - "colab_boot.py"
-      - "bench.py"
+      - "menu.py"
+      - "colab_setup.py"
+      - "boot.py"
       - "tests/**"
       - "README.md"
-      - "v13/README.md"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -34,23 +38,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  v17-smoke:
+  v18-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
-      # ── Caches outils : ~2 min économisées par run. ──
       - name: Cache elan / Lean 4.28.0
         uses: actions/cache@v4
         with:
           path: ~/.elan
           key: elan-lean4-v4.28.0-${{ runner.os }}
-
       - name: Cache rustup / cargo (minimal)
         uses: actions/cache@v4
         with:
@@ -58,8 +58,6 @@ jobs:
             ~/.rustup
             ~/.cargo
           key: rustup-minimal-${{ runner.os }}
-
-      # ── Outils installés AVANT les tests : 0 skip en CI. ──
       - name: Rustc présent ? (sinon installation minimale)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -68,10 +66,8 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustc --version
-
       - name: Installation Bitwuzla (QF_BV, version épinglée)
         run: pip install bitwuzla==0.11.1
-
       - name: Installation Lean 4.28.0 (elan, sautée si cache hit)
         run: |
           if ! "$HOME/.elan/bin/lean" --version 2>/dev/null | grep -q "4.28.0"; then
@@ -79,33 +75,28 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-
-      # ── Vérifications ──
+      - name: Installation du package (pip install -e .)
+        run: pip install -e .
       - name: Vérification syntaxe Python
-        run: python -m py_compile v13/*.py menu_v13.py colab_v13.py colab_boot.py bench.py tests/*.py
-
-      - name: Tests de régression (historiques + V15 + V16 + V17, outils réels)
+        run: python -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py bench.py tests/*.py
+      - name: Tests de régression (historiques + V15 + V17 + V18, outils réels)
         run: python -m unittest discover -s tests -v
-
-      - name: V17 smoke — découverte from scratch + preuve Lean 4
-        run: python v13/ci_smoke.py
-
-      - name: Benchmark rapide (garde-fou performance, non bloquant)
+      - name: V18 smoke — découverte from scratch + preuve Lean 4
+        run: python aegis_bv/ci_smoke.py
+      - name: Benchmark V18 (non bloquant, mesures réelles du runner)
         continue-on-error: true
-        run: python bench.py --quick --threads 2 --json bench_results.json
-
+        run: python aegis_bv/bench_v18.py --quick --threads 2 --json bench_v18.json
       - name: Publication des résultats du smoke
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v17-smoke-results
-          path: v13/v13_smoke_results.json
+          name: v18-smoke-results
+          path: aegis_bv/aegis_smoke_results.json
           if-no-files-found: ignore
-
       - name: Publication du benchmark
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v17-bench-results
-          path: bench_results.json
+          name: v18-bench-results
+          path: bench_v18.json
           if-no-files-found: ignore

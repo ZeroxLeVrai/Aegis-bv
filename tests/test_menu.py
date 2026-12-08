@@ -78,7 +78,7 @@ class TestMenuTextHonesty(unittest.TestCase):
         self.assertNotIn("coût optimal", out)
 
     def test_docstring_has_no_optimal_claim(self):
-        with open(os.path.join(ROOT, "menu_v13.py"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "menu.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertNotIn("recherche exhaustive", src)
 
