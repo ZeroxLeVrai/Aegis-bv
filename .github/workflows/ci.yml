@@ -25,8 +25,14 @@ on:
       - "menu.py"
       - "colab_setup.py"
       - "boot.py"
+      - "menu_v13.py"
+      - "colab_v13.py"
+      - "colab_boot.py"
+      - "bench.py"
+      - "pyproject.toml"
       - "tests/**"
       - "README.md"
+      - "aegis_bv/README.md"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
