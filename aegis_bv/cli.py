@@ -51,6 +51,87 @@ def _parse_demanded(text):
     return int(text, 0)
 
 
+def _certify_scan_entries(entries, sources, path, timeout=900, width=64,
+                          max_calls=64):
+    """Preuve en lot, puis repli dichotomique et portable individuel.
+
+    `certify_batch` est fail-closed : un returncode non nul marque TOUT le lot
+    FAIL. On bisecte donc pour isoler le bloc fautif, puis on retente le
+    singleton avec LeanConfig(use_slt=False, use_sshr=False) — le repli
+    portable déjà éprouvé dans ci_smoke.py.
+
+    entries : [(name, targ_lean, cand_lean, arity)]
+    sources : name -> (spec_prog, spec_consts, cand_prog, cand_consts, arity)
+              (nécessaire pour régénérer l'émission portable).
+
+    Retourne (statuses, proved_entries, dt_total, used_fallback, calls).
+    proved_entries ne contient QUE les théorèmes réellement prouvés, avec
+    l'émission qui a réussi. Le budget `max_calls` borne le nombre
+    d'invocations Lean ; au-delà, les blocs non résolus restent FAIL
+    (honnête, jamais converti en succès).
+    """
+    from ir import LeanConfig
+
+    proved = {}
+    statuses = {}
+    state = {"dt": 0.0, "fallback": False, "calls": 0}
+
+    def resolve(group):
+        if not group:
+            return
+        if state["calls"] >= max_calls:
+            for e in group:
+                statuses.setdefault(
+                    e[0], ("FAIL", "budget de repli Lean épuisé"))
+            return
+        state["calls"] += 1
+        batch, _code, dt = certify_batch(group, path, timeout=timeout,
+                                         width=width)
+        state["dt"] += dt
+        bad = []
+        for e in group:
+            st, info, _d = batch.get(e[0], ("FAIL", "absent du lot", 0.0))
+            if st == "OK":
+                proved[e[0]] = e
+                statuses[e[0]] = ("OK", info)
+            else:
+                bad.append((e, st, info))
+        if not bad:
+            return
+        if len(group) > 1:
+            state["fallback"] = True
+            mid = len(group) // 2
+            resolve(group[:mid])
+            resolve(group[mid:])
+            return
+        entry, st, info = bad[0]
+        name, _t, _c, arity = entry
+        src = sources.get(name)
+        if src is None or state["calls"] >= max_calls:
+            statuses[name] = (st, info)
+            return
+        state["fallback"] = True
+        spec_prog, spec_consts, cand_prog, cand_consts, _n = src
+        cfg = LeanConfig(use_slt=False, use_sshr=False)
+        e2 = (name,
+              prog_to_lean(spec_prog, spec_consts, arity, cfg, width),
+              prog_to_lean(cand_prog, cand_consts, arity, cfg, width),
+              arity)
+        state["calls"] += 1
+        b2, _c2, dt2 = certify_batch([e2], path, timeout=timeout, width=width)
+        state["dt"] += dt2
+        st2, info2, _d2 = b2.get(name, ("FAIL", "repli absent", 0.0))
+        if st2 == "OK":
+            proved[name] = e2
+            statuses[name] = ("OK", "repli portable")
+        else:
+            statuses[name] = (st2, info2)
+
+    resolve(list(entries))
+    final = [proved[e[0]] for e in entries if e[0] in proved]
+    return statuses, final, state["dt"], state["fallback"], state["calls"]
+
+
 def _run_scan(args):
     from frontend import scan_file
     import cache as cache_mod
@@ -89,49 +170,90 @@ def _run_scan(args):
             rows.append((b, name, res))
             print(f"  ▶ {name}  spec={prog_cost(b['prog'])}  → {res['status']} coût={res['cost']}")
     entries = []
+    sources = {}
     for b, name, res in rows:
         if res["status"] == "CANDIDATE":
-            entries.append((name, res["targ_lean"], res["cand_lean"], b["n_inputs"]))
+            entries.append((name, res["targ_lean"], res["cand_lean"],
+                            b["n_inputs"]))
+            sources[name] = (b["prog"], b["consts"], res["prog"],
+                             res["consts"], b["n_inputs"])
         elif res["status"] == "CACHED":
             fp = cache_mod.fingerprint(b["prog"], b["consts"], b["n_inputs"])
             entry = cache_mod._load().get(fp)
             if entry is not None:
-                entries.append((name, prog_to_lean(b["prog"], b["consts"], b["n_inputs"]),
-                                prog_to_lean([tuple(p) for p in entry["prog"]], entry["consts"], b["n_inputs"]),
+                cprog = [tuple(p) for p in entry["prog"]]
+                entries.append((name,
+                                prog_to_lean(b["prog"], b["consts"], b["n_inputs"]),
+                                prog_to_lean(cprog, entry["consts"], b["n_inputs"]),
                                 b["n_inputs"]))
+                sources[name] = (b["prog"], b["consts"], cprog,
+                                 entry["consts"], b["n_inputs"])
+
     report = {"mode": "scan-file", "skipped": skipped, "blocks": [],
               "artifact_written": False, "lean_status": "NO_ARTIFACT"}
     for b, name, res in rows:
         sc = prog_cost(b["prog"])
-        gain = (100 * (1 - res["cost"] / sc) if res["cost"] is not None and sc else None)
-        report["blocks"].append({"name": name, "func": b["func"], "inputs": b["inputs"],
-                                 "status": res["status"], "spec_cost": sc, "cost": res["cost"],
-                                 "gain_pct": round(gain, 1) if gain is not None else None, "stage": res["stage"]})
+        gain = (100 * (1 - res["cost"] / sc)
+                if res["cost"] is not None and sc else None)
+        report["blocks"].append({"name": name, "func": b["func"],
+                                 "inputs": b["inputs"],
+                                 "status": res["status"], "spec_cost": sc,
+                                 "cost": res["cost"],
+                                 "gain_pct": round(gain, 1) if gain is not None else None,
+                                 "stage": res["stage"]})
     if not entries:
         print("  aucun candidat certifié — aucun livrable.")
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
         return 2
+
     out_dir = os.path.dirname(os.path.abspath(out))
     fd, tmp = tempfile.mkstemp(prefix="aegis_scan_", suffix=".lean", dir=out_dir)
     os.close(fd)
     try:
-        batch, _code, dt = certify_batch(entries, tmp, timeout=900)
-        all_ok = all(s == "OK" for s, _, _ in batch.values())
-        for name, (st, info, _dt) in batch.items():
+        statuses, proved, dt, used_fallback, calls = _certify_scan_entries(
+            entries, sources, tmp, timeout=900)
+        for name, (st, info) in statuses.items():
             if st != "OK":
                 print(f"    ✗ {name} : Lean={st} {str(info)[:200]}")
-        if not all_ok:
-            print(f"  livrable refusé : suite partielle ({dt:.1f}s).")
+        report["lean_calls"] = calls
+        report["lean_fallback"] = used_fallback
+
+        if not proved or len(proved) != len(entries):
+            missing = [e[0] for e in entries if e[0] not in
+                       {p[0] for p in proved}]
+            print(f"  livrable refusé : suite partielle ({dt:.1f}s) — "
+                  f"blocs non prouvés : {missing}")
             report["lean_status"] = "PARTIAL"
+            report["unproved"] = missing
             if args.json:
                 with open(args.json, "w", encoding="utf-8") as f:
                     json.dump(report, f, indent=2, default=str)
             return 4
-        os.replace(tmp, out); tmp = None
+
+        if used_fallback:
+            # Les sous-lots ont été prouvés SÉPARÉMENT : la concaténation
+            # finale doit être re-vérifiée en une passe (fail-closed).
+            code = build_suite([(n, t, c, a, "scan-repli")
+                                for (n, t, c, a) in proved], 64)
+            st, info, dt2 = run_lean(code, tmp, 1, keep=True, timeout=900)
+            dt += dt2
+            if st != "OK":
+                print(f"  livrable refusé : suite recomposée Lean={st} — "
+                      f"{str(info)[:300]}")
+                report["lean_status"] = "PARTIAL"
+                if args.json:
+                    with open(args.json, "w", encoding="utf-8") as f:
+                        json.dump(report, f, indent=2, default=str)
+                return 4
+
+        os.replace(tmp, out)
+        tmp = None
         report.update(artifact_written=True, lean_status="OK", artifact=out)
-        print(f"  livrable : {out} → OK — {len(entries)} théorèmes en lot ({dt:.1f}s)")
+        how = "lot + repli" if used_fallback else "lot"
+        print(f"  livrable : {out} → OK — {len(proved)} théorèmes ({how}, "
+              f"{calls} invocation(s) Lean, {dt:.1f}s)")
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
@@ -161,6 +283,12 @@ def main(argv=None):
     ap.add_argument("--name", default=None); ap.add_argument("--out", default=None)
     ap.add_argument("--json", default=None)
     ap.add_argument("--no-cache", action="store_true"); ap.add_argument("--fresh-cache", action="store_true")
+    ap.add_argument("--emit-c", default=None, metavar="CHEMIN",
+                    help="V20 : exporter le programme prouvé en C99 "
+                         "(fail-closed : refusé si non prouvé)")
+    ap.add_argument("--emit-rust", default=None, metavar="CHEMIN",
+                    help="V20 : exporter le programme prouvé en Rust "
+                         "(fail-closed : refusé si non prouvé)")
     args = ap.parse_args(argv)
     if args.fresh_cache:
         os.environ["AEGIS_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="aegis_cache_"), "verified_cache.json")
@@ -168,6 +296,10 @@ def main(argv=None):
         print("  ✗ --free-consts doit être dans [0, 4]"); return 2
     if args.engine_threads is not None and args.engine_threads < 1:
         print("  ✗ --engine-threads doit être ≥ 1"); return 2
+    if (args.emit_c or args.emit_rust) and args.scan_file:
+        print("  ✗ --emit-c/--emit-rust ne s'appliquent qu'à une cible "
+              "unique (pas à --scan-file).")
+        return 2
     if args.scan_file:
         return _run_scan(args)
     out = args.out or "Optimized.lean"
@@ -230,10 +362,42 @@ def main(argv=None):
         status, info, _ = run_lean(code, tmp_path, n_inputs, keep=True)
         if status != "OK":
             print(f"  livrable refusé : Lean={status} — {str(info)[:300]}")
-            _write_json(args, name, spec_cost, res, status, False); return 4
-        os.replace(tmp_path, out); tmp_path = None
+            _write_json(args, name, spec_cost, res, status, False)
+            return 4
+
+        # ── V20 : export C/Rust — génération EN MÉMOIRE avant toute écriture.
+        # Lean vient d'être re-vérifié OK ci-dessus : le statut est PROVED
+        # de fait. Tout refus (SIMD, shift non constant, SSA invalide)
+        # n'écrit AUCUN fichier, pas même le .lean.
+        emit_jobs = []
+        if args.emit_c or args.emit_rust:
+            from emitcode import EmitRefused, emit_c, emit_rust, write_emitted
+            proved = dict(res)
+            proved["status"] = "PROVED"
+            proved["lean"] = code
+            try:
+                if args.emit_c:
+                    emit_c(proved, n_inputs, name=name, width=args.width)
+                if args.emit_rust:
+                    emit_rust(proved, n_inputs, name=name, width=args.width)
+            except EmitRefused as exc:
+                print(f"  export refusé : {exc}")
+                _write_json(args, name, spec_cost, res, "EMIT_REFUSED", False)
+                return 2
+            if args.emit_c:
+                emit_jobs.append((args.emit_c, "c"))
+            if args.emit_rust:
+                emit_jobs.append((args.emit_rust, "rust"))
+
+        os.replace(tmp_path, out)
+        tmp_path = None
         print(f"  livrable : {out} → OK (candidat exact revérifié)")
-        _write_json(args, name, spec_cost, res, "OK", True, artifact=out); return 0
+        for path_emit, lang in emit_jobs:
+            write_emitted(proved, path_emit, lang, n_inputs,
+                          name=name, width=args.width)
+            print(f"  export   : {path_emit} → OK ({lang}, programme prouvé)")
+        _write_json(args, name, spec_cost, res, "OK", True, artifact=out)
+        return 0
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)

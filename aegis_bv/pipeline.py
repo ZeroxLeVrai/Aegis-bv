@@ -19,7 +19,7 @@ import engine
 from egraph import optimize_ir, record_rule
 from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
-                prog_demanded_bits)
+                prog_demanded_bits, prog_latency)
 from lean_judge import certify, run_lean, build_lean
 from smt_synth import synthesize_with_consts, symbolic_equiv_ir
 
@@ -74,6 +74,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
+    spec_latency = prog_latency(spec_prog, consts, n_inputs, width)
     fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
 
     def log(msg):
@@ -85,7 +86,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             log(reason)
         return {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
                 "stage": None, "prog": None, "consts": None, "lean": None,
-                "lean_s": 0.0, "width": width,
+                "lean_s": 0.0, "latency": None, "spec_latency": spec_latency,
+                "width": width,
                 "seconds": round(time.time() - t0, 1)}
 
     if width not in (8, 16, 32, 64, 128):
@@ -106,14 +108,22 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     "spec_cost": spec_cost, "stage": "cache",
                     "prog": [tuple(p) for p in entry["prog"]],
                     "consts": entry["consts"], "lean": entry["lean"],
-                    "lean_s": entry.get("replay_s", 0.0), "width": width,
+                    "lean_s": entry.get("replay_s", 0.0),
+                    "latency": prog_latency([tuple(p) for p in entry["prog"]],
+                                            entry["consts"], n_inputs, width),
+                    "spec_latency": spec_latency, "width": width,
                     "seconds": round(time.time() - t0, 1)}
 
     cexs = []
     candidates = []
 
     # ── Étage 0 : règles apprises + e-graph (+ fusion sémantique B1) ──
-    eg = optimize_ir(spec_prog, consts, n_inputs, width=width)
+    # Une spec malformée (registre hors portée…) ne doit JAMAIS crasher le
+    # pipeline : statut FAILED honnête, comme tout autre échec d'étage.
+    try:
+        eg = optimize_ir(spec_prog, consts, n_inputs, width=width)
+    except Exception as exc:
+        return fail(f"erreur e-graph : {type(exc).__name__} : {exc}")
     if eg is not None:
         p2, c2, cost2 = eg
         log(f"étage e-graph : coût {spec_cost} → {cost2}")
@@ -185,9 +195,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # ── A7 : course parallèle Rust ∥ Bitwuzla ──
         engine.compile_engine()
         log("course parallèle : Rust ∥ Bitwuzla")
+        # Un candidat déjà connu (e-graph/constmul) sera certifié quoi qu'il
+        # arrive : la course SMT ne cherche qu'à le BATTRE → budget bonus,
+        # aligné sur le chemin séquentiel (jamais de preuve affaiblie).
+        smt_budget = (smt_time_budget if best_known is None
+                      else min(smt_time_budget, smt_bonus_s))
         with ThreadPoolExecutor(max_workers=2) as ex:
             fr = ex.submit(rust_job)
-            fs = ex.submit(smt_job, smt_cap, smt_time_budget)
+            fs = ex.submit(smt_job, smt_cap, smt_budget)
             take_rust(fr.result())
             take_smt(fs.result())
     else:
@@ -207,7 +222,17 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
     best = None
     targ_lean = cand_lean = None
-    for stage, cand, cconsts, cost in sorted(candidates, key=lambda x: x[3]):
+    # V20 (opt-in AEGIS_LATENCY_TIEBREAK=1) : à COÛT ÉGAL, préférer le DAG au
+    # chemin critique le plus court (ILP). Le coût reste la clé PRIMAIRE :
+    # aucun candidat plus cher ne passe devant, aucune preuve affaiblie.
+    import os as _os
+    if _os.environ.get("AEGIS_LATENCY_TIEBREAK") == "1":
+        def cand_key(x):
+            return (x[3], prog_latency(x[1], x[2], n_inputs, width))
+    else:
+        def cand_key(x):
+            return x[3]
+    for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
         cur_cexs = list(cexs)
         ok = False
         for _ in range(MAX_CEX_ITER):
@@ -254,6 +279,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 "prog": best["prog"], "consts": best["consts"],
                 "lean": best["lean"], "lean_s": 0.0,
                 "targ_lean": targ_lean, "cand_lean": cand_lean,
+                "latency": prog_latency(best["prog"], best["consts"],
+                                        n_inputs, width),
+                "spec_latency": spec_latency,
                 "width": width, "seconds": round(time.time() - t0, 1)}
 
     if use_cache:
@@ -271,7 +299,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
             "stage": best["stage"], "prog": best["prog"],
             "consts": best["consts"], "lean": best["lean"],
-            "lean_s": best["lean_s"], "width": width,
+            "lean_s": best["lean_s"],
+            "latency": prog_latency(best["prog"], best["consts"],
+                                    n_inputs, width),
+            "spec_latency": spec_latency, "width": width,
             "seconds": round(time.time() - t0, 1)}
 
 

@@ -47,57 +47,85 @@ def _shortest_chain(target, width, max_ops=CHAIN_MAX_OPS,
     disponibles au moment de l'étape ; a est le montant de shift.
 
     Les étapes sont indexées par VALEUR de coefficient (jamais par position) :
-    le dédup par ensemble canonique (frozenset) peut alors réorganiser les
-    registres sans risque — le replay de `synthesize` résout chaque opérande
-    par sa valeur. Deux états de même ensemble atteignent exactement les
-    mêmes valeurs futures, donc le premier (le moins profond) est gardé. La
-    cible est normalisée par le masque de largeur avant toute comparaison."""
+    le replay de `synthesize` résout chaque opérande par sa valeur. Deux états
+    de même ENSEMBLE de coefficients atteignent exactement les mêmes valeurs
+    futures ; le premier (le moins profond) est gardé. La cible est normalisée
+    par le masque de largeur avant toute comparaison.
+
+    V20 : même ORDRE d'exploration que le BFS frozenset d'origine (chaînes
+    identiques), mais la clé de dédup est un tuple trié des valeurs DISTINCTES
+    (hash plus rapide), les candidats déjà présents dans l'état sont écartés
+    sans allocation, et les chaînes sont reconstruites par pointeurs parent
+    (mémoire O(nœuds) au lieu de O(nœuds × profondeur))."""
     m = MASK if width == 64 else (1 << width) - 1
     target &= m
-
-    def emit(kind, vi, vj, a):
-        if kind == "add":
-            return (vi + vj) & m
-        if kind == "sub":
-            return (vi - vj) & m
-        return (vi << (a & (width - 1))) & m
-
     start = (1 & m,)
     if target == start[0] or target == 0 or target == 1:
         return None  # identité ou trivial : pas de gain d'une instruction
-    # clé canonique (ensemble de coefficients disponibles) → chaîne d'étapes
-    best_states = {frozenset(start): ()}
-    frontier = [start]
+    shifts = tuple(range(1, width))
+    k0 = tuple(sorted(start))
+    # clé (tuple trié des valeurs distinctes) -> (clé_parent, étape)
+    best = {k0: (None, None)}
+    frontier = [(start, k0)]
     nodes = 0
+
+    def rebuild(key):
+        steps = []
+        while True:
+            parent, step = best[key]
+            if parent is None:
+                break
+            steps.append(step)
+            key = parent
+        steps.reverse()
+        return tuple(steps)
+
     for depth in range(1, max_ops + 1):
         nxt = []
-        for state in frontier:
-            chain = best_states[frozenset(state)]
-            vals = list(state)
-            n = len(vals)
-            steps = []
+        for state, skey in frontier:
+            n = len(state)
             for i in range(n):
+                vi = state[i]
                 for j in range(n):
                     if i != j:
-                        steps.append(("sub", vals[i], vals[j], 0))
-                        if i <= j:
-                            steps.append(("add", vals[i], vals[j], 0))
+                        vj = state[j]
+                        v = (vi - vj) & m
+                        if v == target:
+                            return rebuild(skey) + (("sub", vi, vj, 0),)
+                        if v not in skey:
+                            key = tuple(sorted(skey + (v,)))
+                            if key not in best:
+                                nodes += 1
+                                if nodes > node_budget:
+                                    return None
+                                best[key] = (skey, ("sub", vi, vj, 0))
+                                nxt.append((state + (v,), key))
+                        if i < j:
+                            v = (vi + vj) & m
+                            if v == target:
+                                return rebuild(skey) + (("add", vi, vj, 0),)
+                            if v not in skey:
+                                key = tuple(sorted(skey + (v,)))
+                                if key not in best:
+                                    nodes += 1
+                                    if nodes > node_budget:
+                                        return None
+                                    best[key] = (skey, ("add", vi, vj, 0))
+                                    nxt.append((state + (v,), key))
             for i in range(n):
-                for a in range(1, width):
-                    steps.append(("shl", vals[i], 0, a))
-            for kind, vi, vj, a in steps:
-                v = emit(kind, vi, vj, a)
-                if v == target:
-                    return chain + ((kind, vi, vj, a),)
-                ns = state + (v,)
-                key = frozenset(ns)
-                if key in best_states:
-                    continue
-                nodes += 1
-                if nodes > node_budget:
-                    return None
-                best_states[key] = chain + ((kind, vi, vj, a),)
-                nxt.append(ns)
+                vi = state[i]
+                for a in shifts:
+                    v = (vi << a) & m
+                    if v == target:
+                        return rebuild(skey) + (("shl", vi, 0, a),)
+                    if v not in skey:
+                        key = tuple(sorted(skey + (v,)))
+                        if key not in best:
+                            nodes += 1
+                            if nodes > node_budget:
+                                return None
+                            best[key] = (skey, ("shl", vi, 0, a))
+                            nxt.append((state + (v,), key))
         frontier = nxt
         if not frontier:
             return None
