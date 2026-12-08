@@ -1,0 +1,266 @@
+"""Aegis-bv V18 « Hyperion-Apex » — Pipeline CEGIS.
+
+A7 : course parallèle Rust ∥ Bitwuzla quand les deux étages sont utiles ; le
+meilleur candidat valide est transmis à Lean. La chaîne d'oracles est
+inchangée : différentiel → équivalence symbolique COMPLÈTE → bv_decide + audit.
+
+B3/B4/B5/B6 : esquisse optionnelle, demanded automatique, largeurs prouvées
+enregistrées avec la règle, banque de CEX persistante (côté smt_synth).
+Le cache ne stocke que du déjà-prouvé et rejoue la preuve à chaque hit.
+"""
+
+import random
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import cache as cache_mod
+import engine
+from egraph import optimize_ir, record_rule
+from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
+                parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
+                prog_demanded_bits)
+from lean_judge import certify, run_lean, build_lean
+from smt_synth import synthesize_with_consts, symbolic_equiv_ir
+
+DIFF_SEED = 0xC0FFEE
+N_RANDOM_TESTS = 256
+MAX_CEX_ITER = 16
+
+
+def _random_tests(n_inputs, n, seed, width=64):
+    rng = random.Random(seed)
+    return [(rng.getrandbits(width),
+             rng.getrandbits(width) if n_inputs == 2 else 0) for _ in range(n)]
+
+
+def diff_check(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs, cexs,
+               width=64):
+    """Oracle 1 : test différentiel (base + CEX + aléatoire)."""
+    tests = base_tests(n_inputs, width) + list(cexs) \
+        + _random_tests(n_inputs, N_RANDOM_TESTS, DIFF_SEED, width)
+    got = prog_on_tests(cand_prog, cand_consts, n_inputs, tests, width)
+    exp = prog_on_tests(spec_prog, spec_consts, n_inputs, tests, width)
+    for t, g, e in zip(tests, got, exp):
+        if g != e:
+            return (t[0], t[1] if n_inputs == 2 else 0)
+    return None
+
+
+def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs,
+                     cexs, width=64):
+    """Oracles 1 + 2. Retourne (True, None) ou (False, cex)."""
+    cex = diff_check(cand_prog, cand_consts, spec_prog, spec_consts,
+                     n_inputs, cexs, width)
+    if cex is not None:
+        return (False, cex)
+    return symbolic_equiv_ir(cand_prog, spec_prog, cand_consts, n_inputs,
+                             spec_consts=spec_consts, width=width)
+
+
+def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
+             node_budget=60_000_000, engine_timeout=600, smt_time_budget=300,
+             smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
+             width=64, free_consts=0, demanded=None, engine_threads=None,
+             race=True, use_sketch=False, rule_widths=None, proof_scope=None):
+    """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
+    seconds, width}.
+
+    A7 race        : Rust ∥ Bitwuzla en parallèle quand les deux sont utiles.
+    B3 use_sketch  : verrouille les instructions du candidat e-graph comme
+                     esquisse SMT (RESTREINT la recherche SMT — générateur de
+                     candidats, jamais une preuve d'absence).
+    B5 rule_widths : largeurs réellement prouvées, enregistrées avec la règle.
+    """
+    t0 = time.time()
+    spec_cost = prog_cost(spec_prog)
+    fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
+
+    def log(msg):
+        if verbose:
+            print(f"    {msg}")
+
+    def fail(reason=None):
+        if reason:
+            log(reason)
+        return {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
+                "stage": None, "prog": None, "consts": None, "lean": None,
+                "lean_s": 0.0, "width": width,
+                "seconds": round(time.time() - t0, 1)}
+
+    if width not in (8, 16, 32, 64, 128):
+        return fail(f"largeur non supportée : {width}")
+    if width != 128 and any(p[0] in SIMD_OPS for p in spec_prog):
+        return fail("opérations SIMD réservées à width=128")
+
+    def lean_verify(code, path, arity):
+        return run_lean(code, path, arity)
+
+    if use_cache:
+        entry = cache_mod.lookup(fp, name, spec_prog, consts, n_inputs, lean_verify)
+        if entry is not None:
+            log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en "
+                f"{entry.get('replay_s', '?')}s")
+            return {"status": "CACHED", "cost": entry["cost"],
+                    "spec_cost": spec_cost, "stage": "cache",
+                    "prog": [tuple(p) for p in entry["prog"]],
+                    "consts": entry["consts"], "lean": entry["lean"],
+                    "lean_s": entry.get("replay_s", 0.0), "width": width,
+                    "seconds": round(time.time() - t0, 1)}
+
+    cexs = []
+    candidates = []
+
+    # ── Étage 0 : règles apprises + e-graph (+ fusion sémantique B1) ──
+    eg = optimize_ir(spec_prog, consts, n_inputs, width=width)
+    if eg is not None:
+        p2, c2, cost2 = eg
+        log(f"étage e-graph : coût {spec_cost} → {cost2}")
+        candidates.append(("egraph", p2, c2, cost2))
+
+    best_known = min((c for _, _, _, c in candidates), default=None)
+    rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
+    smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
+    rust_ok = width == 64 and not any(p[0] in SIMD_OPS for p in spec_prog)
+
+    dem = demanded
+    if dem == "auto":
+        dem = prog_demanded_bits(spec_prog, consts, n_inputs, width)
+        if dem == MASK:
+            dem = None
+        else:
+            log(f"demanded-bits auto : 0x{dem:x}")
+    elif isinstance(dem, int):
+        dem &= MASK
+
+    sketch = None
+    if use_sketch and eg is not None:
+        sketch = list(eg[0])
+        log(f"esquisse SMT : {len(sketch)} instr. verrouillées (e-graph)")
+
+    def rust_job():
+        return engine.run_engine(
+            spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
+            node_budget=node_budget, retry_noseen=(max_cost <= 4),
+            timeout=engine_timeout, demanded=dem, threads=engine_threads)
+
+    def smt_job(cap, budget):
+        return synthesize_with_consts(
+            spec_prog, consts, n_inputs, max_instrs=cap, time_budget=budget,
+            cost_cap=best_known, verbose=verbose, free_consts=free_consts,
+            width=width, sketch_prefix=sketch, demanded=dem)
+
+    def take_rust(res):
+        prog_r, cost_r, rust_status = res
+        if prog_r is not None:
+            log(f"étage rust : coût {cost_r}")
+            candidates.append(("rust", prog_r, list(consts), cost_r))
+        else:
+            log(f"étage rust : aucun candidat ({rust_status})")
+
+    def take_smt(res):
+        prog_s, consts_s, cost_s, smt_status = res
+        if prog_s is not None and cost_s < spec_cost:
+            log(f"étage bitwuzla : coût {cost_s}")
+            candidates.append(("bitwuzla", prog_s, consts_s, cost_s))
+        elif verbose and smt_status != "NO_CANDIDATE":
+            log(f"étage bitwuzla : recherche incomplète ({smt_status})")
+
+    do_rust = rust_ok and rust_cap >= 1
+    do_smt = smt_cap >= 1
+
+    if do_rust and do_smt and race:
+        # ── A7 : course parallèle Rust ∥ Bitwuzla ──
+        engine.compile_engine()
+        log("course parallèle : Rust ∥ Bitwuzla")
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fr = ex.submit(rust_job)
+            fs = ex.submit(smt_job, smt_cap, smt_time_budget)
+            take_rust(fr.result())
+            take_smt(fs.result())
+    else:
+        if do_rust:
+            engine.compile_engine()
+            take_rust(rust_job())
+        elif not rust_ok:
+            log(f"étage rust : ignoré (width={width} — chemin e-graph + SMT)")
+        if do_smt:
+            known = min((c for _, _, _, c in candidates), default=None)
+            cap = smt_instrs if known is None else min(smt_instrs, known - 1)
+            if cap >= 1:
+                budget = smt_time_budget if known is None \
+                    else min(smt_time_budget, smt_bonus_s)
+                take_smt(smt_job(cap, budget))
+
+    # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
+    best = None
+    targ_lean = cand_lean = None
+    for stage, cand, cconsts, cost in sorted(candidates, key=lambda x: x[3]):
+        cur_cexs = list(cexs)
+        ok = False
+        for _ in range(MAX_CEX_ITER):
+            ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,
+                                       n_inputs, cur_cexs, width)
+            if ok:
+                break
+            if cex is None or cex in cur_cexs:
+                ok = False
+                break
+            cur_cexs.append(cex)
+            log(f"↻ CEX x=0x{cex[0]:016x}")
+        if not ok or cost >= spec_cost:
+            continue
+        cand_lean = prog_to_lean(cand, cconsts, n_inputs, None, width)
+        targ_lean = prog_to_lean(spec_prog, consts, n_inputs, None, width)
+        if lean == "defer":
+            best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
+                    "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
+                                       width=width), "lean_s": 0.0}
+            break
+        status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
+                                    path=f"aegis_{name}.lean", width=width)
+        if status == "FAIL":
+            cfg = LeanConfig(use_slt=False, use_sshr=False)
+            cand_lean = prog_to_lean(cand, cconsts, n_inputs, cfg, width)
+            targ_lean = prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
+            code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width)
+            status, info, ldt2 = run_lean(code, f"aegis_{name}.lean", n_inputs)
+            ldt += ldt2
+        if status == "OK":
+            best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
+                    "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
+                                       width=width), "lean_s": round(ldt, 1)}
+            break
+        log(f"✗ Lean {status} : {str(info)[:200]}")
+
+    if best is None:
+        return fail()
+
+    if lean == "defer":
+        return {"status": "CANDIDATE", "cost": best["cost"],
+                "spec_cost": spec_cost, "stage": best["stage"],
+                "prog": best["prog"], "consts": best["consts"],
+                "lean": best["lean"], "lean_s": 0.0,
+                "targ_lean": targ_lean, "cand_lean": cand_lean,
+                "width": width, "seconds": round(time.time() - t0, 1)}
+
+    if use_cache:
+        cache_mod.store(fp, cache_mod.build_entry(
+            name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
+            best["lean"], cost=best["cost"], width=width))
+    # Apprentissage : UNIQUEMENT après preuve OK — ne casse jamais la preuve.
+    try:
+        record_rule(name, spec_prog, consts, best["prog"], best["consts"],
+                    n_inputs, best["lean"], width=width,
+                    widths=rule_widths or [width],
+                    proof_scope=proof_scope or "WIDTHS_LEAN_OK")
+    except Exception:
+        pass
+    return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
+            "stage": best["stage"], "prog": best["prog"],
+            "consts": best["consts"], "lean": best["lean"],
+            "lean_s": best["lean_s"], "width": width,
+            "seconds": round(time.time() - t0, 1)}
+
+
+def optimize_expr(spec_text, consts, n_inputs, name="opt", **kw):
+    return optimize(parse_spec_ir(spec_text), consts, n_inputs, name=name, **kw)

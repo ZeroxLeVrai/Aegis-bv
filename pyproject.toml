@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aegis-bv"
+version = "18.0.0"
+description = "Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4 (bv_decide, zéro sorry)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ZeroxLeVrai" }]
+dependencies = []
+
+[project.optional-dependencies]
+smt = ["bitwuzla==0.11.1"]
+
+[project.scripts]
+aegis-bv = "aegis_bv.cli:main"
+aegis-menu = "menu:main"
+
+[tool.setuptools]
+packages = ["aegis_bv", "v13"]
+py-modules = ["menu", "colab_setup", "boot", "menu_v13", "colab_v13", "colab_boot"]
+
+[tool.setuptools.package-data]
+aegis_bv = ["engine.rs", "README.md"]

@@ -134,7 +134,7 @@ class TestHonestStatuses(unittest.TestCase):
 
 class TestMenuText(unittest.TestCase):
     def _source(self):
-        with open(os.path.join(ROOT, "menu_v13.py"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "menu.py"), encoding="utf-8") as f:
             return f.read()
 
     def test_no_optimal_promise(self):
