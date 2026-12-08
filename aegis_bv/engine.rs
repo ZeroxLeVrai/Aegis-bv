@@ -1,4 +1,4 @@
-// Aegis-bv V18 « Hyperion-Apex » — Moteur de synthèse générique BitVec-64.
+// Aegis-bv — Moteur de synthèse générique BitVec multi-largeur.
 //
 //   aegis_engine --spec "sub:0,2;and:0,3;xor:0,4" --n-inputs 1 --consts 0,1 \
 //                --max-cost 4 --node-budget 60000000 --retry-noseen --cex a:b \

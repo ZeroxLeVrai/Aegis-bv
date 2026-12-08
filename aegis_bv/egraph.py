@@ -414,6 +414,45 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
             break
 
 
+def _dag_cost_map(g):
+    """Coût DAG par e-classe : chaque classe ENFANT UNIQUE est comptée une
+    seule fois par nœud (partage), et chaque classe est mémoïsée une fois
+    globalement. Garde anti-cycle : une classe déjà sur la pile d'évaluation
+    vaut +inf (le nœud concerné est écarté du choix). Heuristique de
+    sélection — jamais une promesse de minimalité."""
+    memo = {}
+    stack = set()
+
+    def dag_cost(cid):
+        if cid in memo:
+            return memo[cid]
+        if cid in stack:
+            return float("inf")
+        stack.add(cid)
+        try:
+            best = float("inf")
+            for node in g.classes.get(cid, []):
+                if node[0] in ("var", "const"):
+                    best = min(best, 0)
+                    continue
+                subs = {}
+                for k in node[1:]:
+                    c = g.find(k)
+                    if c not in subs:
+                        subs[c] = dag_cost(c)
+                if any(s == float("inf") for s in subs.values()):
+                    continue
+                best = min(best, op_cost(node[0]) + sum(subs.values()))
+            memo[cid] = best
+            return best
+        finally:
+            stack.discard(cid)
+
+    for cid in list(g.classes):
+        dag_cost(cid)
+    return memo
+
+
 def extract(g, root, cache=None):
     """Extrait le plus petit représentant ACYCLIQUE connu de la classe.
 
@@ -466,32 +505,13 @@ def extract(g, root, cache=None):
             stack.pop()
         return ts_memo[t]
 
-    # Coût DAG par e-classe : chaque classe est comptée une fois (memo + garde
-    # anti-cycle : une classe déjà sur la pile vaut +inf et est écartée).
-    dag_memo = {}
-    dag_stack = set()
+    # Coût DAG par e-classe : chaque classe UNIQUE est comptée une fois
+    # (partage effectif — un nœud add(x,x) ne paie le coût de x qu'une fois),
+    # garde anti-cycle (une classe déjà sur la pile vaut +inf et est écartée).
+    dag_memo = _dag_cost_map(g)
 
     def dag_cost(cid):
-        if cid in dag_memo:
-            return dag_memo[cid]
-        if cid in dag_stack:
-            return float("inf")
-        dag_stack.add(cid)
-        try:
-            best = float("inf")
-            for node in g.classes.get(cid, []):
-                if node[0] in ("var", "const"):
-                    best = min(best, 0)
-                    continue
-                child_ids = [g.find(k) for k in node[1:]]
-                subs = [dag_cost(c) for c in child_ids]
-                if any(s == float("inf") for s in subs):
-                    continue
-                best = min(best, op_cost(node[0]) + sum(subs))
-            dag_memo[cid] = best
-            return best
-        finally:
-            dag_stack.discard(cid)
+        return dag_memo.get(cid, float("inf"))
 
     best = {}
     for cid in roots:

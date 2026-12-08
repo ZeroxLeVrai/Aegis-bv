@@ -44,51 +44,51 @@ def _shortest_chain(target, width, max_ops=CHAIN_MAX_OPS,
     """Plus courte séquence d'ops {+,-,<<a} transformant (1,) en un état
     contenant `target` (mod 2^width). Retourne la liste d'étapes
     ("add"|"sub"|"shl", i, j, a) ou None. i/j indexent les coefficients
-    disponibles au moment de l'étape ; a est le montant de shift."""
+    disponibles au moment de l'étape ; a est le montant de shift.
 
-    def emit(state, kind, i, j, a):
+    Les étapes sont indexées par VALEUR de coefficient (jamais par position) :
+    le dédup par ensemble canonique (frozenset) peut alors réorganiser les
+    registres sans risque — le replay de `synthesize` résout chaque opérande
+    par sa valeur. Deux états de même ensemble atteignent exactement les
+    mêmes valeurs futures, donc le premier (le moins profond) est gardé. La
+    cible est normalisée par le masque de largeur avant toute comparaison."""
+    m = MASK if width == 64 else (1 << width) - 1
+    target &= m
+
+    def emit(kind, vi, vj, a):
         if kind == "add":
-            return (state[i] + state[j]) & MASK if width == 64 else \
-                (state[i] + state[j]) & ((1 << width) - 1)
+            return (vi + vj) & m
         if kind == "sub":
-            return (state[i] - state[j]) & MASK if width == 64 else \
-                (state[i] - state[j]) & ((1 << width) - 1)
-        s = a & (width - 1)
-        return (state[i] << s) & MASK if width == 64 else \
-            (state[i] << s) & ((1 << width) - 1)
+            return (vi - vj) & m
+        return (vi << (a & (width - 1))) & m
 
-    start = (1,)
-    if width != 64:
-        start = (1 & ((1 << width) - 1),)
-        if start[0] == 0:
-            return None
-    if target == start[0]:
-        return None  # identité : pas de programme d'une instruction plus court
-    if target == 0 or target == 1:
-        return None
-    # Banalité : 2^k se traite en un shl (k ≥ 1 ⇒ coût 1).
-    best_states = {frozenset(start): (0, None, None)}
+    start = (1 & m,)
+    if target == start[0] or target == 0 or target == 1:
+        return None  # identité ou trivial : pas de gain d'une instruction
+    # clé canonique (ensemble de coefficients disponibles) → chaîne d'étapes
+    best_states = {frozenset(start): ()}
     frontier = [start]
     nodes = 0
     for depth in range(1, max_ops + 1):
         nxt = []
         for state in frontier:
-            avail = list(state)
-            n = len(avail)
+            chain = best_states[frozenset(state)]
+            vals = list(state)
+            n = len(vals)
             steps = []
             for i in range(n):
                 for j in range(n):
                     if i != j:
-                        steps.append(("sub", i, j, 0))
+                        steps.append(("sub", vals[i], vals[j], 0))
                         if i <= j:
-                            steps.append(("add", i, j, 0))
+                            steps.append(("add", vals[i], vals[j], 0))
             for i in range(n):
                 for a in range(1, width):
-                    steps.append(("shl", i, 0, a))
-            for kind, i, j, a in steps:
-                v = emit(state, kind, i, j, a)
+                    steps.append(("shl", vals[i], 0, a))
+            for kind, vi, vj, a in steps:
+                v = emit(kind, vi, vj, a)
                 if v == target:
-                    return _rebuild(state, kind, i, j, a, best_states)
+                    return chain + ((kind, vi, vj, a),)
                 ns = state + (v,)
                 key = frozenset(ns)
                 if key in best_states:
@@ -96,28 +96,12 @@ def _shortest_chain(target, width, max_ops=CHAIN_MAX_OPS,
                 nodes += 1
                 if nodes > node_budget:
                     return None
-                best_states[key] = (depth, state, (kind, i, j, a))
+                best_states[key] = chain + ((kind, vi, vj, a),)
                 nxt.append(ns)
         frontier = nxt
         if not frontier:
             return None
     return None
-
-
-def _rebuild(state, kind, i, j, a, best_states):
-    """Reconstruit les étapes depuis l'état de départ jusqu'à `state`, puis
-    ajoute la dernière étape (kind, i, j, a)."""
-    chain = []
-    cur = state
-    while True:
-        depth, prev, step = best_states[frozenset(cur)]
-        if prev is None:
-            break
-        chain.append(step)
-        cur = prev
-    chain.reverse()
-    chain.append((kind, i, j, a))
-    return chain
 
 
 def synthesize(spec_prog, consts, n_inputs, width=64):
@@ -129,6 +113,8 @@ def synthesize(spec_prog, consts, n_inputs, width=64):
     if hit is None:
         return None
     rx, target = hit
+    m = MASK if width == 64 else (1 << width) - 1
+    target &= m  # x·C ≡ x·(C mod 2^w) — la chaîne travaille modulo 2^w
     chain = _shortest_chain(target, width)
     if chain is None or len(chain) >= OP_COST["mul"]:
         return None
@@ -137,23 +123,21 @@ def synthesize(spec_prog, consts, n_inputs, width=64):
     cconsts = list(amounts)
     amt_reg = {a: n_inputs + k for k, a in enumerate(amounts)}
     n_base = n_inputs + len(cconsts)
-    coef_reg = {0: rx}  # coefficient 1 → registre de x
+    m = MASK if width == 64 else (1 << width) - 1
+    coef_reg = {1 & m: rx}  # coefficient 1 → registre de x
     prog = []
-    state = (1,)
-    for k, (kind, i, j, a) in enumerate(chain):
+    for k, (kind, vi, vj, a) in enumerate(chain):
         dest = n_base + k
         if kind == "shl":
-            prog.append(("shl", coef_reg[i], amt_reg[a & (width - 1)], 0, 0))
-            v = (state[i] << (a & (width - 1)))
+            prog.append(("shl", coef_reg[vi], amt_reg[a & (width - 1)], 0, 0))
+            v = (vi << (a & (width - 1))) & m
         elif kind == "add":
-            prog.append(("add", coef_reg[i], coef_reg[j], 0, 0))
-            v = state[i] + state[j]
+            prog.append(("add", coef_reg[vi], coef_reg[vj], 0, 0))
+            v = (vi + vj) & m
         else:
-            prog.append(("sub", coef_reg[i], coef_reg[j], 0, 0))
-            v = state[i] - state[j]
-        m = MASK if width == 64 else (1 << width) - 1
-        state = state + (v & m,)
-        coef_reg[len(state) - 1] = dest
+            prog.append(("sub", coef_reg[vi], coef_reg[vj], 0, 0))
+            v = (vi - vj) & m
+        coef_reg[v] = dest
     return prog, cconsts, prog_cost(prog)
 
 
