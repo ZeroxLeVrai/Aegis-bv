@@ -91,6 +91,43 @@ def prog_cost(prog):
     return sum(OP_COST[p[0]] for p in prog)
 
 
+# ── Latence critique (second axe de Pareto, complémentaire de prog_cost) ──
+# Modèle ABSTRAIT : 1 « cycle » pour ALU/shift, 3 pour mul. Ce ne sont PAS des
+# cycles CPU mesurés. Cette métrique ne produit aucun candidat et ne sert qu'à
+# départager des programmes de MÊME coût ; elle n'affaiblit aucune preuve.
+
+LATENCY_MUL = 3
+LATENCY_DEFAULT = 1
+
+
+def op_latency(op):
+    """Latence abstraite d'une opération (mul = 3, tout le reste = 1)."""
+    return LATENCY_MUL if op == "mul" else LATENCY_DEFAULT
+
+
+def prog_latency(prog, consts, n_inputs, width=64):
+    """Chemin critique du DAG SSA jusqu'au dernier registre, en cycles abstraits.
+
+    Registres de base (entrées + constantes) prêts à t = 0 ; le registre produit
+    par l'instruction i est prêt à max(t[opérandes]) + op_latency(op). Le montant
+    d'un shift provient d'un registre CONSTANT (t = 0) : il n'allonge pas le
+    chemin de données. `select` dépend de r1, r2, r3. Programme vide → 0.
+
+    Signature alignée sur prog_cost / prog_on_tests / prog_to_lean.
+    """
+    n_base = n_inputs + len(consts)
+    ready = [0] * (n_base + len(prog))
+    for i, inst in enumerate(prog):
+        op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
+        deps = (r1, r2, r3) if op == SELECT else (r1, r2)
+        base = 0
+        for d in deps:
+            if 0 <= d < len(ready) and ready[d] > base:
+                base = ready[d]
+        ready[n_base + i] = base + op_latency(op)
+    return ready[n_base + len(prog) - 1] if prog else 0
+
+
 def rotl64(x, s):
     s &= 63
     if s == 0:
