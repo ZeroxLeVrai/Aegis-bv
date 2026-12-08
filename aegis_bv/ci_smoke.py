@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — CI smoke : découverte FROM SCRATCH + preuve Lean en lot."""
+"""Aegis-bv — CI smoke : découverte FROM SCRATCH + preuve Lean en lot."""
 
 import json
 import os

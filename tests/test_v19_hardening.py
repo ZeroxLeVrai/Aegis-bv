@@ -189,6 +189,7 @@ class TestBootNoDataLoss(unittest.TestCase):
             f.write("# sentinel\n")
         with open(os.path.join(self.repo, "sentinel.txt"), "w") as f:
             f.write("precieux\n")
+        os.makedirs(os.path.join(self.repo, ".git"))
 
     def tearDown(self):
         import shutil
@@ -201,6 +202,44 @@ class TestBootNoDataLoss(unittest.TestCase):
         self.assertEqual(how, "git pull failed; checkout preserved")
         self.assertTrue(os.path.isfile(os.path.join(self.repo, "sentinel.txt")))
         self.assertTrue(os.path.isfile(os.path.join(self.repo, "menu.py")))
+
+    def test_git_checkout_attempts_pull(self):
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(boot, "_git", return_value=ok) as git_mock:
+            path, how = boot.ensure_repo(self.repo)
+        self.assertEqual(how, "git pull")
+        git_mock.assert_called_once()
+        self.assertIn("pull", git_mock.call_args[0])
+
+    def test_archive_install_refetches_via_staging(self):
+        repo_archive = os.path.join(self.tmp, "archive_install")
+        os.makedirs(repo_archive)
+        with open(os.path.join(repo_archive, "menu.py"), "w") as f:
+            f.write("# old archive\n")
+        seen = {}
+
+        def fake_fetch(p):
+            seen["path"] = p
+            return "archive tar.gz"
+
+        with mock.patch.object(boot, "_git") as git_mock, \
+             mock.patch.object(boot, "_fetch_staged", side_effect=fake_fetch):
+            path, how = boot.ensure_repo(repo_archive)
+        self.assertEqual(how, "archive tar.gz")
+        self.assertEqual(seen["path"], repo_archive)
+        git_mock.assert_not_called()
+        self.assertTrue(os.path.isfile(os.path.join(repo_archive, "menu.py")))
+
+    def test_is_git_checkout_distinguishes_worktree_file(self):
+        self.assertTrue(boot.is_git_checkout(self.repo))
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        with open(os.path.join(plain, "menu.py"), "w") as f:
+            f.write("x\n")
+        self.assertFalse(boot.is_git_checkout(plain))
+        with open(os.path.join(plain, ".git"), "w") as f:
+            f.write("gitdir: /somewhere\n")
+        self.assertTrue(boot.is_git_checkout(plain))
 
     def test_safe_extract_refuses_traversal_symlink_and_device(self):
         with tempfile.TemporaryDirectory() as d:

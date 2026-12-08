@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — Point d'entrée universel (aegis-bv).
+"""Aegis-bv — Point d'entrée universel (aegis-bv).
 
 Auto-injection PATH (~/.elan/bin, ~/.cargo/bin) au démarrage : évite NO_LEAN
 sur Colab / terminal neuf. Codes retour 0/2/3/4 inchangés. Scan par bloc.
@@ -195,7 +195,7 @@ def main(argv=None):
     name = args.name or _auto_name(spec_prog)
     spec_cost = prog_cost(spec_prog)
     print("═" * 70)
-    print(f" Aegis-bv V18 — {name}  (coût spec {spec_cost}, {n_inputs} entrée(s), BitVec {args.width})")
+    print(f" Aegis-bv — {name}  (coût spec {spec_cost}, {n_inputs} entrée(s), BitVec {args.width})")
     print(f" constantes : {consts}")
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,

@@ -1,4 +1,4 @@
-"""Aegis-bv V18 « Hyperion-Apex » — Pipeline CEGIS.
+"""Aegis-bv — Pipeline CEGIS.
 
 A7 : course parallèle Rust ∥ Bitwuzla quand les deux étages sont utiles ; le
 meilleur candidat valide est transmis à Lean. La chaîne d'oracles est
@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cache as cache_mod
+import const_mul
 import engine
 from egraph import optimize_ir, record_rule
 from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
@@ -117,6 +118,17 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         p2, c2, cost2 = eg
         log(f"étage e-graph : coût {spec_cost} → {cost2}")
         candidates.append(("egraph", p2, c2, cost2))
+
+    # ── Étage constmul : x * C via chaîne add/sub/shl (générateur — les
+    # oracles Bitwuzla + Lean revalident le candidat comme les autres) ──
+    try:
+        cm = const_mul.synthesize(spec_prog, consts, n_inputs, width=width)
+    except Exception:
+        cm = None
+    if cm is not None and cm[2] < spec_cost:
+        p3, c3, cost3 = cm
+        log(f"étage constmul : coût {cost3}")
+        candidates.append(("constmul", p3, c3, cost3))
 
     best_known = min((c for _, _, _, c in candidates), default=None)
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)

@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — Juge final Lean 4 (bv_decide) + audit d'axiomes, multi-largeur.
+"""Aegis-bv — Juge final Lean 4 (bv_decide) + audit d'axiomes, multi-largeur.
 
 B5 (preuves paramétriques) — RIGUEUR : `bv_decide` est MONO-LARGEUR ; il ne
 prouve pas `∀ (w : Nat), … BitVec w`. `build_polymorphic_lean` émet tout de même
@@ -53,7 +53,7 @@ def _axiom_report(out, name):
 
 
 LEAN_HEADER = """-- ═══════════════════════════════════════════════════════════════════
--- Aegis-bv V18 — Suite certifiée générée automatiquement (outil généraliste)
+-- Aegis-bv — Suite certifiée générée automatiquement (outil généraliste)
 -- Juge final : Lean 4, `bv_decide` natif, zéro Mathlib, zéro sorry.
 -- Audit `#print axioms` : liste blanche stricte.
 -- ═══════════════════════════════════════════════════════════════════

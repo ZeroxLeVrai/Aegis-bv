@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  v18-smoke:
+  v19-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -79,24 +79,24 @@ jobs:
         run: pip install -e .
       - name: Vérification syntaxe Python
         run: python -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py bench.py tests/*.py
-      - name: Tests de régression (historiques + V15 + V17 + V18, outils réels)
+      - name: Tests de régression (historiques + V15→V19, outils réels)
         run: python -m unittest discover -s tests -v
-      - name: V18 smoke — découverte from scratch + preuve Lean 4
+      - name: V19 smoke — découverte from scratch + preuve Lean 4
         run: python aegis_bv/ci_smoke.py
-      - name: Benchmark V18 (non bloquant, mesures réelles du runner)
+      - name: Benchmark V19 (non bloquant, mesures réelles du runner)
         continue-on-error: true
-        run: python aegis_bv/bench_v18.py --quick --threads 2 --json bench_v18.json
+        run: python aegis_bv/bench.py --quick --threads 2 --json bench.json
       - name: Publication des résultats du smoke
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v18-smoke-results
+          name: v19-smoke-results
           path: aegis_bv/aegis_smoke_results.json
           if-no-files-found: ignore
       - name: Publication du benchmark
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v18-bench-results
-          path: bench_v18.json
+          name: v19-bench-results
+          path: bench.json
           if-no-files-found: ignore

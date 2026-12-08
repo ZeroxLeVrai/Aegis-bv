@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — E-graph + règles auto-apprises certifiées (style egglog).
+"""Aegis-bv — E-graph + règles auto-apprises certifiées (style egglog).
 
 PARTIE B intégrée :
   B1 SEMANTIC E-GRAPH : empreinte bit-extensionnelle sur 32 vecteurs de base
@@ -415,14 +415,92 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
 
 
 def extract(g, root, cache=None):
-    """Extrait le plus petit représentant ACYCLIQUE connu de la classe."""
-    del cache
+    """Extrait le plus petit représentant ACYCLIQUE connu de la classe.
+
+    V19.1 : la sélection minimise (coût DAG, coût arbre, taille) — le coût DAG
+    ne compte chaque sous-expression égale qu'une fois, ce qui favorise les
+    formes à partage effectif (le partage final est bien réalisé par
+    tree_to_prog, qui mémoïse les sous-expressions égales par valeur). Le
+    représentant reste un ARBRE acyclique garanti par le point fixe ; le coût
+    DAG n'est qu'une heuristique de choix, jamais une promesse de minimalité.
+    `cache` (dict) mémoïse les coûts entre appels sur un même graphe ; son
+    invalidation reste à la charge de l'appelant si le graphe change.
+    """
     roots = sorted({g.find(cid) for cid in g.classes})
+    memo = cache if isinstance(cache, dict) else {}
+    tc_memo = {}
+    ts_memo = {}
+
+    def tree_cost(t):
+        # Mémo clé par VALEUR (les arbres sont hachables) : une clé id() serait
+        # fausse dès qu'un tuple libéré est recyclé par le GC avec le même id.
+        stack = [t]
+        while stack:
+            cur = stack[-1]
+            if cur[0] in ("var", "const"):
+                tc_memo[cur] = 0
+                stack.pop(); continue
+            if cur in tc_memo:
+                stack.pop(); continue
+            pending = [c for c in cur[1:] if c not in tc_memo]
+            if pending:
+                stack.extend(pending); continue
+            tc_memo[cur] = (op_cost(cur[0])
+                            + sum(tc_memo[c] for c in cur[1:]))
+            stack.pop()
+        return tc_memo[t]
+
+    def tree_size(t):
+        stack = [t]
+        while stack:
+            cur = stack[-1]
+            if cur[0] in ("var", "const"):
+                ts_memo[cur] = 1
+                stack.pop(); continue
+            if cur in ts_memo:
+                stack.pop(); continue
+            pending = [c for c in cur[1:] if c not in ts_memo]
+            if pending:
+                stack.extend(pending); continue
+            ts_memo[cur] = 1 + sum(ts_memo[c] for c in cur[1:])
+            stack.pop()
+        return ts_memo[t]
+
+    # Coût DAG par e-classe : chaque classe est comptée une fois (memo + garde
+    # anti-cycle : une classe déjà sur la pile vaut +inf et est écartée).
+    dag_memo = {}
+    dag_stack = set()
+
+    def dag_cost(cid):
+        if cid in dag_memo:
+            return dag_memo[cid]
+        if cid in dag_stack:
+            return float("inf")
+        dag_stack.add(cid)
+        try:
+            best = float("inf")
+            for node in g.classes.get(cid, []):
+                if node[0] in ("var", "const"):
+                    best = min(best, 0)
+                    continue
+                child_ids = [g.find(k) for k in node[1:]]
+                subs = [dag_cost(c) for c in child_ids]
+                if any(s == float("inf") for s in subs):
+                    continue
+                best = min(best, op_cost(node[0]) + sum(subs))
+            dag_memo[cid] = best
+            return best
+        finally:
+            dag_stack.discard(cid)
+
     best = {}
     for cid in roots:
+        if cid in memo:
+            best[cid] = memo[cid]
+            continue
         for node in g.classes.get(cid, []):
             if node[0] in ("var", "const"):
-                key = (0, _tree_size(node), str(node))
+                key = (0, 0, 0, str(node))
                 if cid not in best or key < best[cid][0]:
                     best[cid] = (key, node)
     for _ in range(len(roots) + 1):
@@ -436,13 +514,14 @@ def extract(g, root, cache=None):
                     continue
                 children = [previous[c][1] for c in child_ids]
                 tree = (node[0],) + tuple(children)
-                cost = op_cost(node[0]) + sum(_tree_cost(c) for c in children)
-                key = (cost, _tree_size(tree), str(tree))
+                key = (dag_cost(cid), tree_cost(tree), tree_size(tree), str(tree))
                 if cid not in updated or key < updated[cid][0]:
                     updated[cid] = (key, tree); changed = True
         best = updated
         if not changed:
             break
+    for cid, val in best.items():
+        memo[cid] = val
     root = g.find(root)
     if root not in best:
         raise RuntimeError("aucun représentant acyclique extractible")

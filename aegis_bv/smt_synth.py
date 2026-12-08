@@ -1,4 +1,4 @@
-"""Aegis-bv V18 — Étage 2 : synthèse SMT Bitwuzla QF_BV multi-largeur.
+"""Aegis-bv — Étage 2 : synthèse SMT Bitwuzla QF_BV multi-largeur.
 
 PARTIE B intégrée :
   B3 SKETCH-GUIDED : `sketch_prefix` verrouille les k premières instructions
@@ -17,8 +17,12 @@ PARTIE B intégrée :
 
 import json
 import os
+import queue
 import random
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 from ir import (MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
@@ -275,21 +279,210 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
     return regs[-1]
 
 
+def _equiv_core(cand_prog, spec_prog, consts, n_inputs, spec_consts, width,
+                timeout_s):
+    """Équivalence COMPLÈTE in-process : (status, cex), status ∈
+    {SAT, UNSAT, UNKNOWN, CRASH}. TermManager FRAIS par requête."""
+    try:
+        spec_consts = consts if spec_consts is None else spec_consts
+        ctx = Bz(timeout_s, width)
+        X = ctx.const("x"); Y = ctx.const("y")
+        cand = prog_to_bz(ctx, cand_prog, consts, n_inputs, X, Y, width)
+        targ = prog_to_bz(ctx, spec_prog, spec_consts, n_inputs, X, Y, width)
+        ctx.assert_(ctx.not_(ctx.eq(cand, targ)))
+        res = ctx.check()
+        if res == "UNSAT":
+            return ("UNSAT", None)
+        if res == "SAT":
+            return ("SAT", (ctx.value_of(X),
+                            ctx.value_of(Y) if n_inputs == 2 else 0))
+        return ("UNKNOWN", None)
+    except Exception:
+        return ("CRASH", None)
+
+
+def _worker_main():
+    """Boucle du processus isolé : requêtes ligne-JSON sur stdin, réponses
+    ligne-JSON sur stdout. Import bitwuzla impossible ⇒ exit 3 (le parent
+    bascule alors définitivement sur le chemin in-process)."""
+    try:
+        import bitwuzla  # noqa: F401
+    except Exception:
+        sys.exit(3)
+    print(json.dumps({"ready": True}), flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        try:
+            status, cex = _equiv_core(req["cand"], req["spec"], req["consts"],
+                                      req["n_inputs"], req.get("spec_consts"),
+                                      req["width"], req["timeout_s"])
+            resp = {"id": req["id"], "status": status,
+                    "cex": list(cex) if cex is not None else None}
+        except Exception as e:
+            resp = {"id": req.get("id"), "status": "CRASH",
+                    "error": str(e)[:200]}
+        print(json.dumps(resp), flush=True)
+
+
+class SmtWatchdog:
+    """Processus Bitwuzla ISOLÉ : protocole ligne-JSON sur pipes, kill au
+    deadline puis respawn au besoin, statuts distincts
+    SAT / UNSAT / UNKNOWN / TIMEOUT / CRASH.
+
+    Un solveur bloqué ou planté ne peut plus figer le pipeline : le parent
+    tue le fils au deadline (TIMEOUT) et un CRASH bascule sur le chemin
+    in-process. Opt-out : AEGIS_SMT_INPROC=1."""
+
+    READY_TIMEOUT_S = 60
+
+    def __init__(self):
+        self.proc = None
+        self.q = None
+        self.reader = None
+        self.disabled = False
+        self._id = 0
+        self._lock = threading.Lock()
+
+    def _kill(self):
+        proc, self.proc, self.q, self.reader = self.proc, None, None, None
+        if proc is None:
+            return
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+
+    def _worker_cmd(self):
+        d = os.path.dirname(os.path.abspath(__file__))
+        code = ("import sys; sys.path.insert(0, %r); "
+                "from smt_synth import _worker_main; _worker_main()" % (d,))
+        return [sys.executable, "-c", code]
+
+    def _spawn(self):
+        self._kill()
+        try:
+            self.proc = subprocess.Popen(
+                self._worker_cmd(),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        except OSError:
+            self.proc = None
+            self.disabled = True
+            return False
+        self.q = queue.Queue()
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+        if self._recv(self.READY_TIMEOUT_S) is None or \
+                not self.proc or self.proc.poll() is not None:
+            # exit 3 : bitwuzla indisponible côté fils → repli in-process.
+            self._kill()
+            self.disabled = True
+            return False
+        return True
+
+    def _read_loop(self):
+        try:
+            for line in self.proc.stdout:
+                self.q.put(line)
+        except Exception:
+            pass
+        self.q.put(None)
+
+    def _recv(self, timeout):
+        try:
+            return self.q.get(timeout=max(0.0, timeout))
+        except queue.Empty:
+            return None
+
+    def equivalence(self, cand_prog, spec_prog, consts, n_inputs,
+                    spec_consts, width, timeout_s):
+        """(status, cex) ; respawn automatique après TIMEOUT."""
+        with self._lock:
+            if self.disabled:
+                return ("CRASH", None)
+            if self.proc is None and not self._spawn():
+                return ("CRASH", None)
+            self._id += 1
+            req = {"id": self._id, "method": "equiv", "cand": cand_prog,
+                   "spec": spec_prog, "consts": consts,
+                   "spec_consts": spec_consts, "n_inputs": n_inputs,
+                   "width": width, "timeout_s": timeout_s}
+            try:
+                self.proc.stdin.write(json.dumps(req) + "\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                self._kill()
+                return ("CRASH", None)
+            line = self._recv(timeout_s + 30)
+            if line is None:
+                self._kill()
+                return ("TIMEOUT", None)
+            try:
+                resp = json.loads(line)
+            except ValueError:
+                self._kill()
+                self.disabled = True
+                return ("CRASH", None)
+            if resp.get("id") != self._id or resp.get("status") not in (
+                    "SAT", "UNSAT", "UNKNOWN"):
+                self._kill()
+                self.disabled = True
+                return ("CRASH", None)
+            cex = resp.get("cex")
+            if isinstance(cex, list):
+                cex = tuple(cex)
+            return (resp["status"], cex)
+
+
+_WATCHDOG = None
+_WATCHDOG_LOCK = threading.Lock()
+
+
+def _get_watchdog():
+    global _WATCHDOG
+    with _WATCHDOG_LOCK:
+        if _WATCHDOG is None:
+            _WATCHDOG = SmtWatchdog()
+        return None if _WATCHDOG.disabled else _WATCHDOG
+
+
+def symbolic_equiv_ir_status(cand_prog, spec_prog, consts, n_inputs,
+                             timeout_s=300, spec_consts=None, width=64):
+    """Équivalence COMPLÈTE avec taxonomie complète :
+    SAT / UNSAT / UNKNOWN / TIMEOUT / CRASH.
+
+    Chemin privilégié : processus Bitwuzla isolé (watchdog, kill au
+    deadline) ; repli in-process sur CRASH ou AEGIS_SMT_INPROC=1."""
+    if os.environ.get("AEGIS_SMT_INPROC") != "1":
+        wd = _get_watchdog()
+        if wd is not None:
+            status, cex = wd.equivalence(cand_prog, spec_prog, consts,
+                                         n_inputs, spec_consts, width,
+                                         timeout_s)
+            if status != "CRASH":
+                return (status, cex)
+    return _equiv_core(cand_prog, spec_prog, consts, n_inputs, spec_consts,
+                       width, timeout_s)
+
+
 def symbolic_equiv_ir(cand_prog, spec_prog, consts, n_inputs, timeout_s=300,
                       spec_consts=None, width=64):
-    """Équivalence COMPLÈTE sur x symbolique : (True, None) si UNSAT."""
-    spec_consts = consts if spec_consts is None else spec_consts
-    ctx = Bz(timeout_s, width)
-    X = ctx.const("x"); Y = ctx.const("y")
-    cand = prog_to_bz(ctx, cand_prog, consts, n_inputs, X, Y, width)
-    targ = prog_to_bz(ctx, spec_prog, spec_consts, n_inputs, X, Y, width)
-    ctx.assert_(ctx.not_(ctx.eq(cand, targ)))
-    res = ctx.check()
-    if res == "UNSAT":
-        return (True, None)
-    if res == "SAT":
-        return (False, (ctx.value_of(X), ctx.value_of(Y) if n_inputs == 2 else 0))
-    return (False, None)
+    """(True, None) si équivalence prouvée (UNSAT) ; sinon (False, cex|None).
+    Signature inchangée (contrat V13–V19 : pipeline, e-graph, tests)."""
+    status, cex = symbolic_equiv_ir_status(
+        cand_prog, spec_prog, consts, n_inputs, timeout_s=timeout_s,
+        spec_consts=spec_consts, width=width)
+    return (status == "UNSAT", cex)
 
 
 def _ite_chain(ctx, pairs, default):

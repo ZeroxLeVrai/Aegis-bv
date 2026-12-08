@@ -476,17 +476,52 @@ fn accepts(len: usize, h: u64, cfg: &Cfg, regs: &[Vec64; MAX_REG],
         && no_dead_code(&prog[..len], cfg.n_base)
 }
 
+// ── P0 V19.1 : budget global réellement partagé ──
+// Unité de budget : 1 tâche exécutée (worker) ou 1 nœud dfs. Le compteur est
+// un AtomicU64 partagé par TOUS les workers et TOUTES les phases (niveaux,
+// vagues CORE/FULL, fallback exact) : jamais de redémarrage avec un budget
+// frais. La tablebase A1 (construction bornée par TB_MAX_ENTRIES, indépendante
+// de l'espace de recherche) reste explicitement hors facturation — justifié :
+// sa taille ne dépend ni du budget ni de la cible au-delà des registres de base.
+struct GlobalBudget {
+    limit: AtomicU64,
+    consumed: AtomicU64,
+}
+
+impl GlobalBudget {
+    fn new(limit: u64) -> Self {
+        GlobalBudget { limit: AtomicU64::new(limit), consumed: AtomicU64::new(0) }
+    }
+    fn set_limit(&self, limit: u64) { self.limit.store(limit, Ordering::Relaxed); }
+    fn try_consume(&self, n: u64) -> bool {
+        let mut cur = self.consumed.load(Ordering::Relaxed);
+        loop {
+            let limit = self.limit.load(Ordering::Relaxed);
+            if cur >= limit { return false; }
+            let want = cur.saturating_add(n).min(limit);
+            match self.consumed.compare_exchange_weak(
+                cur, want, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(c) => cur = c,
+            }
+        }
+    }
+    fn exhausted(&self) -> bool {
+        self.consumed.load(Ordering::Relaxed) >= self.limit.load(Ordering::Relaxed)
+    }
+    fn consumed(&self) -> u64 { self.consumed.load(Ordering::Relaxed) }
+}
+
 fn dfs(depth: usize, cur_cost: usize, max_cost: usize, last_hash: u64, cfg: &Cfg,
        regs: &mut [Vec64; MAX_REG], kz: &mut [u64; MAX_REG], ko: &mut [u64; MAX_REG],
        rh: &mut [u64; MAX_REG], prog: &mut [Inst; MAX_DEPTH], target: &Vec64,
-       consts: &[u64], seen: &AtomicSeenTable, budget: &mut u64, ops: &[Op])
+       consts: &[u64], seen: &AtomicSeenTable, budget: &GlobalBudget, ops: &[Op])
        -> Option<(usize, usize)> {
     if depth > 0 && accepts(depth, last_hash, cfg, regs, kz, prog, target) {
         return Some((cur_cost, depth));
     }
     if depth >= MAX_DEPTH || cur_cost >= max_cost { return None; }
-    if *budget == 0 { return None; }
-    *budget -= 1;
+    if !budget.try_consume(1) { return None; }
     let cur = cfg.n_base + depth;
     if cur >= MAX_REG { return None; }
 
@@ -670,16 +705,18 @@ fn pairs_estimate(n1: usize, cfg: &Cfg, ops: &[Op]) -> usize {
 
 fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
               base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG], consts: &[u64],
-              target: &Vec64, node_budget: u64, threads: Option<usize>, ops: &[Op],
+              target: &Vec64, gb: &Arc<GlobalBudget>, threads: Option<usize>, ops: &[Op],
               tb: Option<&Endgame>, granular: bool, seen_bits: usize)
               -> (Option<FoundProgram>, bool, usize) {
+    // Garde protocole : un budget global déjà épuisé (ou nul) interdit FOUND.
+    if gb.exhausted() { return (None, true, 1); }
     let mut task_depth = 1usize;
     // A1 : niveaux 1-2 en O(1) (chemin heuristique uniquement).
-    // Garde protocole : un budget de nœuds nul ne doit JAMAIS produire de
-    // FOUND (l'endgame ne consomme pas de nœuds, il est donc interdit ici) —
-    // contrat V17 : node_budget == 0 → BUDGET_EXHAUSTED, prog None.
+    // Garde protocole : un budget de nœuds nul ou épuisé ne doit JAMAIS
+    // produire de FOUND (l'endgame ne consomme pas de nœuds, il est donc
+    // interdit ici) — contrat V17 : node_budget == 0 → BUDGET_EXHAUSTED.
     if let Some(t) = tb {
-        if cfg.use_seen && node_budget > 0 {
+        if cfg.use_seen && !gb.exhausted() {
             for m in 1..=max_cost.min(2) {
                 if let Some(fp) = endgame_lookup(t, m, cfg, base_regs, base_kz, base_ko, consts, target) {
                     return (Some(fp), false, 0);
@@ -763,6 +800,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
         let found = Arc::clone(&found); let budget_hit = Arc::clone(&budget_hit);
         let barrier = Arc::clone(&barrier); let seen = Arc::clone(&seen);
         let ops_v = Arc::clone(&ops_arc); let tx = tx.clone();
+        let gb = Arc::clone(gb);
         let base = *base_regs; let bkz = *base_kz; let bko = *base_ko;
         let target = *target; let cfg = *cfg; let consts: Vec<u64> = consts.to_vec();
         handles.push(thread::spawn(move || {
@@ -772,16 +810,19 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
             let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
             for (li, m) in (start_m..=max_cost).enumerate() {
                 let tasks = &batches[li]; let counter = &counters[li];
-                let mut budget: u64 = node_budget;
                 if !found.load(Ordering::Relaxed) {
                     loop {
                         if found.load(Ordering::Relaxed) { break; }
-                        if budget == 0 { budget_hit.store(true, Ordering::Relaxed); break; }
+                        if gb.exhausted() { budget_hit.store(true, Ordering::Relaxed); break; }
                         let i = counter.fetch_add(1, Ordering::Relaxed);
                         if i >= tasks.len() { break; }
                         let task = tasks[i];
                         let ca = task.a.op.cost();
                         if ca > m { continue; }
+                        // P0 : chaque tâche exécutée est facturée (1 unité).
+                        if !gb.try_consume(1) {
+                            budget_hit.store(true, Ordering::Relaxed); break;
+                        }
                         let h0 = match try_step(0, ca, m, task.a, &cfg, &mut regs, &mut kz,
                                                 &mut ko, &mut rh, &mut prog, &target,
                                                 &consts, &seen, !task.two) {
@@ -798,7 +839,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                             }
                             if let Some((c, l)) = dfs(1, ca, m, h0, &cfg, &mut regs, &mut kz,
                                                       &mut ko, &mut rh, &mut prog, &target,
-                                                      &consts, &seen, &mut budget, &ops_v) {
+                                                      &consts, &seen, &gb, &ops_v) {
                                 found.store(true, Ordering::Relaxed);
                                 let _ = tx.send((c, l, prog));
                                 break;
@@ -823,7 +864,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                         }
                         if let Some((c, l)) = dfs(2, cab, m, h1, &cfg, &mut regs, &mut kz,
                                                   &mut ko, &mut rh, &mut prog, &target,
-                                                  &consts, &seen, &mut budget, &ops_v) {
+                                                  &consts, &seen, &gb, &ops_v) {
                             found.store(true, Ordering::Relaxed);
                             let _ = tx.send((c, l, prog));
                             break;
@@ -843,7 +884,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
         result = Some(FoundProgram { actual_cost: c, instruction_count: l, program: prog });
     }
     for h in handles { let _ = h.join(); }
-    (result, budget_hit.load(Ordering::Relaxed), task_depth)
+    (result, budget_hit.load(Ordering::Relaxed) || gb.exhausted(), task_depth)
 }
 
 fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize,
@@ -1050,24 +1091,33 @@ fn main() {
     let tb_entries = tb.as_ref().map(|t| t.entries).unwrap_or(0);
     let granular = want_pairs && heuristic;
 
+    // P0 V19.1 : budget global unique, partagé entre niveaux, vagues et fallback.
+    // Quota déterministe pour la vague noyau (moitié du budget, arrondie vers
+    // le haut à 1) : elle ne peut pas affamer la vague complète, qui consomme
+    // le reliquat. Le compteur n'est jamais remis à zéro.
+    let gb = Arc::new(GlobalBudget::new(node_budget));
+    // Quota CORE : moitié du budget (min 1) — mais JAMAIS un budget artificiel
+    // quand node_budget == 0 (contrat V17 : budget nul ⇒ BUDGET_EXHAUSTED).
+    let quota_core = if node_budget == 0 { 0 } else { (node_budget / 2).max(1) };
+
     let mut found: Option<FoundProgram>;
     let mut any_budget_hit;
     let mut task_depth = 1usize;
 
     // A3 : vague 1 (noyau) puis vague 2 (15 op, cap = coût trouvé - 1).
     if heuristic && want_waves {
-        let (f1, hit1, d1) = run_levels(max_cost, &cfg, &base_regs, &base_kz, &base_ko,
-                                       &consts, &target, node_budget, threads,
+        gb.set_limit(quota_core);
+        let (f1, _hit1, d1) = run_levels(max_cost, &cfg, &base_regs, &base_kz, &base_ko,
+                                       &consts, &target, &gb, threads,
                                        &ORDER_CORE, tb.as_ref(), granular, seen_bits);
-        any_budget_hit = hit1;
         task_depth = task_depth.max(d1);
         let cap2 = match &f1 { Some(fp) => fp.actual_cost.saturating_sub(1), None => max_cost };
         found = f1;
         if cap2 >= 1 {
-            let (f2, hit2, d2) = run_levels(cap2, &cfg, &base_regs, &base_kz, &base_ko,
-                                           &consts, &target, node_budget, threads,
+            gb.set_limit(node_budget);
+            let (f2, _hit2, d2) = run_levels(cap2, &cfg, &base_regs, &base_kz, &base_ko,
+                                           &consts, &target, &gb, threads,
                                            &ORDER_FULL, tb.as_ref(), granular, seen_bits);
-            any_budget_hit |= hit2;
             task_depth = task_depth.max(d2);
             if let Some(fp2) = f2 {
                 if found.as_ref().map(|f| fp2.actual_cost < f.actual_cost).unwrap_or(true) {
@@ -1076,26 +1126,33 @@ fn main() {
             }
         }
     } else {
-        let (f, hit, d) = run_levels(max_cost, &cfg, &base_regs, &base_kz, &base_ko,
-                                     &consts, &target, node_budget, threads,
+        gb.set_limit(node_budget);
+        let (f, _hit, d) = run_levels(max_cost, &cfg, &base_regs, &base_kz, &base_ko,
+                                     &consts, &target, &gb, threads,
                                      &ORDER_FULL, tb.as_ref(), granular, seen_bits);
-        found = f; any_budget_hit = hit; task_depth = d;
+        found = f; task_depth = d;
     }
+    gb.set_limit(node_budget);
+    // Statut global : BUDGET_EXHAUSTED dès que le budget partagé est épuisé,
+    // quelle que soit la phase où il l'a été (jamais EXHAUSTED_NO_CANDIDATE).
+    any_budget_hit = gb.exhausted();
 
     // Repli sans dédup : chemin exact, 15 opérateurs, sans tablebase ni orbites.
+    // Ne consomme que le reliquat du budget global (jamais de budget frais).
     let mut exhaustive_pass_done = false;
     if found.is_none() && (retry_noseen || dedup_prove) && max_cost <= 4 && !any_budget_hit {
         exhaustive_pass_done = true;
         let cfg_exact = Cfg { orbit: false, use_seen: false, ..cfg };
-        let (f2, hit2, d2) = run_levels(max_cost, &cfg_exact, &base_regs, &base_kz, &base_ko,
-                                       &consts, &target, node_budget, threads,
+        let (f2, _hit2, d2) = run_levels(max_cost, &cfg_exact, &base_regs, &base_kz, &base_ko,
+                                       &consts, &target, &gb, threads,
                                        &ORDER_FULL, None, false, seen_bits);
         task_depth = task_depth.max(d2);
         found = f2;
-        if hit2 { any_budget_hit = true; exhaustive_pass_done = false; }
+        if gb.exhausted() { any_budget_hit = true; exhaustive_pass_done = false; }
     }
 
-    println!("NODES_PER_WORKER {}", node_budget);
+    println!("NODES_BUDGET_GLOBAL {}", node_budget);
+    println!("NODES_CONSUMED {}", gb.consumed());
     println!("SEEN_BITS {}", seen_bits);
     println!("TABLEBASE {}", tb_entries);
     println!("TASK_DEPTH {}", task_depth);

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Aegis-bv V18 — Benchmark & télémétrie (mesures RÉELLES, aucun chiffre inventé).
+"""Aegis-bv — Benchmark & télémétrie (mesures RÉELLES, aucun chiffre inventé).
 
-    python3 aegis_bv/bench_v18.py
-    python3 aegis_bv/bench_v18.py --quick --threads 1
-    python3 aegis_bv/bench_v18.py --json bench_v18.json
-    python3 aegis_bv/bench_v18.py --compare /chemin/aegis_engine_v17
+    python3 aegis_bv/bench.py
+    python3 aegis_bv/bench.py --quick --threads 1
+    python3 aegis_bv/bench.py --json bench.json
+    python3 aegis_bv/bench.py --compare /chemin/aegis_engine_reference
 
 Tableau par cible : statut, coût spec → candidat, étage gagnant, temps Rust,
 temps Bitwuzla, temps Lean, total. Chaque FOUND est re-vérifié intégralement
@@ -116,7 +116,7 @@ def bench_one(name, text, consts, n, mc, dem, budget, threads, compare, do_smt,
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Benchmark Aegis-bv V18 Hyperion-Apex")
+    ap = argparse.ArgumentParser(description="Benchmark Aegis-bv")
     ap.add_argument("--quick", action="store_true", help="budget 5M, sans SMT/Lean")
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--compare", default=None, help="binaire de référence (V17)")
@@ -159,7 +159,7 @@ def main():
     print("Minimalité NON établie : recherche bornée par budgets et timeouts.")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"version": "aegis-bv-v18-apex", "budget": budget,
+            json.dump({"version": "aegis-bv-19", "budget": budget,
                        "total_s": total, "rows": rows}, f, indent=2)
         print(f"→ {args.json}")
     return 0

@@ -1,4 +1,4 @@
-"""Aegis-bv V18 « Hyperion-Apex » — wrapper du moteur Rust.
+"""Aegis-bv — wrapper du moteur Rust.
 
 A8 : l'empreinte de compilation inclut le hash de COMPILE_FLAGS — tout
 changement de drapeaux (-O3, lto=fat, panic=abort…) déclenche une
