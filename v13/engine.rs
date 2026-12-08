@@ -1,28 +1,33 @@
-// V15 — Moteur de synthèse générique BitVec-64 (aucune fonction codée en dur).
+// Aegis-bv V17 « Aegis-Titan » — Moteur de synthèse générique BitVec-64.
 //
 //   v13_engine --spec "sub:0,2;and:0,3;xor:0,4" --n-inputs 1 --consts 0,1 \
 //              --max-cost 4 --node-budget 60000000 --retry-noseen --cex a:b \
-//              [--demanded 0xFF]
+//              [--demanded 0xFF] [--seen-bits 0] [--threads N]
 //
-// Nouveautés V15 :
-// - --demanded D (google/souper) : hachage ET égalité cible masqués par D.
-//   GARDE SONORE : un candidat masqué n'est accepté que si ses known-bits
-//   prouvent des zéros hors de D ; D est auto-étendu à D | !tz pour que la
-//   cible ait aussi des zéros prouvés hors de D. égalité masquée + garde
-//   ⇒ égalité PLEINE sur tous les vecteurs (jamais de preuve affaiblie ;
-//   la suite Bitwuzla + Lean re-prouve l'équivalence complète).
-// - max_cost > 250 → STATUS INVALID_SPEC (rejet explicite, V13.3).
-// - Le chemin sans --demanded est STRICTEMENT identique à la V13 (masque
-//   u64::MAX : mêmes hashs, mêmes statuts, même protocole).
-//
-// Accélérateurs : Vec64 aligné 64 octets auto-vectorisable (AVX2/NEON),
-// table de transposition à adressage ouvert, élagage cancellation/absorption,
-// known-bits, work-stealing par compteur atomique.
+// Fusion des deux V16 + rigueur V17 (protocole/statuts IDENTIQUES à V15) :
+//  1. POOL PERSISTANT + Barrier par niveau : threads et tables de dédup créés
+//     UNE fois pour tous les niveaux (au lieu de N_niveaux × N_workers). La
+//     barrière garantit niveau m terminé avant m+1 → coût minimal préservé.
+//  2. AVORTEMENT PRÉCOCE par lane (eval_checked) : rejet dès la première lane
+//     contredisant les known-bits cible. HEURISTIQUE de complétude → actif
+//     SEULEMENT sur le chemin use_seen=true (statut EXHAUSTED_WITH_HEURISTIC_
+//     DEDUP honnête). Le chemin prove_minimality (use_seen=false) utilise
+//     l'évaluation pleine + pruning exacts/symboliques (aussi honnête que V15).
+//  3. LANES ACTIVES : eval/hachage sur 16+cexs lanes ; le padding (0,0) est
+//     redondant avec la lane 0 (programme déterministe) → égalité active ⇒
+//     égalité sur les 176. Contrat FOUND préservé.
+//  4. SEEN ADAPTATIF (seen_bits_for, --seen-bits) : ~2× le budget de nœuds,
+//     borné [10,22]. Budget 2000 → ~36 Ko au lieu de 36 Mo.
+//  5. REDONDANCE EXACTE avant eval (identités known-bits : x+0, x*1, x&MASK,
+//     shift 0, select à condition connue) : valeur == registre existant →
+//     témoin plus court existe → minimalité préservée (même en prove_minimality).
+//  6. cancels AVANT eval ; masked_eq branchless auto-vectorisable.
+//  7. --demanded : garde sonore V15 inchangée. max_cost>250 → INVALID_SPEC.
+// IR_SEMANTICS_VERSION inchangé : caches et règles restent valides.
 
 use std::env;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
 
 const N_TESTS: usize = 176;
@@ -31,7 +36,8 @@ const MAX_CEX: usize = N_TESTS - N_BASE_TESTS;
 const MAX_DEPTH: usize = 10;
 const MAX_REG: usize = 96;
 const SIGN: u64 = 0x8000000000000000;
-const SEEN_BITS: usize = 22;
+const SEEN_BITS_MIN: usize = 10;
+const SEEN_BITS_MAX: usize = 22;
 const NO_COST: u8 = u8::MAX;
 const MAX_PROBES: u32 = 64;
 const MAX_COST_CAP: usize = 250;
@@ -92,27 +98,47 @@ impl Op {
     #[inline(always)] fn is_shift(self) -> bool { matches!(self, Op::Shl | Op::Ashr | Op::Lshr | Op::Rotl | Op::Rotr) }
     #[inline(always)] fn is_icmp(self) -> bool { matches!(self, Op::IcmpEq | Op::IcmpUlt | Op::IcmpSlt) }
 
-    #[inline(never)]
-    fn eval(self, a: &Vec64, b: &Vec64, c: &Vec64) -> Vec64 {
-        let mut out = [0u64; N_TESTS];
+    #[inline(always)]
+    fn eval1(self, a: u64, b: u64, c: u64) -> u64 {
         match self {
-            Op::Add => { for i in 0..N_TESTS { out[i] = a.0[i].wrapping_add(b.0[i]); } }
-            Op::Sub => { for i in 0..N_TESTS { out[i] = a.0[i].wrapping_sub(b.0[i]); } }
-            Op::Mul => { for i in 0..N_TESTS { out[i] = a.0[i].wrapping_mul(b.0[i]); } }
-            Op::Xor => { for i in 0..N_TESTS { out[i] = a.0[i] ^ b.0[i]; } }
-            Op::And => { for i in 0..N_TESTS { out[i] = a.0[i] & b.0[i]; } }
-            Op::Or  => { for i in 0..N_TESTS { out[i] = a.0[i] | b.0[i]; } }
-            Op::Shl => { for i in 0..N_TESTS { out[i] = a.0[i].wrapping_shl((b.0[i] & 63) as u32); } }
-            Op::Lshr => { for i in 0..N_TESTS { out[i] = a.0[i].wrapping_shr((b.0[i] & 63) as u32); } }
-            Op::Ashr => { for i in 0..N_TESTS { out[i] = ((a.0[i] as i64).wrapping_shr((b.0[i] & 63) as u32)) as u64; } }
-            Op::Rotl => { for i in 0..N_TESTS { out[i] = a.0[i].rotate_left((b.0[i] & 63) as u32); } }
-            Op::Rotr => { for i in 0..N_TESTS { out[i] = a.0[i].rotate_right((b.0[i] & 63) as u32); } }
-            Op::IcmpEq => { for i in 0..N_TESTS { out[i] = if a.0[i] == b.0[i] { 1 } else { 0 }; } }
-            Op::IcmpUlt => { for i in 0..N_TESTS { out[i] = if a.0[i] < b.0[i] { 1 } else { 0 }; } }
-            Op::IcmpSlt => { for i in 0..N_TESTS { out[i] = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 }; } }
-            Op::Select => { for i in 0..N_TESTS { out[i] = if a.0[i] != 0 { b.0[i] } else { c.0[i] }; } }
+            Op::Add => a.wrapping_add(b),
+            Op::Sub => a.wrapping_sub(b),
+            Op::Mul => a.wrapping_mul(b),
+            Op::Xor => a ^ b,
+            Op::And => a & b,
+            Op::Or  => a | b,
+            Op::Shl => a.wrapping_shl((b & 63) as u32),
+            Op::Lshr => a.wrapping_shr((b & 63) as u32),
+            Op::Ashr => ((a as i64).wrapping_shr((b & 63) as u32)) as u64,
+            Op::Rotl => a.rotate_left((b & 63) as u32),
+            Op::Rotr => a.rotate_right((b & 63) as u32),
+            Op::IcmpEq => if a == b { 1 } else { 0 },
+            Op::IcmpUlt => if a < b { 1 } else { 0 },
+            Op::IcmpSlt => if (a ^ SIGN) < (b ^ SIGN) { 1 } else { 0 },
+            Op::Select => if a != 0 { b } else { c },
         }
+    }
+
+    // Évaluation pleine (spec + chemin prove_minimality) — vectorisable.
+    #[inline(never)]
+    fn eval(self, a: &Vec64, b: &Vec64, c: &Vec64, n: usize) -> Vec64 {
+        let mut out = [0u64; N_TESTS];
+        for i in 0..n { out[i] = self.eval1(a.0[i], b.0[i], c.0[i]); }
         Vec64(out)
+    }
+
+    // Avortement précoce (chemin heuristique uniquement) : rejette dès qu'une
+    // lane contredit les known-bits cible. Condition nécessaire par lane.
+    #[inline(never)]
+    fn eval_checked(self, a: &Vec64, b: &Vec64, c: &Vec64, n: usize,
+                    tz: u64, to: u64) -> Option<Vec64> {
+        let mut out = [0u64; N_TESTS];
+        for i in 0..n {
+            let v = self.eval1(a.0[i], b.0[i], c.0[i]);
+            if (v & tz) | (!v & to) != 0 { return None; }
+            out[i] = v;
+        }
+        Some(Vec64(out))
     }
 }
 
@@ -124,13 +150,11 @@ impl Vec64 {
     fn zero() -> Vec64 { Vec64([0u64; N_TESTS]) }
 }
 
-// Hachage par blocs de 8 lanes, masqué par `demanded` (V15). Sans masque
-// (u64::MAX), valeurs IDENTIQUES à la V13.
 #[inline(always)]
-fn hash_vec(v: &Vec64, demanded: u64) -> u64 {
+fn hash_vec(v: &Vec64, demanded: u64, n: usize) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     let mut i = 0;
-    while i + 8 <= N_TESTS {
+    while i + 8 <= n {
         let mut acc = 0u64;
         for j in 0..8 {
             acc = acc.rotate_left(9) ^ (v.0[i + j] & demanded).wrapping_mul(0x9E3779B97F4A7C15);
@@ -139,7 +163,7 @@ fn hash_vec(v: &Vec64, demanded: u64) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
         i += 8;
     }
-    while i < N_TESTS {
+    while i < n {
         h ^= v.0[i] & demanded;
         h = h.wrapping_mul(0x100000001b3);
         i += 1;
@@ -147,12 +171,22 @@ fn hash_vec(v: &Vec64, demanded: u64) -> u64 {
     h
 }
 
+// Branchless → auto-vectorisation (même résultat que la boucle à retour précoce).
 #[inline(always)]
-fn masked_eq(a: &Vec64, b: &Vec64, demanded: u64) -> bool {
-    for i in 0..N_TESTS {
-        if ((a.0[i] ^ b.0[i]) & demanded) != 0 { return false; }
+fn masked_eq(a: &Vec64, b: &Vec64, demanded: u64, n: usize) -> bool {
+    let mut acc = 0u64;
+    for i in 0..n { acc |= (a.0[i] ^ b.0[i]) & demanded; }
+    acc == 0
+}
+
+fn seen_bits_for(budget: u64, override_bits: usize) -> usize {
+    if override_bits > 0 {
+        return override_bits.clamp(SEEN_BITS_MIN, SEEN_BITS_MAX);
     }
-    true
+    let need = budget.saturating_mul(2).max(1024);
+    let mut bits = SEEN_BITS_MIN;
+    while bits < SEEN_BITS_MAX && ((1u64 << bits) < need) { bits += 1; }
+    bits
 }
 
 struct SeenTable {
@@ -250,6 +284,44 @@ fn is_bool_reg(kz: &[u64; MAX_REG], r: usize) -> bool {
     (kz[r] | 1) == u64::MAX
 }
 
+#[inline(always)]
+fn fully_known(kz: &[u64; MAX_REG], ko: &[u64; MAX_REG], r: usize) -> Option<u64> {
+    if (kz[r] | ko[r]) == u64::MAX { Some(ko[r]) } else { None }
+}
+
+// Redondance EXACTE : le résultat est la valeur d'un registre EXISTANT.
+// Tout témoin utilisant cette instruction a un équivalent strictement plus
+// court (suppression + recâblage), déjà cherché aux niveaux inférieurs →
+// minimalité préservée, y compris en prove_minimality.
+#[inline(always)]
+fn redundant(op: Op, r1: usize, r2: usize,
+             kz: &[u64; MAX_REG], ko: &[u64; MAX_REG],
+             consts: &[u64], n_inputs: usize) -> bool {
+    if op.is_shift() {
+        return (consts[r2 - n_inputs] & 63) == 0;
+    }
+    if matches!(op, Op::Select) {
+        return fully_known(kz, ko, r1).is_some();
+    }
+    let v2 = fully_known(kz, ko, r2);
+    match op {
+        Op::Add | Op::Sub | Op::Xor | Op::Or => if v2 == Some(0) { return true; },
+        Op::Mul => if v2 == Some(1) { return true; },
+        Op::And => if v2 == Some(u64::MAX) { return true; },
+        _ => {}
+    }
+    if op.is_comm() {
+        let v1 = fully_known(kz, ko, r1);
+        match op {
+            Op::Add | Op::Xor | Op::Or => if v1 == Some(0) { return true; },
+            Op::Mul => if v1 == Some(1) { return true; },
+            Op::And => if v1 == Some(u64::MAX) { return true; },
+            _ => {}
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Inst { op: Op, r1: usize, r2: usize, r3: usize }
 
@@ -291,12 +363,10 @@ fn dfs(
     prog: &mut [Inst; MAX_DEPTH],
     target: &Vec64, target_hash: u64, tz: u64, to: u64,
     consts: &[u64], seen: &mut SeenTable, budget: &mut u64, use_seen: bool,
-    demanded: u64,
+    demanded: u64, n_active: usize,
 ) -> Option<(usize, usize)> {
-    // Acceptation V15 : égalité masquée + GARDE known-bits (zéros prouvés
-    // hors masque côté candidat ; côté cible garanti par D | !tz en main).
     if depth > 0 && last_hash == target_hash
-        && masked_eq(&regs[n_base + depth - 1], target, demanded)
+        && masked_eq(&regs[n_base + depth - 1], target, demanded, n_active)
         && (kz[n_base + depth - 1] | demanded) == u64::MAX
         && no_dead_code(&prog[..depth], n_base) {
         return Some((cur_cost, depth));
@@ -314,18 +384,24 @@ fn dfs(
             if matches!(op, Op::Select) && !is_bool_reg(kz, r1) { continue; }
             if op.is_shift() {
                 for r2 in n_inputs..n_base {
+                    if redundant(op, r1, r2, kz, ko, consts, n_inputs) { continue; }
                     let amt = (consts[r2 - n_inputs] & 63) as u32;
                     let (nz, no) = kb_shift(op, kz[r1], ko[r1], amt);
                     if kb_conflict(nz, no, tz, to) { continue; }
-                    let next = op.eval(&regs[r1], &regs[r2], &regs[0]);
-                    let h = hash_vec(&next, demanded);
+                    let inst = Inst { op, r1, r2, r3: 0 };
+                    if depth > 0 && cancels(prog[depth - 1], inst, cur - 1) { continue; }
+                    let next = if use_seen {
+                        match op.eval_checked(&regs[r1], &regs[r2], &regs[0], n_active, tz, to) {
+                            Some(v) => v, None => continue,
+                        }
+                    } else { op.eval(&regs[r1], &regs[r2], &regs[0], n_active) };
+                    let h = hash_vec(&next, demanded, n_active);
                     if use_seen && seen.check_insert(h, new_cost) { continue; }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
-                    prog[depth] = Inst { op, r1, r2, r3: 0 };
-                    if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
+                    prog[depth] = inst;
                     if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
                                          prog, target, target_hash, tz, to, consts, seen, budget, use_seen,
-                                         demanded) {
+                                         demanded, n_active) {
                         return Some((c, l));
                     }
                 }
@@ -340,17 +416,23 @@ fn dfs(
                 let r3_hi = if op.arity() == 3 { cur } else { 1 };
                 'r3: for r3 in 0..r3_hi {
                     if matches!(op, Op::Select) && r2 == r3 { continue 'r3; }
+                    if redundant(op, r1, r2, kz, ko, consts, n_inputs) { continue 'r3; }
                     let (nz, no) = kb_op(op, kz, ko, r1, r2, r3);
                     if kb_conflict(nz, no, tz, to) { continue; }
-                    let next = op.eval(&regs[r1], &regs[r2], &regs[r3]);
-                    let h = hash_vec(&next, demanded);
+                    let inst = Inst { op, r1, r2, r3 };
+                    if depth > 0 && cancels(prog[depth - 1], inst, cur - 1) { continue 'r3; }
+                    let next = if use_seen {
+                        match op.eval_checked(&regs[r1], &regs[r2], &regs[r3], n_active, tz, to) {
+                            Some(v) => v, None => continue 'r3,
+                        }
+                    } else { op.eval(&regs[r1], &regs[r2], &regs[r3], n_active) };
+                    let h = hash_vec(&next, demanded, n_active);
                     if use_seen && seen.check_insert(h, new_cost) { continue; }
                     regs[cur] = next; kz[cur] = nz; ko[cur] = no;
-                    prog[depth] = Inst { op, r1, r2, r3 };
-                    if depth > 0 && cancels(prog[depth - 1], prog[depth], cur - 1) { continue; }
+                    prog[depth] = inst;
                     if let Some((c, l)) = dfs(depth + 1, new_cost, max_cost, n_base, n_inputs, h, regs, kz, ko,
                                          prog, target, target_hash, tz, to, consts, seen, budget, use_seen,
-                                         demanded) {
+                                         demanded, n_active) {
                         return Some((c, l));
                     }
                 }
@@ -373,11 +455,7 @@ fn root_ok(op: Op, inst: Inst, n_base: usize, n_inputs: usize, kz: &[u64; MAX_RE
     true
 }
 
-fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
-             n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
-             tz: u64, to: u64, consts: &[u64], prog_out: &mut [Inst; MAX_DEPTH],
-             node_budget: u64, use_seen: bool, requested_threads: Option<usize>,
-             budget_hit: Arc<AtomicBool>, demanded: u64) -> Option<(usize, usize)> {
+fn build_tasks(m: usize, n_base: usize, n_inputs: usize, base_kz: &[u64; MAX_REG]) -> Vec<Inst> {
     let mut tasks: Vec<Inst> = Vec::new();
     for &op in ORDER.iter() {
         if op.cost() > m { continue; }
@@ -401,101 +479,139 @@ fn run_level(m: usize, base_regs: &[Vec64; MAX_REG], base_kz: &[u64; MAX_REG], b
             }
         }
     }
-    if tasks.is_empty() { return None; }
+    tasks
+}
+
+// Pool persistant : UN spawn pour TOUS les niveaux. Barrière par niveau →
+// minimalité du coût préservée. Seen réutilisée entre niveaux (heuristique,
+// statut honnête). Budget PAR NIVEAU et PAR WORKER (NODES_PER_WORKER inchangé).
+fn run_levels(max_cost: usize, base_regs: &[Vec64; MAX_REG],
+              base_kz: &[u64; MAX_REG], base_ko: &[u64; MAX_REG],
+              n_base: usize, n_inputs: usize, target: &Vec64, target_hash: u64,
+              tz: u64, to: u64, consts: &[u64],
+              node_budget: u64, use_seen: bool, requested_threads: Option<usize>,
+              demanded: u64, n_active: usize, seen_bits: usize)
+              -> (Option<FoundProgram>, bool) {
+    let batches: Vec<Vec<Inst>> = (1..=max_cost)
+        .map(|m| build_tasks(m, n_base, n_inputs, base_kz)).collect();
+    if batches.iter().all(|b| b.is_empty()) { return (None, false); }
 
     let avail = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let n_threads = match requested_threads {
         Some(t) => t.max(1).min(avail),
         None => avail,
     };
-    let tasks = Arc::new(tasks);
-    let next_task = Arc::new(AtomicUsize::new(0));
+    let batches = Arc::new(batches);
+    let counters: Arc<Vec<AtomicUsize>> =
+        Arc::new((0..max_cost).map(|_| AtomicUsize::new(0)).collect());
     let found = Arc::new(AtomicBool::new(false));
-    let budget_hit_worker = Arc::clone(&budget_hit);
+    let budget_hit = Arc::new(AtomicBool::new(false));
+    let barrier = Arc::new(Barrier::new(n_threads));
     let (tx, rx) = mpsc::channel();
     let mut handles = Vec::new();
 
     for _ in 0..n_threads {
-        let tasks = Arc::clone(&tasks);
-        let next_task = Arc::clone(&next_task);
+        let batches = Arc::clone(&batches);
+        let counters = Arc::clone(&counters);
         let found = Arc::clone(&found);
+        let budget_hit = Arc::clone(&budget_hit);
+        let barrier = Arc::clone(&barrier);
         let tx = tx.clone();
-        let budget_hit_worker = Arc::clone(&budget_hit_worker);
         let base = *base_regs;
         let bkz = *base_kz;
         let bko = *base_ko;
         let target = *target;
         let consts: Vec<u64> = consts.to_vec();
         handles.push(thread::spawn(move || {
-            let mut seen = SeenTable::new(SEEN_BITS);
-            for r in 0..n_base {
-                seen.check_insert(hash_vec(&base[r], demanded), 0);
+            let mut seen = SeenTable::new(seen_bits);
+            if use_seen {
+                for r in 0..n_base {
+                    seen.check_insert(hash_vec(&base[r], demanded, n_active), 0);
+                }
             }
-            let mut budget: u64 = node_budget;
             let mut regs = base;
             let mut kz = bkz; let mut ko = bko;
             let mut prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
             let cur = n_base;
-            loop {
-                if found.load(Ordering::Relaxed) { break; }
-                if budget == 0 {
-                    budget_hit_worker.store(true, Ordering::Relaxed);
-                    break;
+            for m in 1..=max_cost {
+                let tasks = &batches[m - 1];
+                let counter = &counters[m - 1];
+                let mut budget: u64 = node_budget;
+                // Chaque worker atteint la barrière à CHAQUE niveau, sans
+                // exception : sortir de la boucle sur `found` strands les
+                // pairs encore en course à la barrière (deadlock). `found`
+                // sert uniquement à sauter le travail restant.
+                if !found.load(Ordering::Relaxed) {
+                loop {
+                    if found.load(Ordering::Relaxed) { break; }
+                    if budget == 0 {
+                        budget_hit.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let i = counter.fetch_add(1, Ordering::Relaxed);
+                    if i >= tasks.len() { break; }
+                    let inst = tasks[i];
+                    let op = inst.op;
+                    let new_cost = op.cost();
+                    if new_cost > m { continue; }
+                    if !root_ok(op, inst, n_base, n_inputs, &kz) { continue; }
+                    if redundant(op, inst.r1, inst.r2, &kz, &ko, &consts, n_inputs) { continue; }
+                    let (nz, no) = if op.is_shift() {
+                        kb_shift(op, kz[inst.r1], ko[inst.r1], (consts[inst.r2 - n_inputs] & 63) as u32)
+                    } else {
+                        kb_op(op, &kz, &ko, inst.r1, inst.r2, inst.r3)
+                    };
+                    if kb_conflict(nz, no, tz, to) { continue; }
+                    let next = if use_seen {
+                        match op.eval_checked(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3], n_active, tz, to) {
+                            Some(v) => v, None => continue,
+                        }
+                    } else { op.eval(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3], n_active) };
+                    let h = hash_vec(&next, demanded, n_active);
+                    if use_seen && seen.check_insert(h, new_cost) { continue; }
+                    regs[cur] = next; kz[cur] = nz; ko[cur] = no;
+                    prog[0] = inst;
+                    if new_cost == m && h == target_hash
+                        && masked_eq(&regs[cur], &target, demanded, n_active)
+                        && (kz[cur] | demanded) == u64::MAX {
+                        found.store(true, Ordering::Relaxed);
+                        let _ = tx.send((new_cost, 1usize, prog));
+                        break;
+                    }
+                    if let Some((c, l)) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
+                                         &mut prog, &target, target_hash, tz, to, &consts, &mut seen,
+                                         &mut budget, use_seen, demanded, n_active) {
+                        found.store(true, Ordering::Relaxed);
+                        let _ = tx.send((c, l, prog));
+                        break;
+                    }
                 }
-                let i = next_task.fetch_add(1, Ordering::Relaxed);
-                if i >= tasks.len() { break; }
-                let inst = tasks[i];
-                let op = inst.op;
-                let new_cost = op.cost();
-                if new_cost > m { continue; }
-                if !root_ok(op, inst, n_base, n_inputs, &kz) { continue; }
-                let (nz, no) = if op.is_shift() {
-                    kb_shift(op, kz[inst.r1], ko[inst.r1], (consts[inst.r2 - n_inputs] & 63) as u32)
-                } else {
-                    kb_op(op, &kz, &ko, inst.r1, inst.r2, inst.r3)
-                };
-                if kb_conflict(nz, no, tz, to) { continue; }
-                let next = op.eval(&regs[inst.r1], &regs[inst.r2], &regs[inst.r3]);
-                let h = hash_vec(&next, demanded);
-                if use_seen && seen.check_insert(h, new_cost) { continue; }
-                regs[cur] = next; kz[cur] = nz; ko[cur] = no;
-                prog[0] = inst;
-                if new_cost == m && h == target_hash
-                    && masked_eq(&regs[cur], &target, demanded)
-                    && (kz[cur] | demanded) == u64::MAX {
-                    found.store(true, Ordering::Relaxed);
-                    let _ = tx.send((new_cost, 1usize, prog));
-                    return;
                 }
-                if let Some((c, l)) = dfs(1, new_cost, m, n_base, n_inputs, h, &mut regs, &mut kz, &mut ko,
-                                     &mut prog, &target, target_hash, tz, to, &consts, &mut seen,
-                                     &mut budget, use_seen, demanded) {
-                    found.store(true, Ordering::Relaxed);
-                    let _ = tx.send((c, l, prog));
-                    return;
-                }
+                // Tous les workers atteignent la barrière à chaque niveau,
+                // sans exception : la barrière ne doit JAMAIS dépendre de
+                // `found`, sinon un worker en course est strandé par des
+                // pairs déjà sortis (deadlock).
+                barrier.wait();
             }
         }));
     }
     drop(tx);
 
-    let mut result: Option<(usize, usize)> = None;
-    for (c, l, prog) in rx {
-        *prog_out = prog;
-        result = Some((c, l));
-        break;
+    let mut result: Option<FoundProgram> = None;
+    if let Ok((c, l, prog)) = rx.recv() {
+        found.store(true, Ordering::Relaxed);
+        result = Some(FoundProgram { actual_cost: c, instruction_count: l, program: prog });
     }
-    found.store(true, Ordering::Relaxed);
     for h in handles { let _ = h.join(); }
-    result
+    (result, budget_hit.load(Ordering::Relaxed))
 }
 
-fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)]) -> Vec64 {
+fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)], n_active: usize) -> Vec64 {
     let n_base = n_inputs + consts.len();
     let mut regs: Vec<Vec64> = Vec::with_capacity(n_base + prog.len());
     let mut rx = Vec64::zero();
     let mut ry = Vec64::zero();
-    for t in 0..N_TESTS {
+    for t in 0..n_active {
         let (x, y) = if t < tests.len() { tests[t] } else { (0, 0) };
         rx.0[t] = x;
         ry.0[t] = y;
@@ -504,7 +620,7 @@ fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)
     if n_inputs == 2 { regs.push(ry); }
     for c in consts {
         let mut v = Vec64::zero();
-        for i in 0..N_TESTS { v.0[i] = *c; }
+        for i in 0..n_active { v.0[i] = *c; }
         regs.push(v);
     }
     for inst in prog {
@@ -515,10 +631,10 @@ fn eval_spec(prog: &[Inst], consts: &[u64], n_inputs: usize, tests: &[(u64, u64)
         let amt_vec = if is_shift {
             let amt = (consts[inst.r2 - n_inputs] & 63) as u32;
             let mut v = Vec64::zero();
-            for i in 0..N_TESTS { v.0[i] = amt as u64; }
+            for i in 0..n_active { v.0[i] = amt as u64; }
             v
         } else { *b };
-        regs.push(inst.op.eval(a, if is_shift { &amt_vec } else { b }, c));
+        regs.push(inst.op.eval(a, if is_shift { &amt_vec } else { b }, c, n_active));
     }
     regs[regs.len() - 1]
 }
@@ -568,6 +684,7 @@ fn main() {
     let mut threads: Option<usize> = None;
     let mut cexs: Vec<(u64, u64)> = Vec::new();
     let mut demanded: u64 = u64::MAX;
+    let mut seen_bits_override: usize = 0;
 
     let mut i = 1;
     while i < args.len() {
@@ -590,6 +707,7 @@ fn main() {
             }
             "--threads" => { threads = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()); i += 2; }
             "--demanded" => { demanded = args.get(i + 1).map(|s| parse_u64(s)).unwrap_or(u64::MAX); i += 2; }
+            "--seen-bits" => { seen_bits_override = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0); i += 2; }
             "--cex" => {
                 if let Some(s) = args.get(i + 1) {
                     let mut it = s.split(':');
@@ -603,7 +721,6 @@ fn main() {
         }
     }
 
-    // V13.3 : rejet explicite des budgets de coût déraisonnables.
     if max_cost > MAX_COST_CAP {
         eprintln!("max_cost > {} rejected (budget cap)", MAX_COST_CAP);
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
@@ -687,63 +804,51 @@ fn main() {
     for &(cx, cy) in cexs.iter().take(MAX_CEX) {
         tests.push((cx, if n_inputs == 2 { cy } else { 0 }));
     }
+    // Lanes actives : le padding (0,0) au-delà est redondant avec la lane 0.
+    let n_active = tests.len();
 
-    let target = eval_spec(&spec, &consts, n_inputs, &tests);
+    let target = eval_spec(&spec, &consts, n_inputs, &tests, n_active);
     let (tz_full, to_full) = spec_known_bits(&spec, &consts, n_inputs);
 
-    // Garde sonore demanded : D étendu pour couvrir tous les bits non
-    // prouvés-zéro de la cible ; conflits known-bits restreints à D.
     let demanded = demanded | !tz_full;
     let tz = tz_full & demanded;
     let to = to_full & demanded;
-    let target_hash = hash_vec(&target, demanded);
+    let target_hash = hash_vec(&target, demanded, n_active);
 
     let mut base_regs: [Vec64; MAX_REG] = std::array::from_fn(|_| Vec64::zero());
     let mut base_kz: [u64; MAX_REG] = [0; MAX_REG];
     let mut base_ko: [u64; MAX_REG] = [0; MAX_REG];
-    for t in 0..N_TESTS {
+    for t in 0..n_active {
         let (x, y) = if t < tests.len() { tests[t] } else { (0, 0) };
         base_regs[0].0[t] = x;
         if n_inputs == 2 { base_regs[1].0[t] = y; }
     }
     for (k, &c) in consts.iter().enumerate() {
-        for t in 0..N_TESTS { base_regs[n_inputs + k].0[t] = c; }
+        for t in 0..n_active { base_regs[n_inputs + k].0[t] = c; }
         let (z, o) = kb_const(c);
         base_kz[n_inputs + k] = z;
         base_ko[n_inputs + k] = o;
     }
 
-    let mut found: Option<FoundProgram> = None;
-    let mut any_budget_hit = false;
+    let seen_bits = seen_bits_for(node_budget, seen_bits_override);
+    let (mut found, hit1) = run_levels(max_cost, &base_regs, &base_kz, &base_ko,
+                                       n_base, n_inputs, &target, target_hash, tz, to,
+                                       &consts, node_budget, !dedup_prove, threads,
+                                       demanded, n_active, seen_bits);
+    let mut any_budget_hit = hit1;
     let mut exhaustive_pass_done = false;
-
-    let mut best_prog = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
-    for m in 1..=max_cost {
-        let use_seen = !dedup_prove;
-        let hit = Arc::new(AtomicBool::new(false));
-        if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                        &target, target_hash, tz, to, &consts, &mut best_prog,
-                                        node_budget, use_seen, threads, Arc::clone(&hit), demanded) {
-            found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
-            break;
-        }
-        if hit.load(Ordering::Relaxed) { any_budget_hit = true; }
-    }
     if found.is_none() && (retry_noseen || dedup_prove) && max_cost <= 4 && !any_budget_hit {
         exhaustive_pass_done = true;
-        for m in 1..=max_cost {
-            let hit = Arc::new(AtomicBool::new(false));
-            if let Some((c, l)) = run_level(m, &base_regs, &base_kz, &base_ko, n_base, n_inputs,
-                                            &target, target_hash, tz, to, &consts, &mut best_prog,
-                                            node_budget, false, threads, Arc::clone(&hit), demanded) {
-                found = Some(FoundProgram { actual_cost: c, instruction_count: l, program: best_prog });
-                break;
-            }
-            if hit.load(Ordering::Relaxed) { any_budget_hit = true; exhaustive_pass_done = false; }
-        }
+        let (f2, hit2) = run_levels(max_cost, &base_regs, &base_kz, &base_ko,
+                                    n_base, n_inputs, &target, target_hash, tz, to,
+                                    &consts, node_budget, false, threads,
+                                    demanded, n_active, seen_bits);
+        found = f2;
+        if hit2 { any_budget_hit = true; exhaustive_pass_done = false; }
     }
 
     println!("NODES_PER_WORKER {}", node_budget);
+    println!("SEEN_BITS {}", seen_bits);
     match found {
         None => {
             let status = if any_budget_hit {

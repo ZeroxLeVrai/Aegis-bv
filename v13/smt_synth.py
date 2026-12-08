@@ -1,32 +1,23 @@
-"""V15 — Étage 2 : synthèse SMT Bitwuzla QF_BV multi-largeur + constantes
-magiques LIBRES + brisure de symétrie PROUVÉE SONORE.
+"""Aegis-bv V17 — Étage 2 : synthèse SMT Bitwuzla QF_BV multi-largeur +
+constantes magiques LIBRES + brisure de symétrie PROUVÉE SONORE + démarrage
+CEGIS tiède.
 
-Nouveautés :
-  • width ∈ {8,16,32,64,128} : tout l'encodage est paramétré (sortes BV w).
-  • free_consts=K : K registres symboliques C_0..C_{K-1} non contraints à un
-    pool — Bitwuzla synthétise SIMULTANÉMENT les instructions ET la valeur
-    exacte des constantes (masques SWAR, multiplicateurs magiques…). Les
-    valeurs du modèle sont décodées, ajoutées au pool du candidat, puis
-    l'équivalence COMPLÈTE est re-prouvée (jamais les seuls points CEGIS).
-    Les shifts restent à quantité constante FIXE (les C_j ne servent que
-    d'opérandes data — sémantique SMT-LIB des shifts ≥ w ≠ masque IR).
-  • Brisure de symétrie sonore (2 contraintes) :
-    (a) opérandes commutatifs ordonnés r1 ≤ r2 — symétrie EXACTE (échange
-        libre), ÷2 par instruction commutative ;
-    (b) ordonnancement canonique r1_i ≤ r1_{i+1} sous GARDE « reg(i) mort en
-        aval ». ATTENTION (rigueur) : la version naive « i+1 n'utilise pas
-        reg(i) » est ANTI-COMPLÈTE en SSA positionnel — échanger i et i+1
-        casse les références des instructions k > i+1 vers reg(i), et la
-        sortie est le DERNIER registre. Contre-exemple : programme où reg(i)
-        est lu par i+2 et r1_i > r1_{i+1} est l'unique témoin. La garde
-        complète (personne après i ne lit reg(i)) ne vise que des modèles à
-        code mort : tout témoin de longueur minimale est sans code mort,
-        donc jamais élagué — complétude préservée, modèles junk éliminés.
+Nouveauté V16/V17 (performance) : le jeu de tests initial est enrichi de
+quelques points aléatoires DÉTERMINISTES (seed fixe) en plus des edge cases.
+Les modèles « junk » qui ne collent qu'aux cas de base sont tués dès le premier
+check_sat au lieu de déclencher un tour CEGIS complet (un tour = un solve SAT
+entier). Les points supplémentaires sont satisfaits par la vraie solution :
+aucune perte de complétude, et la vérification finale reste l'équivalence
+symbolique COMPLÈTE.
+
+Le reste (width, free_consts, symétrie commutative + garde code-mort, encodage
+SIMD SWAR) est identique à la V15.
 
 Références : bitwuzla/bitwuzla, cvc5 (SyGuS), google/souper (CEGIS),
 AliveToolkit/alive2 (sémantique bit-précise).
 """
 
+import random
 import time
 
 from ir import (MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
@@ -35,6 +26,26 @@ from ir import (MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
                 shift_amt, op_cost)
 
 MAX_CEX_ITER = 24
+WARM_START_SEED = 0xA3615
+
+
+def _warm_tests(tests, n_inputs, width, max_points):
+    """Ajoute jusqu'à 6 points aléatoires déterministes, en gardant de la place
+    pour les contre-exemples CEGIS (marge 4). Déterministe → reproductible."""
+    warm = min(6, max(0, max_points - len(tests) - 4))
+    if warm <= 0:
+        return tests
+    rng = random.Random(WARM_START_SEED ^ width ^ (n_inputs * 97))
+    out = list(tests)
+    seen = set(out)
+    for _ in range(warm):
+        x = rng.getrandbits(width)
+        y = rng.getrandbits(width) if n_inputs == 2 else 0
+        t = (x, y)
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
 
 
 class Bz:
@@ -157,8 +168,7 @@ class Bz:
 
 
 def _bz_simd(ctx, op, a, b):
-    """Encodage SIMD 128 sans extracteurs indexés : SWAR + shifts constants
-    (miroir exact de ir_eval, vérifié contre référence par voie)."""
+    """Encodage SIMD 128 sans extracteurs indexés : SWAR + shifts constants."""
     if op == "vxor128":
         return ctx.xor(a, b)
     if op == "vadd32":
@@ -166,7 +176,7 @@ def _bz_simd(ctx, op, a, b):
                                ctx.and_(b, ctx.val(SIMD_L32))),
                        ctx.val(MASK128))
         return ctx.xor(ctx.xor(low, ctx.and_(a, ctx.val(SIMD_H32))),
-                       ctx.and_(b, ctx.val(SIMD_H32)))
+                        ctx.and_(b, ctx.val(SIMD_H32)))
     if op == "vsub32":
         nb = ctx.xor(b, ctx.val(MASK128))
         return _bz_simd(ctx, "vadd32", _bz_simd(ctx, "vadd32", a, nb),
@@ -301,7 +311,7 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
         _exactly_one(ctx, r1_sels[i])
         _exactly_one(ctx, r2_sels[i])
 
-    # ── (a) Symétrie commutative EXACTE : r1 ≤ r2 pour les op commutatifs ──
+    # (a) Symétrie commutative EXACTE : r1 ≤ r2 pour les op commutatifs.
     comm_ks = [ops_by_name[o] for o in COMMUTATIVE_ALL if o in ops_by_name]
     for i in range(m):
         cur = n_base + K + i
@@ -313,13 +323,10 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                         ctx.or_b(ctx.not_(r1_sels[i][j]),
                                  ctx.not_(r2_sels[i][l]))))
 
-    # ── (b) Ordre canonique GARDE (sonore) : r1_i ≤ r1_{i+1} seulement si
-    # reg(i) n'est lu par PERSONNE après i (modèle à code mort). Preuve :
-    # tout témoin de longueur minimale est sans code mort (sinon on retire
-    # l'instruction morte et recâble — témoin plus court, déjà cherché au
-    # tour m' < m) ; la garde est fausse sur tout programme sans code mort,
-    # donc aucun témoin minimal n'est élagué. La version SANS garde est
-    # anti-complète en SSA positionnel (cf. docstring du module). ──
+    # (b) Ordre canonique GARDE (sonore) : r1_i ≤ r1_{i+1} seulement si reg(i)
+    # n'est lu par PERSONNE après i (modèle à code mort). Tout témoin de
+    # longueur minimale est sans code mort → jamais élagué. La version SANS
+    # garde est anti-complète en SSA positionnel (cf. V15).
     def reads(k, reg):
         acc = ctx.or_b(r1_sels[k][reg], r2_sels[k][reg])
         if reg < len(r3_sels[k]):
@@ -483,7 +490,7 @@ def synthesize_with_consts(spec_prog, consts, n_inputs, max_instrs=6,
     status). cand_consts = consts + valeurs des constantes libres décodées.
     La vérification finale est l'équivalence symbolique COMPLÈTE."""
     t_start = time.time()
-    tests = list(base_tests(n_inputs, width))
+    tests = _warm_tests(base_tests(n_inputs, width), n_inputs, width, max_points)
     cex_seen = set()
     for m in range(1, max_instrs + 1):
         if cost_cap is not None and m >= cost_cap:

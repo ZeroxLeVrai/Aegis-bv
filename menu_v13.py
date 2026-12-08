@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interface interactive V13 — menu tout-en-un.
+"""Interface interactive Aegis-bv — menu tout-en-un.
 
     python menu_v13.py
 
@@ -126,26 +126,26 @@ def mode_analyze():
     print("Formats acceptés : 73, 0x9E3779B97F4A7C15, 0b1010…\n")
     v = ask_int("Nombre à analyser : ")
     b = format(v, "064b")
-    print(f"\n  décimal      : {v}")
+    print(f"\ndécimal      : {v}")
     print(f"  hexadécimal  : 0x{v:016X}")
     print(f"  binaire      : {b[:8]} {b[8:16]} {b[16:24]} {b[24:32]}")
     print(f"                 {b[32:40]} {b[40:48]} {b[48:56]} {b[56:64]}")
     pc = popcount(v)
-    print(f"\n  nombre de 1 (popcount) : {pc}")
+    print(f"\nnombre de 1 (popcount) : {pc}")
     print(f"  nombre de 0            : {64 - pc}")
     print(f"  parité (1 si impair)   : {pc & 1}")
     print(f"  bits à 1 (positions)   : {[i for i in range(64) if (v >> i) & 1]}")
     low = v & (~v + 1 & MASK)
-    print(f"\n  bit de poids faible isolé (x & -x) : {low} (0x{low:X})")
+    print(f"\nbit de poids faible isolé (x & -x) : {low} (0x{low:X})")
     print(f"  zéros à droite (trailing)          : {(low.bit_length() - 1) if v else 64}")
     print(f"  zéros à gauche (leading)           : {64 - v.bit_length() if v else 64}")
     if v:
         k = ask_int("Rotation gauche de k bits [7] : ", default=7) & 63
         rl = ((v << k) | (v >> (64 - k))) & MASK if k else v
         rr = ((v >> k) | (v << (64 - k))) & MASK if k else v
-        print(f"\n  rotation gauche de {k} : 0x{rl:016X} (popcount {popcount(rl)})")
+        print(f"\nrotation gauche de {k} : 0x{rl:016X} (popcount {popcount(rl)})")
         print(f"  rotation droite de {k} : 0x{rr:016X} (popcount {popcount(rr)})")
-    print(f"\n  x & (x - 1) supprime le bit 1 le plus bas : {v & (v - 1)}")
+    print(f"\nx & (x - 1) supprime le bit 1 le plus bas : {v & (v - 1)}")
     print(f"  inverse de tous les bits (~x)             : {~v & MASK}")
 
 
@@ -166,14 +166,14 @@ def mode_scan():
         n = 1_000_000
     counts = [popcount(v) for v in range(a, b + 1)]
     total = sum(counts)
-    print(f"\n  plage            : [{a} … {b}]  ({n} valeurs)")
+    print(f"\nplage            : [{a} … {b}]  ({n} valeurs)")
     print(f"  bits à 1 totaux  : {total}")
     print(f"  moyenne          : {total / n:.2f} bits par nombre")
     print(f"  min / max        : {min(counts)} / {max(counts)}")
     perfect = [v for v, c in zip(range(a, b + 1), counts) if c == 1]
     print(f"  puissances de 2 dans la plage : {len(perfect)}"
           + (f" → {perfect[:8]}{' …' if len(perfect) > 8 else ''}" if perfect else ""))
-    print("\n  histogramme (bits à 1 → nombre de valeurs) :")
+    print("\nhistogramme (bits à 1 → nombre de valeurs) :")
     hist = {}
     for c in counts:
         hist[c] = hist.get(c, 0) + 1
@@ -181,7 +181,7 @@ def mode_scan():
     for c in sorted(hist):
         bar = "█" * max(1, round(hist[c] * scale))
         print(f"    {c:2d} │ {bar} {hist[c]}")
-    show = input("\n  Afficher le détail (popcount de chaque nombre) ? [o/N] : ").strip().lower()
+    show = input("\nAfficher le détail (popcount de chaque nombre) ? [o/N] : ").strip().lower()
     if show == "o":
         for v, c in zip(range(a, b + 1), counts):
             print(f"    {v:>10d} (0x{v:08X}) → {c} bit(s) à 1"
@@ -264,7 +264,7 @@ def mode_scan_consts():
         n = 1024
     from concurrent.futures import ThreadPoolExecutor
 
-    print(f"\n  Recherche bornée pour {n} constantes (parallélisme contrôlé :")
+    print(f"\nRecherche bornée pour {n} constantes (parallélisme contrôlé :")
     print(f"  1 worker Rust par job, {min(5, (os.cpu_count() or 1))} jobs en parallèle)…")
     results = []
     done = 0
@@ -288,34 +288,33 @@ def mode_scan_consts():
         by_cost = {}
         for k, c in proved:
             by_cost.setdefault(c, []).append(k)
-        print("\n  COÛT CANDIDAT  ║  CONSTANTES (équivalence Bitwuzla prouvée)")
+        print("\nCOÛT CANDIDAT  ║  CONSTANTES (équivalence Bitwuzla prouvée)")
         print("  ───────────────╫──────────────────────────────────────────")
         for c in sorted(by_cost):
             ks = by_cost[c]
             head = ", ".join(str(k) for k in ks[:12])
             more = f" … (+{len(ks) - 12})" if len(ks) > 12 else ""
             print(f"   {c:2d}           ║  {head}{more}")
-        print("\n  Histogramme des coûts candidats :")
+        print("\nHistogramme des coûts candidats :")
         scale = 40 / max(len(v) for v in by_cost.values())
         for c in sorted(by_cost):
             bar = "█" * max(1, round(len(by_cost[c]) * scale))
             print(f"    coût {c} │ {bar} {len(by_cost[c])}")
     if trivial:
         heads = ", ".join(f"{k} ({st})" for k, st in trivial[:12])
-        print(f"\n  Cas triviaux : {heads}"
+        print(f"\nCas triviaux : {heads}"
               + (f" … (+{len(trivial) - 12})" if len(trivial) > 12 else ""))
     if not_found:
-        print(warn(f"\n  ⚠ {len(not_found)} constantes sans candidat dans le budget "
+        print(warn(f"\n⚠ {len(not_found)} constantes sans candidat dans le budget "
               f"(recherche incomplète ou domaine épuisé) — optimalité NON établie"))
     if rejected:
         print(warn(f"  ⚠ {len(rejected)} constantes avec candidat rejeté par Bitwuzla"))
     if proved:
         cheap = sum(1 for _, c in proved if c <= 2)
-        print(good(f"\n  ★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions"))
+        print(good(f"\n★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions"))
         print("    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)")
-    print("\n  Note : « coût candidat » signifie programme trouvé et équivalent,")
+    print("\nNote : « coût candidat » signifie programme trouvé et équivalent,")
     print("  PAS minimal — la recherche est bornée par les budgets.")
-
 
 
 # ─── Mode 4 : démo certifiée ─────────────────────────────────────────────
@@ -332,10 +331,10 @@ def mode_demo():
         except Exception as e:
             print(f"  ✗ {name} : {type(e).__name__} : {e}")
     bilan = good if ok == len(DEMOS) else warn
-    print(bilan(f"\n  ★ {ok}/{len(DEMOS)} démos réussies — livrables Optimized_*.lean"))
+    print(bilan(f"\n★ {ok}/{len(DEMOS)} démos réussies — livrables Optimized_*.lean"))
 
 
-# ─── Mode 5 : à propos ───────────────────────────────────────────────────────
+# ─── Mode 6 : à propos ───────────────────────────────────────────────────────
 
 def mode_about():
     banner("MODE 6 — À PROPOS : COMMENT ÇA MARCHE")
@@ -353,9 +352,10 @@ Chaîne de certification — un candidat n'est JAMAIS cru sur parole :
 Les étages de découverte :
   • E-graph (style egg) : réécritures algébriques, extraction min-coût.
   • Moteur Rust -O3     : recherche bornée parallèle + known-bits
-    (style google/souper).
+    (style google/souper), pool persistant + avortement précoce par lane
+    (V17 Aegis-Titan).
   • SMT Bitwuzla        : synthèse de séquences inédites jusqu'à 6
-    instructions, contrainte de coût dans le solveur.
+    instructions, contrainte de coût dans le solveur, CEGIS tiède.
 
 Chaque exécution produit un fichier Optimized.lean recompilable tel quel :
 la preuve vit dans le fichier, pas dans le programme qui l'a trouvée.
@@ -369,7 +369,7 @@ bitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.
 
 MENU = """
   ┌──────────────────────────────────────────────────────────────┐
-  │   V13 — Superoptimiseur BitVec 64 certifié Lean 4            │
+  │   Aegis-bv — Superoptimiseur BitVec certifié Lean 4            │
   ├──────────────────────────────────────────────────────────────┤
   │   1   Optimiser une fonction (superoptimiseur)               │
   │   2   Analyser un nombre (binaire, popcount, rotations…)     │
@@ -391,7 +391,7 @@ def main():
         print(MENU)
         choice = input("  Ton choix : ").strip().lower()
         if choice == "q":
-            print("\n  À bientôt — les livrables Optimized_*.lean restent valides.")
+            print("\nÀ bientôt — les livrables Optimized_*.lean restent valides.")
             return 0
         fn = MODES.get(choice)
         if fn is None:
@@ -401,12 +401,12 @@ def main():
         try:
             fn()
         except KeyboardInterrupt:
-            print("\n  ⏹ interrompu")
+            print("\n⏹ interrompu")
         except Exception as e:
-            print(bad(f"\n  ✗ erreur : {type(e).__name__} : {e}"))
-        print(f"\n  ({time.time() - t0:.1f}s)")
+            print(bad(f"\n✗ erreur : {type(e).__name__} : {e}"))
+        print(f"\n({time.time() - t0:.1f}s)")
         if not ask_restart():
-            print("\n  À bientôt — les livrables Optimized_*.lean restent valides.")
+            print("\nÀ bientôt — les livrables Optimized_*.lean restent valides.")
             return 0
 
 

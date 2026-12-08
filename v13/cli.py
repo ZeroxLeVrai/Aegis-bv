@@ -1,4 +1,4 @@
-"""V15 — Point d'entrée universel.
+"""Aegis-bv V17 — Point d'entrée universel.
 
 Exemples :
   python3 cli.py --expr "(x ^ (x & (x - 1)))" --arity 1
@@ -13,6 +13,9 @@ Codes retour : 0 livrable écrit ET re-vérifié ; 2 échec (aucun fichier Lean,
 cela ne prouve PAS l'optimalité) ; 3 incohérence de coût ; 4 re-vérification
 Lean échouée. Scan : certificats PAR BLOC (∀ entrées du bloc), l'équivalence
 du fichier entier n'est pas revendiquée.
+
+V17 : --engine-threads borne les workers Rust par appel ; le scanner le
+règle automatiquement à cpu//workers (anti-sur-souscription N×cpu).
 """
 
 import argparse
@@ -60,10 +63,10 @@ def _parse_demanded(text):
 
 def _run_scan(args):
     """--scan-file : découpe → optimisation parallèle → UNE suite Lean en lot.
-    Le livrable n'est écrit que si TOUS les théorèmes de la suite passent."""
+    Le livrable n'est écrit que si TOUS les théorèmes de la suite passent.
+    V17 : workers Rust bornés à cpu//workers (anti-sur-souscription)."""
     from frontend import scan_file
     import cache as cache_mod
-    from ir import parse_spec_ir  # noqa: F401
     t0 = time.time()
     out = args.out or "Certified_Project.lean"
     try:
@@ -72,7 +75,7 @@ def _run_scan(args):
         print(f"  ✗ scan impossible : {e}")
         return 2
     print("═" * 70)
-    print(f" V15 SCAN — {args.scan_file} : {len(blocks)} bloc(s) pur(s), "
+    print(f" Aegis-bv SCAN — {args.scan_file} : {len(blocks)} bloc(s) pur(s), "
           f"{len(skipped)} segment(s) ignoré(s)")
     print("═" * 70)
     for s in skipped:
@@ -87,15 +90,17 @@ def _run_scan(args):
                            "lean_status": "NO_ARTIFACT"}, f, indent=2)
         return 2
 
+    workers = max(1, min(4, os.cpu_count() or 1, len(blocks)))
+    per_threads = args.engine_threads or max(1, (os.cpu_count() or 1) // workers)
+
     def work(b):
         name = "blk_" + re.sub(r"[^\w]", "_", f"{b['func']}_{b['index']}")
         res = optimize(b["prog"], b["consts"], b["n_inputs"], name=name,
                        max_cost=args.max_cost, smt_instrs=args.smt_instrs,
                        use_cache=not args.no_cache, verbose=False,
-                       lean="defer", width=64)
+                       lean="defer", width=64, engine_threads=per_threads)
         return (b, name, res)
 
-    workers = max(1, min(4, os.cpu_count() or 1, len(blocks)))
     rows = []
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for b, name, res in ex.map(work, blocks):
@@ -139,7 +144,7 @@ def _run_scan(args):
         return 2
 
     out_dir = os.path.dirname(os.path.abspath(out))
-    fd, tmp = tempfile.mkstemp(prefix="v15_scan_", suffix=".lean", dir=out_dir)
+    fd, tmp = tempfile.mkstemp(prefix="v17_scan_", suffix=".lean", dir=out_dir)
     os.close(fd)
     try:
         batch, _code, dt = certify_batch(entries, tmp, timeout=900)
@@ -175,7 +180,7 @@ def _run_scan(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Superoptimiseur BitVec multi-largeur certifié Lean 4")
+        description="Aegis-bv — Superoptimiseur BitVec multi-largeur certifié Lean 4")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--expr", help='expression C-like, ex. "(x ^ (x & (x - 1)))"')
     src.add_argument("--spec", help='spec IR, ex. "sub:0,2;and:0,3;xor:0,4"')
@@ -192,6 +197,8 @@ def main(argv=None):
                     help="K constantes magiques libres synthétisées par Bitwuzla")
     ap.add_argument("--demanded", default=None,
                     help='masque demanded-bits (ex. 0xFF) ou "auto"')
+    ap.add_argument("--engine-threads", type=int, default=None,
+                    help="borne les workers Rust par appel (anti-sur-souscription)")
     ap.add_argument("--name", default=None)
     ap.add_argument("--out", default=None)
     ap.add_argument("--json", default=None, help="rapport JSON")
@@ -205,6 +212,9 @@ def main(argv=None):
             tempfile.mkdtemp(prefix="v13_cache_"), "verified_cache.json")
     if args.free_consts < 0 or args.free_consts > 4:
         print("  ✗ --free-consts doit être dans [0, 4]")
+        return 2
+    if args.engine_threads is not None and args.engine_threads < 1:
+        print("  ✗ --engine-threads doit être ≥ 1")
         return 2
 
     if args.scan_file:
@@ -240,7 +250,7 @@ def main(argv=None):
     name = args.name or _auto_name(spec_prog)
     spec_cost = prog_cost(spec_prog)
     print("═" * 70)
-    print(f" V15 — {name}  (spéculation IR coût {spec_cost}, "
+    print(f" Aegis-bv V17 — {name}  (spéculation IR coût {spec_cost}, "
           f"{n_inputs} entrée(s), BitVec {args.width})")
     print(f" constantes : {consts}")
     print("═" * 70)
@@ -248,7 +258,8 @@ def main(argv=None):
     res = optimize(spec_prog, consts, n_inputs, name=name,
                    max_cost=args.max_cost, smt_instrs=args.smt_instrs,
                    use_cache=not args.no_cache, width=args.width,
-                   free_consts=args.free_consts, demanded=demanded)
+                   free_consts=args.free_consts, demanded=demanded,
+                   engine_threads=args.engine_threads)
 
     print(f"\nstatut   : {res['status']}")
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):

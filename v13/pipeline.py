@@ -1,11 +1,15 @@
-"""V15 — Pipeline CEGIS généraliste : règles apprises + e-graph → Rust
-(demanded-bits) → SMT (constantes libres, multi-largeur) → juge Lean.
+"""Aegis-bv V17 — Pipeline CEGIS généraliste : règles apprises + e-graph →
+Rust (demanded-bits, pool persistant, avortement précoce) → SMT (constantes
+libres, multi-largeur, CEGIS tiède) → juge Lean.
 
 Aucun raccourci codé en dur : les candidats passent TOUS les oracles
 (différentiel, équivalence symbolique Bitwuzla, Lean bv_decide + audit
 d'axiomes). Le cache ne stocke que du déjà-prouvé et rejoue la preuve.
 Après une preuve Lean OK, la règle généralisée est enregistrée dans la base
 apprise (egglog-like) — l'apprentissage ne peut jamais casser la preuve.
+
+V17 : `engine_threads` borne les workers Rust par appel (anti-sur-
+souscription quand l'appelant parallélise déjà — scanner multi-blocs).
 """
 
 import random
@@ -14,7 +18,7 @@ import time
 import cache as cache_mod
 import engine
 from egraph import optimize_ir, record_rule
-from ir import (LeanConfig, MASK, SIMD_OPS, mask_for, base_tests, op_cost,
+from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits)
 from lean_judge import certify, run_lean, build_lean
@@ -63,15 +67,19 @@ def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs,
 def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
              smt_instrs=6, node_budget=60_000_000, engine_timeout=600,
              smt_time_budget=300, smt_bonus_s=5, use_cache=True, verbose=True,
-             lean="inline", width=64, free_consts=0, demanded=None):
+             lean="inline", width=64, free_consts=0, demanded=None,
+             engine_threads=None):
     """Retourne {status: PROVED|FAILED|CACHED|CANDIDATE, cost, spec_cost,
     stage, prog, consts, lean_s, seconds, width}.
 
-    width      : 8/16/32/64/128 (Rust = chemin rapide 64 uniquement).
-    free_consts: K constantes magiques symboliques côté SMT.
-    demanded   : None | int (masque) | "auto" (prog_demanded_bits de la spec).
-    lean="defer": oracles 1+2 tranchent, preuve Lean laissée à l'appelant
-    (certify_batch) — le cache n'est alimenté qu'APRÈS preuve."""
+    width          : 8/16/32/64/128 (Rust = chemin rapide 64 uniquement).
+    free_consts    : K constantes magiques symboliques côté SMT.
+    demanded       : None | int (masque) | "auto" (prog_demanded_bits spec).
+    engine_threads : borne les workers Rust (None = auto). Le scanner
+                     multi-blocs passe cpu//workers pour éviter N×cpu.
+    lean="defer"   : oracles 1+2 tranchent, preuve Lean laissée à l'appelant
+                     (certify_batch) — le cache n'est alimenté qu'APRÈS preuve.
+    """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
     fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
@@ -92,7 +100,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         return fail(f"largeur non supportée : {width}")
     if width != 128 and any(p[0] in SIMD_OPS for p in spec_prog):
         return fail("opérations SIMD réservées à width=128")
-    mask = mask_for(width)
 
     def lean_verify(code, path, arity):
         return run_lean(code, path, arity)
@@ -138,7 +145,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         prog_r, cost_r, rust_status = engine.run_engine(
             spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
             node_budget=node_budget, retry_noseen=(max_cost <= 4),
-            timeout=engine_timeout, demanded=dem)
+            timeout=engine_timeout, demanded=dem, threads=engine_threads)
         if prog_r is not None:
             log(f"étage rust : coût {cost_r}")
             candidates.append(("rust", prog_r, list(consts), cost_r))
@@ -147,7 +154,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
     elif not rust_ok:
         log(f"étage rust : ignoré (width={width} — chemin e-graph + SMT)")
 
-    # ── Étage 2 : SMT (constantes libres + largeur) ──
+    # ── Étage 2 : SMT (constantes libres + largeur + CEGIS tiède) ──
     best_known = min((c for _, _, _, c in candidates), default=None)
     smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
     if smt_cap >= 1:
@@ -226,7 +233,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6,
         cache_mod.store(fp, cache_mod.build_entry(
             name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
             best["lean"], cost=best["cost"], width=width))
-    # Apprentissage (chantier 5) : UNIQUEMENT après preuve OK — ne casse jamais.
+    # Apprentissage : UNIQUEMENT après preuve OK — ne casse jamais.
     try:
         record_rule(name, spec_prog, consts, best["prog"], best["consts"],
                     n_inputs, best["lean"], width=width)
