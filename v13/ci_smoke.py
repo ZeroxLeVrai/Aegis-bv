@@ -1,14 +1,18 @@
-"""V13 — CI smoke : découverte FROM SCRATCH (cache neuf) sur fonctions inédites,
-certifiées en Lean 4 bv_decide dans UNE suite Optimized.lean.
+"""Aegis-bv V17 — CI smoke : découverte FROM SCRATCH (cache neuf) sur
+fonctions inédites, certifiées en Lean 4 bv_decide dans UNE suite Optimized.lean.
 
-Oracle 3 en lot : UNE seule invocation Lean pour toutes les cibles (le
-démarrage de Lean est amorti), audit `#print axioms` par théorème ; repli
-portable (LeanConfig immuable) par théorème en cas d'échec.
+Oracle 3 en lot : UNE seule invocation Lean pour toutes les cibles, audit
+`#print axioms` par théorème ; repli portable (LeanConfig immuable) par
+théorème en cas d'échec.
 
 Gate : chaque cible doit être PROUVED avec un coût STRICTEMENT inférieur à la
 spec, la suite complète doit compiler et passer l'audit d'axiomes.
-Aucun raccourci codé en dur : tout passe par pipeline.optimize (e-graph +
-moteur Rust + synthèse SMT + 3 oracles).
+
+V17 :
+  - Entrées cache via cache.build_entry (spec liée) — les entrées V15 étaient
+    des dicts bruts SANS spec_prog, rejetées à chaque rejeu (lean_sha mismatch).
+  - Règles apprises isolées dans le répertoire temporaire du smoke.
+  - engine_threads borné (anti-sur-souscription : 5 cibles × tous les cœurs).
 """
 
 import json
@@ -25,8 +29,8 @@ from ir import LeanConfig, parse_spec_ir, prog_cost, prog_to_lean  # noqa: E402
 from lean_judge import build_suite, certify_batch, run_lean        # noqa: E402
 from pipeline import optimize                                      # noqa: E402
 import cache                                                       # noqa: E402
+import egraph                                                      # noqa: E402
 
-# Cibles inédites : (nom, spec IR, constantes, arité, coût attendu max)
 TARGETS = [
     ("v13_mul73",      "mul:0,4",                       [0, 1, 3, 73],       1, 4),
     ("v13_isolate",    "sub:0,2;and:0,3;xor:0,4",       [0, 1],              1, 2),
@@ -36,33 +40,35 @@ TARGETS = [
     ("v13_mul45",      "mul:0,6",                       [0, 1, 2, 3, 5, 45], 1, 4),
 ]
 
-SMOKE_DIR = tempfile.mkdtemp(prefix="v13_smoke_")
+SMOKE_DIR = tempfile.mkdtemp(prefix="v17_smoke_")
 SUITE = os.path.join(SMOKE_DIR, "Optimized.lean")
 
 
 def main():
     t0 = time.time()
     cache.clear()
-    os.environ["V13_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="v13_cache_"),
+    os.environ["V13_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="v17_cache_"),
                                            "verified_cache.json")
+    os.environ["V15_RULES"] = os.path.join(SMOKE_DIR, "learned_rules.json")
+    egraph._RULES_CACHE.update(path=None, mtime=None, rules=[])
     print("═" * 70)
-    print(" V13 SMOKE — découverte from scratch (cache neuf), juge Lean 4 en lot")
+    print(" Aegis-bv SMOKE — découverte from scratch (cache neuf), juge Lean 4 en lot")
     print("═" * 70)
 
-    # Découverte parallèle : les cibles sont indépendantes (e-graph + Rust
-    # + SMT sont des sous-processus/objets distincts par tâche) ; le juge
-    # Lean reste un unique appel en lot, ensuite, sur les candidats finaux.
+    n_workers = max(1, min(len(TARGETS), os.cpu_count() or 1))
+    per_threads = max(1, (os.cpu_count() or 1) // n_workers)
+
     def discover(target):
         name, spec_text, consts, arity, expect_cost = target
         spec = parse_spec_ir(spec_text)
         res = optimize(spec, consts, arity, name=name, max_cost=expect_cost,
                        smt_instrs=expect_cost, node_budget=40_000_000,
                        engine_timeout=420, smt_time_budget=60, smt_bonus_s=2,
-                       use_cache=True, verbose=False, lean="defer")
+                       use_cache=True, verbose=False, lean="defer",
+                       engine_threads=per_threads)
         return (name, spec_text, consts, arity, res)
 
     results = []
-    n_workers = max(1, min(len(TARGETS), os.cpu_count() or 1))
     pendings = []
     with ThreadPoolExecutor(max_workers=n_workers) as ex:
         for name, spec_text, consts, arity, res in ex.map(discover, TARGETS):
@@ -73,7 +79,6 @@ def main():
                   f"({res['seconds']}s)")
             pendings.append((name, spec_text, consts, arity, res))
 
-    # ── Oracle 3 en lot : UNE invocation Lean pour toutes les cibles ──
     entries = []
     for name, spec_text, consts, arity, res in pendings:
         if res["status"] == "CANDIDATE":
@@ -89,18 +94,16 @@ def main():
                                 arity))
     suite_status = "SKIPPED"
     batch = {}
-    suite_code = None
     if entries:
-        batch, suite_code, batch_dt = certify_batch(entries, SUITE)
+        batch, _suite_code, batch_dt = certify_batch(entries, SUITE)
         suite_status = ("OK" if all(s == "OK" for s, _, _ in batch.values())
                         else "PARTIAL")
-        print(f"\n  JUGE LEAN EN LOT ({len(entries)} théorèmes, "
+        print(f"\nJUGE LEAN EN LOT ({len(entries)} théorèmes, "
               f"{batch_dt:.1f}s) : {suite_status}")
         for name, (st, info, _dt) in batch.items():
             if st != "OK":
                 print(f"    ✗ {name} : {str(info)[:300]}")
 
-    # Repli portable par théorème (styles d'émission LeanConfig immuables)
     if suite_status == "PARTIAL":
         for (name, spec_text, consts, arity, res) in pendings:
             if batch.get(name, (None,))[0] == "OK" or res["status"] not in ("CANDIDATE", "CACHED"):
@@ -127,17 +130,24 @@ def main():
                 suite_status = "OK"
                 print(f"    ✓ {name} : repli portable OK")
 
-    # Statuts finaux + stockage cache (uniquement du déjà-prouvé)
     for i, (name, spec_text, consts, arity, res) in enumerate(pendings):
         st = batch.get(name, ("FAIL", "pas de candidat", 0.0))[0]
         ok = st == "OK" and res["cost"] is not None and res["cost"] < prog_cost(parse_spec_ir(spec_text))
         results[i]["ok"] = ok
         results[i]["status"] = "PROVED" if ok else results[i]["status"]
         if ok and res["status"] == "CANDIDATE":
-            cache.store(cache.fingerprint(parse_spec_ir(spec_text), consts, arity),
-                        {"prog": [list(p) for p in res["prog"]],
-                         "consts": res["consts"], "cost": res["cost"],
-                         "lean": res["lean"]})
+            spec = parse_spec_ir(spec_text)
+            # V17 : entrée COMPLÈTE et auto-liée — un hit futur rejoue la vraie
+            # preuve, pas une tautologie.
+            cache.store(cache.fingerprint(spec, consts, arity),
+                        cache.build_entry(name, spec, consts, res["prog"],
+                                          res["consts"], arity, res["lean"],
+                                          cost=res["cost"]))
+            try:
+                egraph.record_rule(name, spec, consts, res["prog"],
+                                   res["consts"], arity, res["lean"])
+            except Exception:
+                pass
 
     n_ok = sum(1 for r in results if r["ok"])
     print("\n" + "═" * 70)

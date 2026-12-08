@@ -11,7 +11,6 @@ v13/.cache/
 Optimized_*.lean
 Certified_Project.lean
 scan_report.json
+bench_results.json
 *.json.tmp
-v12_engine
-v12_engine.rs
 learned_rules.json

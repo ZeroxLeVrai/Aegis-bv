@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Amorce V15 pour Google Colab — UNE seule commande à coller dans une cellule :
+"""Amorce Aegis-bv V17 pour Google Colab — UNE seule commande :
 
     !curl -fsSL -o /tmp/v13boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/colab_boot.py && python /tmp/v13boot.py
 
@@ -10,10 +10,10 @@ Ce que fait l'amorce (stdlib uniquement, aucune dépendance) :
   2. Lance l'interface interactive (menu_v13.py), qui installe elle-même
      rustc, Bitwuzla et Lean 4.28.0 au premier lancement.
 
-Variables d'environnement :
-    V13_REPO_DIR — répertoire d'installation (défaut : ~/Aegis-bv)
-    V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/Aegis-bv)
-    V13_BRANCH   — branche à récupérer (défaut : main)
+Variables d'environnement (alias AEGIS_* prioritaires, V13_* conservés) :
+    AEGIS_REPO_DIR / V13_REPO_DIR — répertoire d'installation (défaut : ~/Aegis-bv)
+    AEGIS_REPO     / V13_REPO     — dépôt GitHub (défaut : ZeroxLeVrai/Aegis-bv)
+    AEGIS_BRANCH   / V13_BRANCH   — branche à récupérer (défaut : main)
 """
 
 import io
@@ -24,9 +24,11 @@ import sys
 import tarfile
 import urllib.request
 
-REPO = os.environ.get("V13_REPO", "ZeroxLeVrai/Aegis-bv")
-DIR = os.path.expanduser(os.environ.get("V13_REPO_DIR", "~/Aegis-bv"))
-BRANCH = os.environ.get("V13_BRANCH", "main")
+REPO = os.environ.get("AEGIS_REPO",
+                      os.environ.get("V13_REPO", "ZeroxLeVrai/Aegis-bv"))
+DIR = os.path.expanduser(os.environ.get(
+    "AEGIS_REPO_DIR", os.environ.get("V13_REPO_DIR", "~/Aegis-bv")))
+BRANCH = os.environ.get("AEGIS_BRANCH", os.environ.get("V13_BRANCH", "main"))
 
 
 def have_repo(path=DIR):
@@ -39,11 +41,22 @@ def _git(*args):
 
 
 def _safe_extract(tf, dest):
-    """Extraction tar durcie (PEP 706) : filtre 'data' si disponible."""
+    """Extraction tar durcie : filtre 'data' (PEP 706) si disponible ;
+    sinon validation manuelle des membres (pas de chemin absolu, pas de
+    traversal, pas de liens) AVANT extraction."""
     try:
         tf.extractall(dest, filter="data")
+        return
     except TypeError:
-        tf.extractall(dest)
+        pass
+    root = os.path.realpath(dest)
+    for m in tf.getmembers():
+        target = os.path.realpath(os.path.join(dest, m.name))
+        if target != root and not target.startswith(root + os.sep):
+            raise RuntimeError(f"archive tar malveillante : {m.name!r}")
+        if m.issym() or m.islnk():
+            raise RuntimeError(f"lien refusé dans l'archive : {m.name!r}")
+    tf.extractall(dest)
 
 
 def ensure_repo(path=DIR):
@@ -79,7 +92,7 @@ def ensure_repo(path=DIR):
 
 def main():
     print("═" * 66)
-    print(" V15 — Superoptimiseur certifié Lean 4 · amorce Colab")
+    print(" Aegis-bv V17 — Superoptimiseur certifié Lean 4 · amorce Colab")
     print("═" * 66)
     try:
         path, how = ensure_repo()

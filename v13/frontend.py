@@ -1,22 +1,26 @@
-"""V15 — Frontends universels : expressions C-like, WAT, LLVM IR + SCANNER
-multi-blocs sur fichiers complets.
+"""Aegis-bv V17 — Frontends universels : expressions C-like, WAT, LLVM IR +
+SCANNER multi-blocs sur fichiers complets.
 
 SOUS-ENSEMBLES STRICTS — chaque frontend refuse explicitement tout ce qu'il
 ne modélise pas ; il ne transforme jamais silencieusement une entrée.
 
-Nouveautés V15 :
-  • WAT : i64.eq / i64.lt_u / i64.lt_s (→ icmpeq/ult/slt, résultat 0/1 en i64,
-    extension documentée du sous-ensemble) et `select` (ordre WASM :
+CORRECTIF CRITIQUE V17 (régression V15 du bug V13.2) : les quantités de shift
+LLVM étaient collectées en passe 2 (const_reg(amt) APRÈS allocation des
+temporaires) — une constante tardive décalait les registres déjà alloués.
+Exemple : `%a = add i64 %x, 1` puis `%b = shl i64 %a, 3` faisait pointer %a
+sur la constante 3 (vérifié : 255/256 sorties fausses). TOUTES les constantes
+(y compris les amts de shift) sont désormais collectées en passe 1, AVANT
+toute allocation. Test de régression dédié dans tests/test_v17_regressions.py.
+
+Autres nouveautés :
+  • Fermeture des fonctions .ll détectée par regex multiligne (accolade
+    fermante indentée tolérée) au lieu d'un find("\n}") fragile.
+  • WAT : i64.eq / i64.lt_u / i64.lt_s + select (ordre WASM :
     (select a b c) = c≠0 ? a : b → IR select(r1=c, r2=a, r3=b)).
-  • LLVM : `icmp eq/ult/slt i64` (produit i1, typage suivi) et
-    `select i1 %c, i64 a, i64 b` (condition obligatoirement i1 issue d'un
-    icmp du même bloc). nuw/nsw/exact, phi, br, call, load/store : refusés.
-  • scan_ll_blocks / scan_wat_blocks / scan_file : découpe un fichier COMPLET
-    (plusieurs fonctions, boucles, load/store) en sous-graphes purs. Chaque
-    segment droit pur est reconstruit en mini-fonction `define i64` puis
-    repassé dans parse_ll/parse_wat — TOUTE la validation V13 est réutilisée,
-    aucun raccourci. Les certificats sont PAR BLOC (∀ entrées du bloc) ;
-    l'équivalence du fichier entier n'est PAS revendiquée (rapport honnête).
+  • LLVM : icmp eq/ult/slt (i1 typé suivi) + select i1.
+  • Scanner multi-blocs : mini-fonctions repassées dans parse_ll/parse_wat
+    (validation intégrale réutilisée). Certificats PAR BLOC ; l'équivalence
+    du fichier entier n'est PAS revendiquée.
 
 Références : wasmtime (sémantique WASM), alive2 (LLVM wrapping/poison),
 google/souper (extraction de coupes pures), regehr/minotaur (slices).
@@ -175,7 +179,7 @@ def _linearize(tree, consts, arity, width=64):
                 collect(k)
 
     collect(tree)
-    prog, memo = [], []
+    prog = []
     memo = {}
 
     def const_reg(v):
@@ -390,18 +394,26 @@ _LL_SELECT_RE = re.compile(
 _LL_RET_RE = re.compile(r"^ret\s+i64\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_DEFINE_RE = re.compile(r"define\s+i64\s+@([\w.]+)\s*\(([^)]*)\)\s*\{")
 _LL_PARAM_RE = re.compile(r"^i64\s+%([\w.]+)$")
+_LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
                  "getelementptr", "load ", "store ", "zext", "sext",
                  "trunc", "alloca", "nuw", "nsw", "exact")
 
 
+def _ll_close_brace(text, open_brace):
+    """Accolade fermante : regex multiligne (indentation tolérée), repli find."""
+    m = _LL_CLOSE_RE.search(text, open_brace + 1)
+    if m:
+        return m.start()
+    return text.find("}", open_brace + 1)
+
+
 def parse_ll(text):
     """UNE fonction, SSA linéaire mono-bloc → (prog, consts, n_inputs).
-    icmp (i1 typé) et select acceptés ; le type i1 est suivi : une condition
-    select doit être un i1 issu d'un icmp, un ret i64 ne peut pas viser un i1.
-    Deux passes : TOUTES les constantes collectées AVANT toute allocation
-    (correctif V13.2 préservé). Slicing arrière depuis `ret i64`."""
+    icmp (i1 typé) et select acceptés. Deux passes : TOUTES les constantes
+    (y compris les quantités de shift — correctif V17) collectées AVANT toute
+    allocation. Slicing arrière depuis `ret i64`."""
     if len(_LL_DEFINE_RE.findall(text)) != 1:
         raise ValueError("le frontend LLVM exige exactement une fonction "
                          "define i64 @ ... (ou utiliser --scan-file)")
@@ -412,9 +424,7 @@ def parse_ll(text):
 
     mdef = _LL_DEFINE_RE.search(text)
     open_brace = text.index("{", mdef.start())
-    close_brace = text.find("\n}", open_brace)
-    if close_brace < 0:
-        close_brace = text.find("}", open_brace)
+    close_brace = _ll_close_brace(text, open_brace)
     if close_brace < 0:
         raise ValueError("fonction LLVM non fermée")
     body = text[open_brace + 1:close_brace]
@@ -478,6 +488,9 @@ def parse_ll(text):
                 if amt < 0 or amt >= 64:
                     raise ValueError(f"shift LLVM hors plage ({amt}) : "
                                      "sémantique poison, refus")
+                # CORRECTIF V17 : la quantité de shift est une constante du
+                # pool FINAL — collectée en passe 1, jamais en passe 2.
+                const_reg(amt)
             require_i64(s1, c1, f"%{dst}")
             if ir_op not in SHIFTS:
                 require_i64(s2, c2, f"%{dst}")
@@ -585,13 +598,12 @@ _LL_ANY_DEF_RE = re.compile(r"^%([\w.]+)\s*=")
 
 
 def _ll_func_bodies(text):
-    """(name, params_str, body) par fonction define i64 (accolade fermante)."""
+    """(name, params_str, body) par fonction define i64 (accolade fermante
+    détectée par regex multiligne — indentation tolérée, V17)."""
     out = []
     for m in _LL_DEFINE_RE.finditer(text):
         ob = text.index("{", m.start())
-        cb = text.find("\n}", ob)
-        if cb < 0:
-            cb = text.find("}", ob)
+        cb = _ll_close_brace(text, ob)
         if cb < 0:
             continue
         out.append((m.group(1), m.group(2), text[ob + 1:cb]))

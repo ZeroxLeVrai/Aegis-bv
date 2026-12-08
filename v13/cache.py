@@ -1,21 +1,28 @@
-"""V15 — Cache persistant content-addressed, multi-largeur.
+"""Aegis-bv V17 — Cache persistant content-addressed, multi-largeur, thread-safe.
 
 Une entrée ne contient QUE des résultats déjà certifiés Lean ; un hit rejoue
 la preuve reconstruite depuis (prog, consts, width) — jamais le texte stocké
 aveuglément (lean_sha). Versions de sémantique / modèle de coût indexées.
 Le chemin width=64 produit une sérialisation canonique IDENTIQUE à la V13.
+
+V16 : verrou réentrant autour des lectures-modifications-écritures.
+V17 : `_invalidate` RECHARGE le JSON frais sous verrou (l'ancien reject()
+écrivait un snapshot périmé → pouvait écraser un store concurrent).
 """
 
 import hashlib
 import json
 import os
 import tempfile
+import threading
 
 from ir import (ICMPS, MASK, OPS, SHIFTS, SELECT, SIMD_OPS, mask_for,
                 shift_amt, op_cost, prog_cost, prog_to_lean)
 
 IR_SEMANTICS_VERSION = "v15-ir-sem-2"
 COST_MODEL_VERSION = "v13-unit-mul5-v1"
+
+_IO_LOCK = threading.RLock()
 
 
 def _cache_path():
@@ -103,9 +110,12 @@ def _store(data):
             pass
 
 
-def _invalidate(data, fp):
-    data.pop(fp, None)
-    _store(data)
+def _invalidate(fp):
+    # V17 : recharge frais sous verrou (pas de snapshot périmé).
+    with _IO_LOCK:
+        data = _load()
+        data.pop(fp, None)
+        _store(data)
 
 
 def build_entry(name, spec_prog, spec_consts, cand_prog, cand_consts, n_inputs,
@@ -131,13 +141,14 @@ def build_entry(name, spec_prog, spec_consts, cand_prog, cand_consts, n_inputs,
 def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn):
     """Retourne l'entrée si TOUT est cohérent et que la preuve re-passe,
     sinon None (entrée invalidée). La preuve rejouée est RECONSTRUITE."""
-    data = _load()
+    with _IO_LOCK:
+        data = _load()
     entry = data.get(fp)
     if not entry:
         return None
 
     def reject():
-        _invalidate(data, fp)
+        _invalidate(fp)
         return None
 
     if (entry.get("ir_semantics_version") != IR_SEMANTICS_VERSION
@@ -188,23 +199,25 @@ def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn):
 
 
 def store(fp, entry):
-    data = _load()
-    if "ir_semantics_version" not in entry:
-        entry = dict(entry, ir_semantics_version=IR_SEMANTICS_VERSION,
-                     cost_model_version=COST_MODEL_VERSION,
-                     lean_sha=hashlib.sha256(entry.get("lean", "").encode()).hexdigest(),
-                     proof_status=entry.get("proof_status", "LEAN_OK"),
-                     width=entry.get("width", 64))
-    data[fp] = entry
-    _store(data)
+    with _IO_LOCK:
+        data = _load()
+        if "ir_semantics_version" not in entry:
+            entry = dict(entry, ir_semantics_version=IR_SEMANTICS_VERSION,
+                         cost_model_version=COST_MODEL_VERSION,
+                         lean_sha=hashlib.sha256(entry.get("lean", "").encode()).hexdigest(),
+                         proof_status=entry.get("proof_status", "LEAN_OK"),
+                         width=entry.get("width", 64))
+        data[fp] = entry
+        _store(data)
 
 
 def clear():
-    path = _cache_path()
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    with _IO_LOCK:
+        path = _cache_path()
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def stats():
