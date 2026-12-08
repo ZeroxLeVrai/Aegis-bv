@@ -149,7 +149,8 @@ class TestStoreAutoVersioning(CacheCase):
                "cost": prog_cost(CAND), "lean": raw_lean,
                "n_inputs": self.n, "spec_prog": [list(p) for p in SPEC],
                "spec_consts": self.spec_consts}
-        fp = cache_mod.fingerprint(SPEC, self.spec_consts, self.n) + "_raw"
+        # Contrat V19 : le fp est l'empreinte de la spec reçue (plus de clé libre).
+        fp = cache_mod.fingerprint(SPEC, self.spec_consts, self.n)
         cache_mod.store(fp, raw)
         got = cache_mod.lookup(fp, "raw", SPEC, self.spec_consts, self.n,
                                ok_verify)

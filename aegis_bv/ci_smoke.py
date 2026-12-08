@@ -29,9 +29,10 @@ SUITE = os.path.join(SMOKE_DIR, "Optimized.lean")
 
 def main():
     t0 = time.time()
-    cache.clear()
-    os.environ["AEGIS_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="aegis_cache_"), "verified_cache.json")
+    # Isoler les états mutables AVANT le premier accès cache/règles.
+    os.environ["AEGIS_CACHE"] = os.path.join(SMOKE_DIR, "verified_cache.json")
     os.environ["AEGIS_RULES"] = os.path.join(SMOKE_DIR, "learned_rules.json")
+    cache.clear()
     egraph._RULES_CACHE.update(path=None, mtime=None, rules=[])
     print("═" * 70)
     print(" Aegis-bv SMOKE — découverte from scratch, juge Lean 4 en lot")

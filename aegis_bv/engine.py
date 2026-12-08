@@ -13,6 +13,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -52,14 +53,34 @@ def compile_engine(force=False, rustc="rustc"):
                 if f.read().strip() == fp:
                     return ENGINE_BIN
         t0 = time.time()
-        r = subprocess.run([rustc, *COMPILE_FLAGS, "-o", ENGINE_BIN, ENGINE_RS],
-                           capture_output=True, text=True, timeout=900)
-        if r.returncode != 0:
-            raise RuntimeError("Compilation du moteur Aegis-bv échouée :\n"
-                               + r.stderr[-3000:])
-        with open(stamp, "w") as f:
-            f.write(fp)
-        print(f"  ▸ Moteur Rust Aegis-bv V18-Apex compilé "
+        # P1-E : compilation atomique — un échec rustc ne tronque ni le
+        # binaire existant ni le stamp ; os.replace() uniquement après succès.
+        fd, tmp_bin = tempfile.mkstemp(prefix="aegis_engine.", dir=BUILD_DIR)
+        os.close(fd)
+        os.remove(tmp_bin)
+        tmp_stamp = None
+        try:
+            r = subprocess.run([rustc, *COMPILE_FLAGS, "-o", tmp_bin, ENGINE_RS],
+                               capture_output=True, text=True, timeout=900)
+            if r.returncode != 0:
+                raise RuntimeError("Compilation du moteur Aegis-bv échouée :\n"
+                                   + r.stderr[-3000:])
+            os.replace(tmp_bin, ENGINE_BIN)
+            fd2, tmp_stamp = tempfile.mkstemp(prefix="engine.stamp.", dir=BUILD_DIR)
+            with os.fdopen(fd2, "w") as f:
+                f.write(fp)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_stamp, stamp)
+            tmp_stamp = None
+        finally:
+            for leftover in (tmp_bin, tmp_stamp):
+                if leftover and os.path.exists(leftover):
+                    try:
+                        os.remove(leftover)
+                    except OSError:
+                        pass
+        print(f"  ▸ Moteur Rust Aegis-bv compilé "
               f"({time.time() - t0:.1f}s, -O3+LTO fat, native, panic=abort)")
         return ENGINE_BIN
 

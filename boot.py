@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 
 REPO = os.environ.get("AEGIS_REPO", os.environ.get("V13_REPO", "ZeroxLeVrai/Aegis-bv"))
@@ -29,43 +30,86 @@ def _git(*args):
 
 
 def _safe_extract(tf, dest):
-    try:
-        tf.extractall(dest, filter="data"); return
-    except TypeError:
-        pass
     root = os.path.realpath(dest)
-    for m in tf.getmembers():
-        target = os.path.realpath(os.path.join(dest, m.name))
+    for member in tf.getmembers():
+        name = member.name.replace("\\", "/")
+        if name.startswith("/") or ".." in name.split("/"):
+            raise RuntimeError(f"chemin refusé dans l'archive : {member.name!r}")
+        target = os.path.realpath(os.path.join(dest, member.name))
         if target != root and not target.startswith(root + os.sep):
-            raise RuntimeError(f"archive tar malveillante : {m.name!r}")
-        if m.issym() or m.islnk():
-            raise RuntimeError(f"lien refusé dans l'archive : {m.name!r}")
+            raise RuntimeError(f"archive tar hors destination : {member.name!r}")
+        if member.issym() or member.islnk() or member.isdev():
+            raise RuntimeError(f"type de membre refusé : {member.name!r}")
     tf.extractall(dest)
 
 
+def _install_staged(path, staged_repo):
+    """Installe par rename et conserve l'ancien chemin en .previous."""
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    if os.path.islink(path):
+        raise RuntimeError(f"refus d'écraser un lien symbolique : {path}")
+    backup = None
+    if os.path.lexists(path):
+        backup = path + ".previous"
+        if os.path.lexists(backup):
+            raise RuntimeError(
+                f"sauvegarde déjà présente : {backup}; aucune donnée écrasée")
+        os.replace(path, backup)
+    try:
+        os.replace(staged_repo, path)
+    except BaseException:
+        if backup and os.path.lexists(backup) and not os.path.lexists(path):
+            os.replace(backup, path)
+        raise
+    return backup
+
+
 def ensure_repo(path=DIR):
+    if os.path.islink(path):
+        raise RuntimeError(f"chemin du dépôt est un lien symbolique : {path}")
     if have_repo(path):
         r = _git("-C", path, "pull", "--ff-only", "-q")
         if r.returncode == 0:
             return path, "git pull"
-        print("  ⚠ mise à jour git impossible — nouvelle récupération…")
-        shutil.rmtree(path, ignore_errors=True)
-    if shutil.which("git") is not None:
-        r = _git("clone", "-q", "--depth", "1", f"https://github.com/{REPO}.git", path)
-        if r.returncode == 0 and have_repo(path):
-            return path, "git clone"
-    url = f"https://codeload.github.com/{REPO}/tar.gz/refs/heads/{BRANCH}"
-    tmp = path + ".tmp"
-    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
-    with urllib.request.urlopen(url, timeout=180) as resp:
-        with tarfile.open(fileobj=io.BytesIO(resp.read()), mode="r:gz") as tf:
-            _safe_extract(tf, tmp)
-    inner = os.path.join(tmp, os.listdir(tmp)[0])
-    shutil.rmtree(path, ignore_errors=True); shutil.move(inner, path)
-    shutil.rmtree(tmp, ignore_errors=True)
-    if not have_repo(path):
-        raise RuntimeError("récupération du dépôt impossible")
-    return path, "archive tar.gz"
+        print("  ⚠ git pull impossible — checkout existant conservé.")
+        return path, "git pull failed; checkout preserved"
+
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    stage_root = tempfile.mkdtemp(prefix=".aegis-bv-stage-", dir=parent)
+    try:
+        if shutil.which("git") is not None:
+            clone_dir = os.path.join(stage_root, "clone")
+            r = _git("clone", "-q", "--depth", "1", "--branch", BRANCH,
+                     f"https://github.com/{REPO}.git", clone_dir)
+            if r.returncode == 0 and have_repo(clone_dir):
+                backup = _install_staged(path, clone_dir)
+                how = "git clone"
+                if backup:
+                    how += f" (ancien dépôt conservé : {backup})"
+                return path, how
+
+        archive_dir = os.path.join(stage_root, "archive")
+        os.makedirs(archive_dir)
+        url = f"https://codeload.github.com/{REPO}/tar.gz/refs/heads/{BRANCH}"
+        with urllib.request.urlopen(url, timeout=180) as resp:
+            with tarfile.open(fileobj=io.BytesIO(resp.read()), mode="r:gz") as tf:
+                _safe_extract(tf, archive_dir)
+
+        entries = os.listdir(archive_dir)
+        if len(entries) != 1:
+            raise RuntimeError("archive inattendue : racine non unique")
+        inner = os.path.join(archive_dir, entries[0])
+        if not os.path.isdir(inner) or not have_repo(inner):
+            raise RuntimeError("archive invalide : point d'entrée absent")
+        backup = _install_staged(path, inner)
+        how = "archive tar.gz"
+        if backup:
+            how += f" (ancien dépôt conservé : {backup})"
+        return path, how
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
 
 
 def main():

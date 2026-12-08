@@ -96,7 +96,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         return run_lean(code, path, arity)
 
     if use_cache:
-        entry = cache_mod.lookup(fp, name, spec_prog, consts, n_inputs, lean_verify)
+        entry = cache_mod.lookup(fp, name, spec_prog, consts, n_inputs, lean_verify,
+                                 width=width)
         if entry is not None:
             log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en "
                 f"{entry.get('replay_s', '?')}s")
