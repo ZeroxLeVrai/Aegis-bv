@@ -31,9 +31,10 @@ jobs:
             curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          lean --version
+          "$HOME/.elan/bin/lean" --version
       - name: Sondes bv_decide
         run: |
+          export PATH="$HOME/.elan/bin:$PATH"
           mkdir -p /tmp/diag
           python3 - <<'PYEOF'
           import os
