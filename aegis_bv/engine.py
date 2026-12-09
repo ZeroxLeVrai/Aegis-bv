@@ -36,8 +36,16 @@ def _flags_fingerprint():
 
 
 def _src_fingerprint():
-    with open(ENGINE_RS, "rb") as f:
-        src = hashlib.sha256(f.read()).hexdigest()[:16]
+    # V21.2b : hacher TOUS les .rs du paquet (kb_ext.rs / engine_word.rs sont
+    # include!-és par engine.rs — un include! modifié DOIT recompiler).
+    h = hashlib.sha256()
+    for name in sorted(os.listdir(V13_DIR)):
+        if name.endswith(".rs"):
+            with open(os.path.join(V13_DIR, name), "rb") as f:
+                h.update(name.encode())
+                h.update(b"\x00")
+                h.update(f.read())
+    src = h.hexdigest()[:16]
     return src + "-" + _flags_fingerprint()
 
 
@@ -89,7 +97,7 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
                node_budget=120_000_000, retry_noseen=True, timeout=900,
                engine_bin=None, dedup="candidate_only", threads=None,
                demanded=None, seen_bits=None,
-               endgame=None, two_waves=None, granular=None):
+               endgame=None, two_waves=None, granular=None, width=None):
     """Lance la recherche. Retourne (prog | None, cost, status).
 
     demanded   : masque u64 (Demanded-Bits) ou None — garde sonore côté Rust.
@@ -112,6 +120,9 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
             "--max-cost", str(max_cost),
             "--node-budget", str(node_budget),
             "--dedup", dedup]
+    # V21.2b : chemin multi-largeur (8/16/32/128) — dispatch côté moteur.
+    if width is not None and width != 64:
+        args += ["--width", str(width)]
     if threads is not None:
         args += ["--threads", str(threads)]
     if demanded is not None:
@@ -165,6 +176,61 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
     if cost is not None and actual != cost:
         return (None, 0, "ERROR")
     return (prog, actual, status if status != "ERROR" else "FOUND")
+
+
+def run_const_mul(target, width=64, max_ops=4, node_budget=2_000_000,
+                  timeout=60, engine_bin=None):
+    """V21.1 — BFS const-mul natif. Retourne (chain | None, status).
+
+    chain = tuple d'étapes ("add"|"sub"|"shl", vi, vj, a), format IDENTIQUE
+    à const_mul._shortest_chain. Fail-closed : toute sortie incohérente →
+    (None, "ERROR") ; l'appelant retombe alors sur le BFS Python pur.
+    """
+    if width not in (8, 16, 32, 64):
+        return (None, "INVALID_SPEC")
+    if engine_bin is None:
+        engine_bin = compile_engine()
+    m = (1 << width) - 1
+    args = [engine_bin, "--const-mul",
+            "--target", str(target & m),
+            "--width", str(width),
+            "--max-ops", str(max_ops),
+            "--node-budget", str(node_budget)]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return (None, "TIMEOUT")
+    except OSError:
+        return (None, "ERROR")
+    status = "ERROR"
+    steps = []
+    length = None
+    for line in (r.stdout or "").splitlines():
+        parts = line.split()
+        if line.startswith("STATUS "):
+            status = line[7:].strip()
+        elif len(parts) == 5 and parts[0] == "CM_STEP":
+            if parts[1] not in ("add", "sub", "shl"):
+                return (None, "ERROR")
+            try:
+                vi, vj, a = int(parts[2]), int(parts[3]), int(parts[4])
+            except ValueError:
+                return (None, "ERROR")
+            steps.append((parts[1], vi, vj, a))
+        elif line.startswith("CM_LEN "):
+            try:
+                length = int(line[7:].strip())
+            except ValueError:
+                length = None
+    if r.returncode != 0:
+        return (None, status if status != "ERROR" else "ERROR")
+    if status != "FOUND":
+        return (None, status)
+    if not steps or (length is not None and len(steps) != length):
+        return (None, "ERROR")
+    if len(steps) > max_ops:
+        return (None, "ERROR")
+    return (tuple(steps), "FOUND")
 
 
 def main(argv):

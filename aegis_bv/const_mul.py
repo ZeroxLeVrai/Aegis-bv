@@ -18,6 +18,9 @@ registres), chaque instruction ajoute un registre `vi+vj`, `vi-vj` ou
 étages rust/SMT restent disponibles) — aucune promesse de complétude.
 """
 
+import os
+import shutil
+
 from ir import MASK, OP_COST, ir_eval, prog_cost, prog_on_tests
 
 CHAIN_MAX_OPS = 4          # strictement moins cher que mul (coût 5)
@@ -132,28 +135,39 @@ def _shortest_chain(target, width, max_ops=CHAIN_MAX_OPS,
     return None
 
 
-def synthesize(spec_prog, consts, n_inputs, width=64):
-    """Retourne (prog, consts, cost) équivalent à `x * C` via chaîne
-    add/sub/shl, ou None si aucun gain strict. Le programme émis est SSA
-    (dest = n_base + i, opérandes < dest) et se termine par le registre
-    contenant `x * C`."""
-    hit = _mul_const_of_spec(spec_prog, consts, n_inputs, width)
-    if hit is None:
-        return None
-    rx, target = hit
-    m = MASK if width == 64 else (1 << width) - 1
-    target &= m  # x·C ≡ x·(C mod 2^w) — la chaîne travaille modulo 2^w
-    chain = _shortest_chain(target, width)
-    if chain is None or len(chain) >= OP_COST["mul"]:
-        return None
+def _chain_for(target, width):
+    """V21.1 : chaîne via BFS Rust natif si disponible, repli Python pur.
 
+    Le moteur ne produit JAMAIS d'IR : uniquement des étapes par valeur,
+    rejouées ci-dessous puis re-vérifiées par les oracles du pipeline.
+    """
+    if os.environ.get("AEGIS_CONST_MUL_PY") != "1":
+        try:
+            import engine
+            if shutil.which("rustc") is not None or os.path.exists(engine.ENGINE_BIN):
+                chain, _status = engine.run_const_mul(
+                    target, width=width, max_ops=CHAIN_MAX_OPS)
+                if chain is not None:
+                    return chain
+        except Exception:
+            pass
+    return _shortest_chain(target, width)
+
+
+def _replay_chain(chain, rx, n_inputs, width):
+    """Rejoue une chaîne indexée par VALEUR en IR SSA (logique V20 intacte).
+
+    Lève KeyError si une étape référence un coefficient absent (fail-closed).
+    Retourne (prog, cconsts, dernier_coefficient).
+    """
+    m = MASK if width == 64 else (1 << width) - 1
     amounts = sorted({step[3] & (width - 1) for step in chain if step[0] == "shl"})
     cconsts = list(amounts)
     amt_reg = {a: n_inputs + k for k, a in enumerate(amounts)}
     n_base = n_inputs + len(cconsts)
-    m = MASK if width == 64 else (1 << width) - 1
-    coef_reg = {1 & m: rx}  # coefficient 1 → registre de x
+    coef_reg = {1 & m: rx}
     prog = []
+    last = 1 & m
     for k, (kind, vi, vj, a) in enumerate(chain):
         dest = n_base + k
         if kind == "shl":
@@ -162,10 +176,40 @@ def synthesize(spec_prog, consts, n_inputs, width=64):
         elif kind == "add":
             prog.append(("add", coef_reg[vi], coef_reg[vj], 0, 0))
             v = (vi + vj) & m
-        else:
+        elif kind == "sub":
             prog.append(("sub", coef_reg[vi], coef_reg[vj], 0, 0))
             v = (vi - vj) & m
+        else:
+            raise ValueError(f"étape inconnue : {kind!r}")
         coef_reg[v] = dest
+        last = v
+    return prog, cconsts, last
+
+
+def synthesize(spec_prog, consts, n_inputs, width=64):
+    """Retourne (prog, consts, cost) équivalent à `x * C` via chaîne
+    add/sub/shl, ou None si aucun gain strict. V21.1 : chaîne Rust native
+    si disponible, repli Python ; replay unique ; garde last == target.
+    Le programme émis est SSA (dest = n_base + i, opérandes < dest) et se
+    termine par le registre contenant `x * C`."""
+    hit = _mul_const_of_spec(spec_prog, consts, n_inputs, width)
+    if hit is None:
+        return None
+    rx, target = hit
+    m = MASK if width == 64 else (1 << width) - 1
+    target &= m  # x·C ≡ x·(C mod 2^w)
+    chain = _chain_for(target, width)
+    if chain is None or len(chain) >= OP_COST["mul"]:
+        return None
+    try:
+        prog, cconsts, last = _replay_chain(chain, rx, n_inputs, width)
+    except (KeyError, ValueError):
+        chain = _shortest_chain(target, width)
+        if chain is None or len(chain) >= OP_COST["mul"]:
+            return None
+        prog, cconsts, last = _replay_chain(chain, rx, n_inputs, width)
+    if last != target:
+        return None
     return prog, cconsts, prog_cost(prog)
 
 

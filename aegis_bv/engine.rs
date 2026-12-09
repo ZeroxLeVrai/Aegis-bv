@@ -40,6 +40,10 @@ use std::env;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
+// V21.2b : modules inclus (kb_ext = raffinement known-bits sonore ;
+// engine_word = chemin multi-largeur monomorphisé 8/16/32/128).
+include!("kb_ext.rs");
+include!("engine_word.rs");
 
 const N_TESTS: usize = 176;
 const N_BASE_TESTS: usize = 16;
@@ -254,7 +258,7 @@ fn kb_shift(op: Op, z1: u64, o1: u64, amt: u32) -> (u64, u64) {
                    else { ((z1 << amt) | ((1u64 << amt) - 1), o1 << amt) },
         Op::Lshr => if amt == 0 { (z1, o1) }
                     else { ((z1 >> amt) | (((1u64 << amt) - 1) << (64 - amt)), o1 >> amt) },
-        Op::Ashr => (0, 0),
+        Op::Ashr => kb_ashr_refine(z1, o1, amt),
         _ => (z1.rotate_left(amt), o1.rotate_left(amt)),
     }
 }
@@ -263,6 +267,7 @@ fn kb_shift(op: Op, z1: u64, o1: u64, amt: u32) -> (u64, u64) {
 fn kb_op(op: Op, kz: &[u64; MAX_REG], ko: &[u64; MAX_REG],
          r1: usize, r2: usize, r3: usize) -> (u64, u64) {
     let z1 = kz[r1]; let o1 = ko[r1]; let z2 = kz[r2]; let o2 = ko[r2];
+    if let Some(r) = kb_refine(op, kz, ko, r1, r2, r3) { return r; }
     match op {
         Op::And => (z1 | z2, o1 & o2),
         Op::Or => (z1 & z2, o1 | o2),
@@ -927,8 +932,174 @@ fn parse_u64(s: &str) -> u64 {
     } else { s.parse::<u64>().unwrap_or(0) }
 }
 
+
+// ── V21.1 chantier 1 : BFS const-mul natif (portage de _shortest_chain) ──
+// Ce mode ne produit JAMAIS d'IR : il émet une chaîne d'étapes indexées par
+// VALEUR de coefficient ; le replay Python (const_mul.py) est l'unique
+// constructeur du programme, puis les oracles re-vérifient (fail-closed).
+// Ordre d'exploration IDENTIQUE au BFS Python (chaînes identiques à budget égal).
+
+#[derive(Clone, Copy)]
+struct CmStep { kind: u8, vi: u64, vj: u64, a: u32 } // 0=add, 1=sub, 2=shl
+
+struct CmNode { parent: usize, step: CmStep, state: Vec<u64>, key: Vec<u64> }
+
+fn cm_rebuild(nodes: &[CmNode], last_parent: usize, final_step: CmStep) -> Vec<CmStep> {
+    let mut steps = vec![final_step];
+    let mut cur = last_parent;
+    while nodes[cur].parent != usize::MAX {
+        steps.push(nodes[cur].step);
+        cur = nodes[cur].parent;
+    }
+    steps.reverse();
+    steps
+}
+
+// Retourne false UNIQUEMENT si le budget de nœuds est dépassé (abort global,
+// comme le `return None` Python). Les doublons et clés déjà vus sont gratuits.
+fn cm_push(v: u64, nid: usize, step: CmStep,
+           best: &mut HashMap<Vec<u64>, usize>,
+           nodes: &mut Vec<CmNode>, nxt: &mut Vec<usize>,
+           consumed: &mut u64, node_budget: u64) -> bool {
+    let (mut key, mut state) = {
+        let node = &nodes[nid];
+        if node.key.binary_search(&v).is_ok() { return true; }
+        (node.key.clone(), node.state.clone())
+    };
+    let pos = key.binary_search(&v).unwrap_err();
+    key.insert(pos, v);
+    if best.contains_key(&key) { return true; }
+    *consumed += 1;
+    if *consumed > node_budget { return false; }
+    state.push(v);
+    let id = nodes.len();
+    best.insert(key.clone(), id);
+    nodes.push(CmNode { parent: nid, step, state, key });
+    nxt.push(id);
+    true
+}
+
+fn cm_chain(target: u64, width: u32, max_ops: usize, node_budget: u64)
+    -> (Option<Vec<CmStep>>, u64, &'static str)
+{
+    let m: u64 = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    let target = target & m;
+    if target == 0 || target == 1 { return (None, 0, "NO_CHAIN"); }
+    let start = vec![1u64 & m];
+    let mut best: HashMap<Vec<u64>, usize> = HashMap::new();
+    best.insert(start.clone(), 0);
+    let mut nodes: Vec<CmNode> = vec![CmNode {
+        parent: usize::MAX,
+        step: CmStep { kind: 0, vi: 0, vj: 0, a: 0 },
+        state: start.clone(),
+        key: start.clone(),
+    }];
+    let mut frontier: Vec<usize> = vec![0];
+    let mut consumed: u64 = 0;
+    let shifts: Vec<u32> = (1..width).collect();
+    for _depth in 1..=max_ops {
+        let mut nxt: Vec<usize> = Vec::new();
+        for fi in 0..frontier.len() {
+            let nid = frontier[fi];
+            let state = nodes[nid].state.clone();
+            let n = state.len();
+            for i in 0..n {
+                let vi = state[i];
+                for j in 0..n {
+                    if i != j {
+                        let vj = state[j];
+                        let v = vi.wrapping_sub(vj) & m;
+                        let step = CmStep { kind: 1, vi, vj, a: 0 };
+                        if v == target {
+                            return (Some(cm_rebuild(&nodes, nid, step)), consumed, "FOUND");
+                        }
+                        if !cm_push(v, nid, step, &mut best, &mut nodes,
+                                    &mut nxt, &mut consumed, node_budget) {
+                            return (None, consumed, "BUDGET_EXHAUSTED");
+                        }
+                    }
+                    if i < j {
+                        let vj = state[j];
+                        let v = vi.wrapping_add(vj) & m;
+                        let step = CmStep { kind: 0, vi, vj, a: 0 };
+                        if v == target {
+                            return (Some(cm_rebuild(&nodes, nid, step)), consumed, "FOUND");
+                        }
+                        if !cm_push(v, nid, step, &mut best, &mut nodes,
+                                    &mut nxt, &mut consumed, node_budget) {
+                            return (None, consumed, "BUDGET_EXHAUSTED");
+                        }
+                    }
+                }
+            }
+            for i in 0..n {
+                let vi = state[i];
+                for &a in shifts.iter() {
+                    let v = (vi << a) & m;
+                    let step = CmStep { kind: 2, vi, vj: 0, a };
+                    if v == target {
+                        return (Some(cm_rebuild(&nodes, nid, step)), consumed, "FOUND");
+                    }
+                    if !cm_push(v, nid, step, &mut best, &mut nodes,
+                                &mut nxt, &mut consumed, node_budget) {
+                        return (None, consumed, "BUDGET_EXHAUSTED");
+                    }
+                }
+            }
+        }
+        frontier = nxt;
+        if frontier.is_empty() { break; }
+    }
+    (None, consumed, "NO_CHAIN")
+}
+
+fn cm_main(args: &[String]) {
+    let mut target = 0u64;
+    let mut width = 64u32;
+    let mut max_ops = 4usize;
+    let mut node_budget = 2_000_000u64;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--target" => { target = args.get(i + 1).map(|s| parse_u64(s)).unwrap_or(0); i += 2; }
+            "--width" => { width = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(64); i += 2; }
+            "--max-ops" => { max_ops = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(4); i += 2; }
+            "--node-budget" => { node_budget = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(2_000_000); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+    if !matches!(width, 8 | 16 | 32 | 64) || max_ops == 0 || max_ops > 8 {
+        println!("STATUS INVALID_SPEC");
+        std::process::exit(1);
+    }
+    let (chain, consumed, status) = cm_chain(target, width, max_ops, node_budget);
+    println!("CM_NODES {}", consumed);
+    match chain {
+        Some(steps) => {
+            for s in steps.iter() {
+                let kind = match s.kind { 0 => "add", 1 => "sub", _ => "shl" };
+                println!("CM_STEP {} {} {} {}", kind, s.vi, s.vj, s.a);
+            }
+            println!("CM_LEN {}", steps.len());
+            println!("STATUS FOUND");
+        }
+        None => { println!("STATUS {}", status); }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    // V21.1 : mode const-mul natif — dispatch avant le protocole moteur.
+    if args.iter().any(|a| a == "--const-mul") {
+        cm_main(&args);
+        return;
+    }
+    // V21.2b : chemin multi-largeur monomorphisé (64 bits reste sur V20).
+    if let Some(p) = args.iter().position(|a| a == "--width") {
+        let w = args.get(p + 1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(64);
+        if w != 64 { word_main(&args); return; }
+    }
+
     let mut spec_text = String::new();
     let mut n_inputs = 1usize; let mut consts: Vec<u64> = Vec::new();
     let mut max_cost = 4usize; let mut node_budget = 120_000_000u64;
@@ -1041,11 +1212,13 @@ fn main() {
         (0x123456789ABCDEF0, 0xFEDCBA9876543210), (0xFEDCBA9876543210, 0x123456789ABCDEF0),
         (63, 1), (1, 63), (0x5555555555555555, 0xAAAAAAAAAAAAAAAA)];
     let mut tests: Vec<(u64, u64)> = Vec::with_capacity(N_TESTS);
-    for t in 0..N_BASE_TESTS {
-        tests.push(if n_inputs == 1 { (base1[t], 0) } else { base2[t] });
-    }
+    // V21.1 chantier 3 : CEX EN TÊTE — les 16 lanes L1 filtrent d'abord
+    // les faux positifs déjà connus (lane 0 = CEX, condition nécessaire).
     for &(cx, cy) in cexs.iter().take(MAX_CEX) {
         tests.push((cx, if n_inputs == 2 { cy } else { 0 }));
+    }
+    for t in 0..N_BASE_TESTS {
+        tests.push(if n_inputs == 1 { (base1[t], 0) } else { base2[t] });
     }
     // Lanes actives : le padding (0,0) est redondant avec la lane 0.
     let n_active = tests.len();

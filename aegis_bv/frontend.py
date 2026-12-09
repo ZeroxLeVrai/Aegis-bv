@@ -414,6 +414,14 @@ def parse_ll(text):
     icmp (i1 typé) et select acceptés. Deux passes : TOUTES les constantes
     (y compris les quantités de shift — correctif V17) collectées AVANT toute
     allocation. Slicing arrière depuis `ret i64`."""
+    import os as _osf
+    if _osf.environ.get("AEGIS_LLVM_FLAGS") == "1":
+        # V21.3 chantier 12 : diamants + nsw/nuw/exact retires AVANT le garde
+        # _LL_FORBIDDEN ; la preuve conditionnelle est construite par
+        # l'appelant via llvm_flags.build_conditional_lean. Sans l'opt-in,
+        # comportement V20 identique (refus).
+        from llvm_flags import preprocess_ll
+        text, _hyps, _nd = preprocess_ll(text)
     if len(_LL_DEFINE_RE.findall(text)) != 1:
         raise ValueError("le frontend LLVM exige exactement une fonction "
                          "define i64 @ ... (ou utiliser --scan-file)")

@@ -26,9 +26,11 @@ import threading
 import time
 
 from ir import (MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
+                SYNTH_OPS,
                 COMMUTATIVE_ALL, MASK128, SIMD_L32, SIMD_H32, SIMD_ONES32,
                 mask_for, simd_lane_mask, base_tests, prog_on_tests,
                 shift_amt, op_cost, prog_demanded_bits)
+from ops_ext import EXT_OPS, ext_bz_equiv
 
 MAX_CEX_ITER = 24
 WARM_START_SEED = 0xA3615
@@ -264,6 +266,8 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
             e = _bz_vpshufb_const(ctx, a, consts[r2 - n_inputs] & MASK128)
         elif op in ("vadd32", "vsub32", "vxor128"):
             e = _bz_simd(ctx, op, a, b)
+        elif op in EXT_OPS:
+            e = ext_bz_equiv(ctx, op, a, b, regs[r3], inst[4], width)
         elif op == SELECT:
             e = ctx.ite(ctx.not_(ctx.eq(a, ctx.zero())), b, regs[r3])
         elif op == "icmpeq":
@@ -515,7 +519,7 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
     B4 demanded      : masque D ; égalité masquée + garde (cand & ~D)==0.
     Layout : [entrées][constantes fixes][C_0..C_{K-1} libres][temporaires].
     """
-    ops = OPS if width == 128 else SCALAR_OPS
+    ops = SYNTH_OPS if width == 128 else SCALAR_OPS
     n_ops = len(ops)
     ops_by_name = {op: k for k, op in enumerate(ops)}
     K = free_consts
@@ -582,6 +586,11 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                     ctx.not_(guard),
                     ctx.or_b(ctx.not_(r1_sels[i][j]),
                              ctx.not_(r1_sels[i + 1][l]))))
+
+    if os.environ.get("AEGIS_SMT_LOC") == "1":
+        from smt_loc import add_location_constraints
+        add_location_constraints(ctx, m, n_base, K, op_sels, r1_sels,
+                                 r2_sels, r3_sels, ops)
 
     if cost_cap is not None:
         cost_terms = []

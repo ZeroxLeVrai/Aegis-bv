@@ -47,6 +47,12 @@ SELECT = "select"
 SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb")
 SCALAR_OPS = BINOPS + SHIFTS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
+# V21.3 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
+from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: E402
+                     ext_kb)
+SYNTH_OPS = OPS
+SIMD_OPS = SIMD_OPS + EXT_OPS
+OPS = OPS + EXT_OPS
 COMMUTATIVE = ("add", "mul", "xor", "and", "or")
 COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128",)
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
@@ -55,6 +61,7 @@ OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb")
 OP_COST = {op: (5 if op == "mul" else 1) for op in OPS}
 OP_ARITY = {op: (3 if op == SELECT else 2) for op in OPS}
+OP_ARITY.update(EXT_ARITY)
 
 # Constantes SWAR 4×32 (vérifiées contre référence par voie).
 SIMD_L32 = 0x7FFFFFFF7FFFFFFF7FFFFFFF7FFFFFFF
@@ -165,12 +172,14 @@ def _pshufb(a, idx):
     return r
 
 
-def ir_eval(op, a, b, c=0, width=64):
+def ir_eval(op, a, b, c=0, width=64, imm=0):
     """Sémantique de référence — un seul endroit, utilisé par tous les étages."""
     m = mask_for(width)
     if op in SIMD_OPS:
         if width != 128:
             raise ValueError(f"{op} exige width=128 (reçu {width})")
+        if op in EXT_OPS:
+            return ext_eval(op, a, b, c, imm, width)
         if op == "vadd32":
             return _swar_add(a, b)
         if op == "vsub32":
@@ -239,6 +248,9 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
             amt = shift_amt(inst, consts, n_inputs, width)
             out = [ir_eval(op, regs[r1][t], amt, 0, width)
                    for t in range(len(tests))]
+        elif op in EXT_OPS:
+            out = [ext_eval(op, regs[r1][t], regs[r2][t], regs[r3][t],
+                            inst[4], width) for t in range(len(tests))]
         elif op == SELECT:
             out = [ir_eval(op, regs[r1][t], regs[r2][t], regs[r3][t], width)
                    for t in range(len(tests))]
@@ -332,6 +344,8 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
                 e = f"((({a}) <<< {amt}) ||| ({a} >>> {width - amt}))" if amt else a
             else:
                 e = f"((({a}) >>> {amt}) ||| ({a} <<< {width - amt}))" if amt else a
+        elif op in EXT_OPS:
+            e = ext_lean(op, a, b, names[r3], inst[4], width)
         elif op == SELECT:
             e = f"(if {a} = (0 : BitVec {width}) then {names[r3]} else {names[r2]})"
         elif op == "icmpeq":
@@ -402,6 +416,8 @@ def kb_shift(op, z1, o1, amt, width=64):
 def kb_op(op, kz, ko, r1, r2, r3, width=64):
     m = mask_for(width)
     z1, o1, z2, o2 = kz[r1], ko[r1], kz[r2], ko[r2]
+    if op in EXT_OPS:
+        return ext_kb(op, kz, ko, r1, r2, r3, width)
     if op == "and":
         return (z1 | z2) & m, o1 & o2
     if op == "or":
@@ -512,6 +528,8 @@ def prog_demanded_masks(prog, consts, n_inputs, width=64):
         else:  # SIMD : conservatif (tous les bits des opérandes)
             demand[r1] |= m
             demand[r2] |= m
+            if op in EXT_ARITY and EXT_ARITY[op] == 3:
+                demand[r3] |= m
     return demand
 
 
