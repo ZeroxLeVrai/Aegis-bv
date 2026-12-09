@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AEGIS = os.path.join(ROOT, "aegis_bv")
@@ -163,6 +164,68 @@ class TestScanCLI(unittest.TestCase):
                 code = cli.main(["--scan-file", src, "--out", out])
             self.assertEqual(code, 2)
             self.assertFalse(os.path.exists(out))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestScanDedup(unittest.TestCase):
+    """Dédup des blocs identiques d'un même fichier scanné : un seul appel
+    optimize() par empreinte, mais chaque bloc reste nommé et re-vérifié
+    par Lean dans la suite finale (zéro preuve sautée)."""
+
+    def test_identical_blocks_optimize_once_both_proved(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        import cli
+
+        calls = {"n": 0}
+        real_optimize = cli.optimize
+
+        def counting_optimize(*a, **kw):
+            calls["n"] += 1
+            return real_optimize(*a, **kw)
+
+        def fake_certify_batch(group, path, timeout=900, width=64):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("-- suite factice (Lean mocké)\n")
+                for e in group:
+                    f.write(f"-- theorem {e[0]}\n")
+            return ({e[0]: ("OK", "", 0.1) for e in group}, "", 0.2)
+
+        tmp = tempfile.mkdtemp(prefix="scan_dedup_")
+        try:
+            src = os.path.join(tmp, "dup.ll")
+            body = ("define i64 @f1(i64 %x) {\n"
+                    "  %a = mul i64 %x, 315\n  ret i64 %a\n}\n")
+            with open(src, "w") as f:
+                f.write(body + body.replace("@f1", "@f2"))
+            out = os.path.join(tmp, "Certified_Project.lean")
+            js = os.path.join(tmp, "scan_report.json")
+            buf = io.StringIO()
+            with mock.patch.object(cli, "optimize",
+                                   side_effect=counting_optimize), \
+                    mock.patch.object(cli, "certify_batch",
+                                      side_effect=fake_certify_batch), \
+                    redirect_stdout(buf):
+                code = cli.main(["--scan-file", src, "--out", out,
+                                 "--json", js, "--no-cache",
+                                 "--max-cost", "6", "--smt-instrs", "4"])
+            self.assertEqual(code, 0, msg=buf.getvalue()[-800:])
+            self.assertEqual(calls["n"], 1,
+                             "2 blocs identiques : optimize doit être "
+                             f"appelé 1 fois (appelé {calls['n']} fois)")
+            self.assertTrue(os.path.exists(out))
+            with open(out) as f:
+                content = f.read()
+            self.assertIn("theorem blk_f1_0", content,
+                          "bloc 1 absent de la suite re-vérifiée")
+            self.assertIn("theorem blk_f2_0", content,
+                          "bloc 2 absent de la suite re-vérifiée")
+            with open(js) as f:
+                report = json.load(f)
+            self.assertEqual(len(report["blocks"]), 2)
+            self.assertEqual(report["lean_status"], "OK")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

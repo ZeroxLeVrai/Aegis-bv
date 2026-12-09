@@ -216,23 +216,41 @@ def _run_scan(args):
     workers = max(1, min(4, plan_threads, len(blocks)))
     per_threads = max(1, plan_threads // workers)
 
+    # Dédup des blocs identiques du même fichier scanné : UN seul appel
+    # optimize() par empreinte (prog, consts, n_inputs, width). Chaque bloc
+    # reste nommé individuellement et re-vérifié par Lean dans la suite
+    # finale (fail-closed : zéro preuve sautée — seul le travail de
+    # RECHERCHE est mutualisé, pas la certification).
+    fp_of = {}
+    uniq = {}
+    for i, b in enumerate(blocks):
+        fp = cache_mod.fingerprint(b["prog"], b["consts"], b["n_inputs"], 64)
+        fp_of[i] = fp
+        uniq.setdefault(fp, b)
+    workers = max(1, min(4, plan_threads, len(uniq)))
+
     def work(b):
         name = "blk_" + re.sub(r"[^\w]", "_", f"{b['func']}_{b['index']}")
-        res = optimize(b["prog"], b["consts"], b["n_inputs"], name=name,
-                       max_cost=args.max_cost, smt_instrs=args.smt_instrs,
-                       node_budget=node_budget,
-                       smt_time_budget=(plan["smt_budget"] if plan else 300),
-                       use_cache=not args.no_cache, verbose=False, lean="defer",
-                       width=64, engine_threads=per_threads,
-                       use_lean_db=bool(getattr(args, "lean_db", False)))
-        return (b, name, res)
+        return optimize(b["prog"], b["consts"], b["n_inputs"], name=name,
+                        max_cost=args.max_cost, smt_instrs=args.smt_instrs,
+                        node_budget=node_budget,
+                        smt_time_budget=(plan["smt_budget"] if plan else 300),
+                        use_cache=not args.no_cache, verbose=False, lean="defer",
+                        width=64, engine_threads=per_threads,
+                        use_lean_db=bool(getattr(args, "lean_db", False)))
 
-    rows = []
+    res_by_fp = {}
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        for b, name, res in ex.map(work, blocks):
-            rows.append((b, name, res))
-            print(tr("cli.scan_row", name=name, spec=prog_cost(b["prog"]),
-                     status=res["status"], cost=res["cost"]))
+        for fp, res in ex.map(lambda item: (item[0], work(item[1])),
+                              list(uniq.items())):
+            res_by_fp[fp] = res
+    rows = []
+    for i, b in enumerate(blocks):
+        name = "blk_" + re.sub(r"[^\w]", "_", f"{b['func']}_{b['index']}")
+        res = res_by_fp[fp_of[i]]
+        rows.append((b, name, res))
+        print(tr("cli.scan_row", name=name, spec=prog_cost(b["prog"]),
+                 status=res["status"], cost=res["cost"]))
     entries = []
     sources = {}
     for b, name, res in rows:
