@@ -32,11 +32,11 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 21 - ordre operandes mul / atomisation omega final"
+      - name: "Passe 22 - pont hin + hcl (urem simple), 8 cas + sondes"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag21
-          cat > /tmp/diag21/gen.py <<'PYEOF'
+          mkdir -p /tmp/diag22
+          cat > /tmp/diag22/gen.py <<'PYEOF'
           
           import sys
           sys.path.insert(0, "aegis_bv")
@@ -52,52 +52,57 @@ jobs:
               "",
           ])
           
-          # p1 : fichier urem10 complet SANS l'omega final (verdict terme-simp)
+          # p1a : urem10, facts=None (verdict terme simp + strips auto)
           spec = [("urem", 0, 1, 0, 0)]
           res = const_div.synthesize(spec, [10], 1, width=64)
           targ = prog_to_lean(spec, [10], 1, None, 64)
           cand = prog_to_lean(res[0], res[1], 1, None, 64)
-          facts = const_div.lean_nat_facts(spec, [10], 1, 64)
-          facts_p1 = [f for f in facts if f.strip() != "omega"]
-          code = lj.build_lean("p1", targ, cand, 1, width=64, nat_facts=facts_p1)
-          code = code.replace("theorem p1 ", "theorem p1_noomega ")
-          code = code.replace("#print axioms p1", "#print axioms p1_noomega")
-          open("/tmp/diag21/p1_noomega.lean", "w").write(code)
+          code = lj.build_lean("p1a", targ, cand, 1, width=64, nat_facts=None)
+          code = code.replace("theorem p1a ", "theorem p1a_nofacts ")
+          code = code.replace("#print axioms p1a", "#print axioms p1a_nofacts")
+          open("/tmp/diag22/p1a_nofacts.lean", "w").write(code)
           
-          # p2a : omega final, produit symbolique-en-premier
-          p2a = head + "\n".join([
-              "theorem p2a (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    (x.toNat + x.toNat / 10 * %d %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
+          # p5 : hcl standalone
+          p5 = head + "\n".join([
+              "theorem p5 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    (x.toNat + (18446744073709551616 - 10 * (x.toNat / 10)) %%"
+              " 18446744073709551616) %% 18446744073709551616",
+              "      = (x.toNat %% 10) %% 18446744073709551616 := by",
               "  omega",
               "",
           ])
-          open("/tmp/diag21/p2a_symfirst.lean", "w").write(p2a)
+          open("/tmp/diag22/p5_hcl.lean", "w").write(p5)
           
-          # p2b : omega final, produit literal-en-premier (forme actuelle)
-          p2b = head + "\n".join([
-              "theorem p2b (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    (x.toNat + %d * (x.toNat / 10) %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
+          # p6 : hin standalone
+          p6 = head + "\n".join([
+              "theorem p6 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    x.toNat / 10 * 18446744073709551606 %% 18446744073709551616",
+              "      = (18446744073709551616 - 10 * (x.toNat / 10))"
+              " %% 18446744073709551616 := by",
               "  omega",
               "",
           ])
-          open("/tmp/diag21/p2b_litfirst.lean", "w").write(p2b)
+          open("/tmp/diag22/p6_hin.lean", "w").write(p6)
           
-          # p3 : atomisation par generalize
-          p3 = head + "\n".join([
-              "theorem p3 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    (x.toNat + %d * (x.toNat / 10) %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
-              "  generalize hp : %d * (x.toNat / 10) = p" % W,
-              "  omega",
-              "",
-          ])
-          open("/tmp/diag21/p3_generalize.lean", "w").write(p3)
+          # 8 cas reels
+          cases = [("x_div1", "udiv", 1), ("x_div3", "udiv", 3), ("x_div7", "udiv", 7),
+                   ("x_div8", "udiv", 8), ("x_div255", "udiv", 255),
+                   ("x_urem7", "urem", 7), ("x_urem8", "urem", 8), ("x_urem10", "urem", 10)]
+          for name, op, d in cases:
+              spec = [(op, 0, 1, 0, 0)]
+              res = const_div.synthesize(spec, [d], 1, width=64)
+              targ = prog_to_lean(spec, [d], 1, None, 64)
+              cand = prog_to_lean(res[0], res[1], 1, None, 64)
+              facts = const_div.lean_nat_facts(spec, [d], 1, 64)
+              code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
+              open("/tmp/diag22/%s.lean" % name, "w").write(code)
           print("GEN done")
           PYEOF
-          python3 /tmp/diag21/gen.py
-          for f in /tmp/diag21/*.lean; do
+          python3 /tmp/diag22/gen.py
+          for f in /tmp/diag22/*.lean; do
             echo "=== $f ==="
-            timeout 300 lean "$f" > /tmp/diag21/$(basename $f).out 2>&1 || true
-            echo "RESULT: $(grep -c "error" /tmp/diag21/$(basename $f).out || true) erreurs"
-            grep -E "error|depends on axioms" /tmp/diag21/$(basename $f).out | head -5 || true
+            timeout 300 lean "$f" > /tmp/diag22/$(basename $f).out 2>&1 || true
+            echo "RESULT: $(grep -c "error" /tmp/diag22/$(basename $f).out || true) erreurs"
+            grep -E "error|depends on axioms" /tmp/diag22/$(basename $f).out | head -6 || true
           done
           exit 0

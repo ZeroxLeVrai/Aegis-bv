@@ -154,28 +154,6 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
     return True
 
 
-def _nat_close_residual(d, var, W):
-    """Ferme le but résiduel `(W - a/d*d % W + a) % W = a % d` (après le
-    `try rw [hQ]`) par lemmas core + omega sur des buts petits sans
-    `mod W` : le terme omega direct sur cette forme récure dans le noyau
-    (« kernel deep recursion », diag passes 16-17), même à
-    `maxRecDepth 1000000`."""
-    a = f"{var}.toNat"
-    return [
-        f"have hQd{d} : {a} / {d} * {d} <= {a} := by omega",
-        f"have hX{d} : {a} / {d} * {d} % {W} = {a} / {d} * {d}"
-        f" := Nat.mod_eq_of_lt (by omega)",
-        f"rw [hX{d}]",
-        f"have hlt2{d} : {a} - {a} / {d} * {d} < {W} := by omega",
-        f"have hW2{d} : {W} - {a} / {d} * {d} + {a}"
-        f" = ({a} - {a} / {d} * {d}) + {W} := by omega",
-        f"rw [hW2{d}, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2{d}]",
-        f"have hdm{d} : {d} * ({a} / {d}) + {a} % {d} = {a}"
-        f" := Nat.div_add_mod {a} {d}",
-        "omega",
-    ]
-
-
 def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
     """Lemmes et strips `have … := by omega` / `try rw` du chemin nat du
     juge Lean (constdiv).
@@ -231,12 +209,24 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # Candidat sans `sub` (x + (W-d)*q) : après le rw du quotient,
-                # le but résiduel `(a + (W-d)*(a/d)) % W = a % d` est linéaire
-                # et omega le clôt directement (le bloc _nat_close_residual
-                # n'est plus nécessaire — diag passe 20).
-                line = (f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
-                        f" := by omega\ntry rw [hQ{d}]\nomega")
+                # Candidat `x + (x/d) * (W-d)` (mul symbolique-en-premier).
+                # L'omega direct sur le but résiduel `(x + P % W) % W = …`
+                # (P = produit non borné) produit un terme qui récure dans
+                # le noyau Lean 4 (diag passes 20-21) : on le remplace par
+                # le pont `hin` (P % W = (W - d*t) % W, classe hst27 dont
+                # le terme est bon marché) puis un petit omega via `hcl`.
+                line = "\n".join([
+                    f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
+                    f" := by omega",
+                    f"try rw [hQ{d}]",
+                    f"have hin{d} : {var}.toNat / {d} * {W - d} % {W}"
+                    f" = ({W} - {d} * ({var}.toNat / {d})) % {W} := by omega",
+                    f"rw [hin{d}]",
+                    f"have hcl{d} : ({var}.toNat + ({W} - {d}"
+                    f" * ({var}.toNat / {d})) % {W}) % {W}"
+                    f" = ({var}.toNat % {d}) % {W} := by omega",
+                    f"rw [hcl{d}]",
+                ])
             else:
                 mp = m - W
                 cc = f"({var}.toNat * {mp} / {W})"
@@ -253,7 +243,7 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"try rw [hst3{d}]",
                     f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
                     f"try rw [hQ{d}]",
-                ] + _nat_close_residual(d, var, W))
+                ])
         if line not in seen:
             seen.add(line)
             facts.append(line)
@@ -355,7 +345,7 @@ def _expand_urem(pl, xr, dreg, d):
     q = _expand_udiv(pl, xr, dreg, d)
     if q is None:
         return None
-    nd = pl.emit("mul", pl.const_reg((1 << pl.width) - d), q)
+    nd = pl.emit("mul", q, pl.const_reg((1 << pl.width) - d))
     return pl.emit("add", xr, nd)
 
 
