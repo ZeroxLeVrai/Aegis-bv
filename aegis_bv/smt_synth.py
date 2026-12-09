@@ -151,6 +151,18 @@ class Bz:
     def add(self, a, b): return self.mk(self.K.BV_ADD, [a, b])
     def sub(self, a, b): return self.mk(self.K.BV_SUB, [a, b])
     def mul(self, a, b): return self.mk(self.K.BV_MUL, [a, b])
+    def udiv(self, a, b): return self.mk(self.K.BV_UDIV, [a, b])
+    def urem(self, a, b): return self.mk(self.K.BV_UREM, [a, b])
+
+    def mulhu(self, a, b):
+        """Produit haut non signé : zéro-extension des deux opérandes sur
+        2·width bits, produit, extraction des bits de poids fort."""
+        w = self.mask.bit_length()
+        zeros = self.tm.mk_bv_value(self.tm.mk_bv_sort(w), "0", 10)
+        prod = self.mk(self.K.BV_MUL,
+                       [self.mk(self.K.BV_CONCAT, [zeros, a]),
+                        self.mk(self.K.BV_CONCAT, [zeros, b])])
+        return self.tm.mk_term(self.K.BV_EXTRACT, [prod], [2 * w - 1, w])
     def xor(self, a, b): return self.mk(self.K.BV_XOR, [a, b])
     def and_(self, a, b): return self.mk(self.K.BV_AND, [a, b])
     def or_(self, a, b): return self.mk(self.K.BV_OR, [a, b])
@@ -283,6 +295,12 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
             e = ctx.ite(ctx.ult(a, b), ctx.one(), ctx.zero())
         elif op == "icmpslt":
             e = ctx.ite(ctx.slt(a, b), ctx.one(), ctx.zero())
+        elif op == "udiv":
+            e = ctx.udiv(a, b)
+        elif op == "urem":
+            e = ctx.urem(a, b)
+        elif op == "mulhu":
+            e = ctx.mulhu(a, b)
         else:
             e = {"add": ctx.add, "sub": ctx.sub, "mul": ctx.mul, "xor": ctx.xor,
                  "and": ctx.and_, "or": ctx.or_}[op](a, b)
@@ -364,6 +382,14 @@ class SmtWatchdog:
         proc, self.proc, self.q, self.reader = self.proc, None, None, None
         if proc is None:
             return
+        # V24.1.1 : fermer stdin PROPREMENT avant le kill — le fils sort de
+        # sa boucle de lecture au lieu de mourir en plein write, ce qui
+        # supprime les warnings BrokenPipeError à la terminaison.
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except (OSError, ValueError):
+            pass
         try:
             proc.kill()
         except OSError:
@@ -526,7 +552,12 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
     B4 demanded      : masque D ; égalité masquée + garde (cand & ~D)==0.
     Layout : [entrées][constantes fixes][C_0..C_{K-1} libres][temporaires].
     """
-    ops = SYNTH_OPS if width == 128 else SCALAR_OPS
+    # V25 : mulhu EXCLU de la synthèse SMT directe — le bit-blasting d'un
+    # produit 2·width bits explose (udiv/urem restent synthétisables,
+    # Bitwuzla les traite nativement). mulhu reste encodable pour
+    # l'équivalence/cex (prog_to_bz) et provient des étages const_div.
+    base_ops = SYNTH_OPS if width == 128 else SCALAR_OPS
+    ops = [o for o in base_ops if o != "mulhu"]
     n_ops = len(ops)
     ops_by_name = {op: k for k, op in enumerate(ops)}
     K = free_consts
@@ -699,7 +730,8 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                         ctx.not_(ctx.eq(r1v, ctx.zero())), r2v, r3v)))
                 else:
                     f = {"add": ctx.add, "sub": ctx.sub, "mul": ctx.mul,
-                         "xor": ctx.xor, "and": ctx.and_, "or": ctx.or_}[op]
+                         "xor": ctx.xor, "and": ctx.and_, "or": ctx.or_,
+                         "udiv": ctx.udiv, "urem": ctx.urem}[op]
                     terms.append((op_sels[i][k], f(r1v, r2v)))
             rvals.append(_ite_chain(ctx, terms, ctx.zero()))
         out = rvals[-1]

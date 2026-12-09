@@ -36,11 +36,11 @@ from ir import MASK, SHIFTS, ICMPS, SELECT, OPS, ir_eval, mask_for
 _EXPR_OPS = {
     "|": (1, "or"), "^": (2, "xor"), "&": (3, "and"),
     ">>": (4, "lshr"), "<<": (4, "shl"), "+": (5, "add"), "-": (5, "sub"),
-    "*": (6, "mul"),
+    "*": (6, "mul"), "/": (7, "udiv"), "%": (7, "urem"),
 }
 
 _EXPR_TOKEN_RE = re.compile(
-    r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|<<|>>|[()]|[-+*&|^~]|[xy]|[0-9]+"
+    r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|<<|>>|[()]|[-+*&|^~/%]|[xy]|[0-9]+"
 )
 
 
@@ -216,6 +216,7 @@ _WAT_MAP = {"i64.add": "add", "i64.sub": "sub", "i64.mul": "mul",
             "i64.xor": "xor", "i64.and": "and", "i64.or": "or",
             "i64.shl": "shl", "i64.shr_s": "ashr", "i64.shr_u": "lshr",
             "i64.rotl": "rotl", "i64.rotr": "rotr",
+            "i64.div_u": "udiv", "i64.rem_u": "urem",
             "i64.eq": "icmpeq", "i64.lt_u": "icmpult", "i64.lt_s": "icmpslt"}
 _WAT_OPS = {**_WAT_MAP, **{v: v for v in _WAT_MAP.values()},
             "select": "select"}
@@ -379,11 +380,11 @@ def parse_wat(text):
 
 _LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor",
            "and": "and", "or": "or", "shl": "shl", "lshr": "lshr",
-           "ashr": "ashr"}
+           "ashr": "ashr", "udiv": "udiv", "urem": "urem"}
 _LL_ICMP_MAP = {"eq": "icmpeq", "ult": "icmpult", "slt": "icmpslt"}
 
 _LL_INST_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr)\s+i64\s+"
+    r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr|udiv|urem)\s+i64\s+"
     r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
 _LL_ICMP_RE = re.compile(
     r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt)\s+i64\s+"
@@ -499,6 +500,9 @@ def parse_ll(text):
                 # CORRECTIF V17 : la quantité de shift est une constante du
                 # pool FINAL — collectée en passe 1, jamais en passe 2.
                 const_reg(amt)
+            if ir_op in ("udiv", "urem") and c2 is not None and int(c2) == 0:
+                raise ValueError(f"division LLVM par la constante 0 pour %{dst} : "
+                                 "sémantique poison, refus")
             require_i64(s1, c1, f"%{dst}")
             if ir_op not in SHIFTS:
                 require_i64(s2, c2, f"%{dst}")

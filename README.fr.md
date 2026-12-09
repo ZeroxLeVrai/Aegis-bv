@@ -15,6 +15,60 @@ spécification, le pipeline CEGIS **découvre from scratch** un programme
 `bv_decide` natif + audit `#print axioms` en liste blanche. Zéro Mathlib,
 zéro `sorry`.
 
+## Aegis-bv v25 — « Next-Gen Verified Superoptimizer » (25.0.0-alpha.1)
+
+La v25 transforme Aegis-bv en écosystème superoptimiseur vérifié 1-clic :
+division/modulo par constante via les nombres magiques de
+Granlund–Montgomery (`udiv`/`urem` coût 20 → 6–15, largeurs 8/16/32/64 +
+pow2 jusqu'à 128), extraction e-graph exacte par coût DAG
+(branch-and-bound), benchmark matériel avant/après (`--bench-vs-llvm` via
+llvm-mca), optimiseur natif de crates Rust (`cargo-aegis`), GitHub Action
+réutilisable et playground web temps réel — tout est fail-closed, tout est
+certifié Lean 4.
+
+**Empreinte & capacités** (comparaison de fonctionnalités uniquement —
+aucune revendication de supériorité) :
+
+| Aspect               | Aegis-bv v25                     | Minotaur                | Souper              |
+|----------------------|----------------------------------|-------------------------|---------------------|
+| Empreinte            | Python pur stdlib (+ moteur Rust embarqué compilé à la volée) | toolchain LLVM complète | LLVM + solveur      |
+| Installation         | `pip install .`                  | pass LLVM + toolkit     | build from source   |
+| Certificats          | Lean 4 `bv_decide` + `#print axioms` | fixpoint Alive2     | aucun               |
+| Div/mod par constante| magic mulhu (Granlund–Montgomery, test de validité exact O(1)) | via InstCombine | — |
+| Intégration CI       | `action.yml` composite officielle | manuelle                | manuelle            |
+| Interactif           | CLI + menu (EN/FR) + playground web | —                     | —                   |
+
+### Démarrage 1-clic
+
+```bash
+# Optimiser un crate Rust entier (CARGO_TARGET_DIR isolé, votre target/
+# n'est jamais sali), certificat dans proofs/aegis_certified.lean :
+cargo-aegis /chemin/crate --emit-rust aegis_opt.rs
+
+# Playground web temps réel (localhost uniquement, zéro dépendance) :
+aegis-playground --port 8000
+```
+
+Dans n'importe quel dépôt GitHub :
+
+```yaml
+- uses: ZeroxLeVrai/Aegis-bv@main
+  with:
+    files: |
+      kernel.ll
+      math.ll
+    profile: max        # eco | balanced | max | extreme
+    max-cost: '6'
+    lean-db: 'false'    # mine d'or Lean 4 optionnelle (strictement opt-in)
+    vectorize-mem: 'true'
+```
+
+Démo Colab en une commande :
+
+```python
+!curl -fsSL -o /tmp/boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/boot.py && python /tmp/boot.py
+```
+
 ## Architecture
 
 - **Frontend** : expressions CLI, LLVM IR (`--ll`), WAT (`--wat`) ; largeurs
@@ -80,6 +134,23 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
+- v25.0.0-alpha.1 (actuelle, « Next-Gen Verified Superoptimizer ») :
+  division et modulo entiers par constante via les nombres magiques exacts
+  de Granlund–Montgomery — nouveaux opérateurs IR `udiv`/`urem`/`mulhu`
+  (coûts 20/20/5) dans ir/smt/emitcode/frontends, nouvel étage `const_div`
+  avec une condition de validité O(1) rigoureusement dérivée (théorème
+  d'exactitude à deux résidus, validé exhaustivement en w=8 et largement
+  échantillonné en 16/32/64) couvrant le schéma « simple » ET le schéma
+  « increment », plus les puissances de 2 sur 8–128 bits ; extraction
+  e-graph exacte par coût DAG (`extract_dag_exact`, branch-and-bound avec
+  repli glouton) ; `--bench-vs-llvm` gain matériel avant/après via llvm-mca
+  (fail-soft) ; optimiseur de crates Rust `cargo-aegis` (CARGO_TARGET_DIR
+  isolé, certificat Lean, émission Rust optionnelle) ; GitHub Action
+  réutilisable officielle (`action.yml`) ; playground web temps réel
+  (`app.py`, 100 % stdlib, localhost uniquement, presets + C99/Rust/Lean
+  côte à côte). Correctifs v24.1.1 inclus : relance boost sur épuisement
+  du solveur, `SmtWatchdog._kill` propre, et `--rewrite-ir` n'écrase plus
+  `--scan-file` quand les chemins diffèrent.
 - v24.1.0 (Solid Gold Edition) : correctifs critiques issus des benchmarks
   Colab — les preuves Lean 4 sur DAG partagé émettent désormais des
   `let`-bindings au lieu de substitutions dupliquées exponentiellement (temps
@@ -101,7 +172,7 @@ de supériorité n'est faite ici.
   *Hacker's Delight* — les candidats ne sont jamais crus : ils sont
   intégralement re-vérifiés par la chaîne d'oracles ; `--sync-lean-db`
   importe des packs JSON externes à la demande.
-- v24.0.0 (actuelle) : classement par coût matériel réel via `llvm-mca`
+- v24.0.0 : classement par coût matériel réel via `llvm-mca`
   (`--mca-cpu`, fail-soft), largeurs vectorielles 256 (AVX2) et 512
   (AVX-512) prouvées par Lean 4 `BitVec 256/512` avant toute émission
   d'intrinsics (fail-closed), coalescing mémoire SLP scalaire→`<4 x i32>`

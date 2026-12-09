@@ -28,7 +28,8 @@ SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
 BINOPS = ("add", "sub", "mul", "xor", "and", "or")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
-ALLOWED = BINOPS + SHIFTS + ICMPS + ("select",)
+UDIV_OPS = ("udiv", "urem", "mulhu")
+ALLOWED = BINOPS + UDIV_OPS + SHIFTS + ICMPS + ("select",)
 
 _CTYPE = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t", 64: "uint64_t"}
 _RTYPE = {8: "u8", 16: "u16", 32: "u32", 64: "u64", 128: "u128"}
@@ -136,6 +137,19 @@ def emit_c(res, n_inputs, name="aegis_opt", width=64):
         T = _CTYPE[width]
         pre = "#include <stdint.h>\n"
         lit = lambda v: f"({T}){v}ULL"
+    if width == 64 and any(i[0] == "mulhu" for i in prog):
+        # Produit haut 64×64 → 64 portable C99 (produit 128 décomposé en
+        # produits 32×32 ; extension __int128 NON requise).
+        pre += (
+            "\nstatic uint64_t aegis_mulhu64(uint64_t a, uint64_t b) {\n"
+            "    uint64_t alo = (uint32_t)a, ahi = a >> 32;\n"
+            "    uint64_t blo = (uint32_t)b, bhi = b >> 32;\n"
+            "    uint64_t p00 = alo * blo, p01 = alo * bhi;\n"
+            "    uint64_t p10 = ahi * blo, p11 = ahi * bhi;\n"
+            "    uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFULL)\n"
+            "                 + (p10 & 0xFFFFFFFFULL);\n"
+            "    return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);\n"
+            "}\n")
     args = f"{T} x" + (f", {T} y" if n_inputs == 2 else "")
     used = _const_uses(prog, consts, n_inputs)
     body = [f"    const {T} c{k} = {lit(consts[k] & mask)};" for k in sorted(used)]
@@ -170,6 +184,23 @@ def emit_c(res, n_inputs, name="aegis_opt", width=64):
         elif op == "icmpslt":
             e = (f"({T})(({T})({a} ^ {lit(sign)}) < "
                  f"({T})({b} ^ {lit(sign)}) ? 1 : 0)")
+        elif op == "udiv":
+            e = f"({T})({a} / {b})"
+        elif op == "urem":
+            e = f"({T})({a} % {b})"
+        elif op == "mulhu":
+            if width == 8:
+                e = f"({T})(((uint16_t){a} * (uint16_t){b}) >> 8)"
+            elif width == 16:
+                e = f"({T})(((uint32_t){a} * (uint32_t){b}) >> 16)"
+            elif width == 32:
+                e = f"({T})(((uint64_t){a} * (uint64_t){b}) >> 32)"
+            elif width == 64:
+                e = f"({T})aegis_mulhu64({a}, {b})"
+            else:
+                raise EmitRefused(
+                    f"mulhu non émissible en largeur {width} (pas de type "
+                    "entier 2·width en C99 strict)")
         else:
             sym = {"add": "+", "sub": "-", "mul": "*",
                    "xor": "^", "and": "&", "or": "|"}[op]
@@ -221,6 +252,16 @@ def emit_rust(res, n_inputs, name="aegis_opt", width=64):
         elif op == "icmpslt":
             e = (f"if ({a} ^ {sign}{T}) < ({b} ^ {sign}{T}) "
                  f"{{ 1{T} }} else {{ 0{T} }}")
+        elif op == "udiv":
+            e = f"({a} / {b})"
+        elif op == "urem":
+            e = f"({a} % {b})"
+        elif op == "mulhu":
+            if width > 64:
+                raise EmitRefused(
+                    f"mulhu non émissible en largeur {width} (pas de type "
+                    "entier 2·width en Rust stable)")
+            e = f"{a}.widening_mul({b}).1"
         else:
             meth = {"add": "wrapping_add", "sub": "wrapping_sub",
                     "mul": "wrapping_mul"}

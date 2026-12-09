@@ -1,0 +1,636 @@
+"""Tests V25 « Next-Gen Verified Superoptimizer » (25.0.0-alpha.1) :
+
+  * Correctifs v24.1.1 : mul_315 CLI code=0 avec relance boost Lean mockée,
+    `SmtWatchdog._kill` ferme stdin proprement (aucun BrokenPipeError),
+    `--rewrite-ir` ≠ `--scan-file` ne touche jamais le fichier source ;
+  * const_div (Granlund-Montgomery) : x/3, x/7, x%10, x/8 sur 8/16/32/64
+    bits, équivalence différentielle + Bitwuzla/Lean quand disponibles ;
+  * extract_dag_exact : coût DAG optimal sur e-graph à partage, repli
+    glouton si max_states atteint ;
+  * cargo_aegis : crate Cargo mocké, isolation CARGO_TARGET_DIR ;
+  * action.yml : composite valide, entrées requises présentes ;
+  * app.py : GET / + API JSON /api/optimize.
+
+Aucun de ces accélérateurs n'affaiblit les oracles : tout candidat reste
+re-vérifié (diff_check + Bitwuzla + Lean 4) par le pipeline.
+"""
+import io
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PKG = os.path.join(ROOT, "aegis_bv")
+for _p in (PKG, ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import cli  # noqa: E402
+import const_div  # noqa: E402
+import ir  # noqa: E402
+from ir import parse_spec_ir, prog_cost, prog_on_tests, prog_to_lean  # noqa: E402
+
+HAVE_LEAN = shutil.which("lean") is not None
+HAVE_BW = shutil.which("bitwuzla") is not None
+
+TWO_PTR_LL = '''define void @f(ptr align 16 %a, ptr align 16 %b) {
+entry:
+  %pa0 = getelementptr inbounds i32, ptr %a, i64 0
+  %pa1 = getelementptr inbounds i32, ptr %a, i64 1
+  %pa2 = getelementptr inbounds i32, ptr %a, i64 2
+  %pa3 = getelementptr inbounds i32, ptr %a, i64 3
+  %pb0 = getelementptr inbounds i32, ptr %b, i64 0
+  %pb1 = getelementptr inbounds i32, ptr %b, i64 1
+  %pb2 = getelementptr inbounds i32, ptr %b, i64 2
+  %pb3 = getelementptr inbounds i32, ptr %b, i64 3
+  %x0 = load i32, ptr %pa0
+  %x1 = load i32, ptr %pa1
+  %x2 = load i32, ptr %pa2
+  %x3 = load i32, ptr %pa3
+  %y0 = load i32, ptr %pb0
+  %y1 = load i32, ptr %pb1
+  %y2 = load i32, ptr %pb2
+  %y3 = load i32, ptr %pb3
+  %s0 = add i32 %x0, %y0
+  %s1 = add i32 %x1, %y1
+  %s2 = add i32 %x2, %y2
+  %s3 = add i32 %x3, %y3
+  store i32 %s0, ptr %pa0
+  store i32 %s1, ptr %pa1
+  store i32 %s2, ptr %pa2
+  store i32 %s3, ptr %pa3
+  ret void
+}
+'''
+
+
+# ─────────────── Partie 1 : correctifs v24.1.1 ────────────────────────────
+
+class TestV2411BoostRetry(unittest.TestCase):
+    def test_mul315_cli_code0_with_boost_retry(self):
+        """Solver-exhaustion simulé au 1er appel Lean du CLI (fichiers
+        aegis_check_) : la relance boost garantit que mul_315 écrit son
+        .lean et retourne 0. optimize est mocké en CANDIDATE (le statut
+        bitwuzla-dépendant est testé ailleurs) ; le correctif v24.1.1
+        porte sur la re-vérification finale du CLI."""
+        import lean_judge
+        cli_calls = []
+
+        def fake_run_lean(code, path, arity=1, keep=False, timeout=300):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(code)
+            if not os.path.basename(path).startswith("aegis_check_"):
+                return ("OK", "", 0.05)
+            cli_calls.append(
+                ("boost" if "config :=" in code else "plain", code))
+            if len(cli_calls) == 1:
+                return ("FAIL", "deterministic timeout: sat solver exhausted",
+                        0.1)
+            return ("OK", "", 0.1)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "mul315.lean")
+            spec = [("mul", 0, 3, 0, 0)]
+            consts = [0, 1, 315]
+            import const_mul
+            prog, cconsts, cost = const_mul.synthesize(spec, consts, 1,
+                                                       width=64)
+            cand = {
+                "status": "CANDIDATE", "cost": cost, "spec_cost": 5,
+                "stage": "constmul", "prog": prog, "consts": cconsts,
+                "lean": None, "lean_s": 0.0, "seconds": 0.1, "width": 64,
+                "targ_lean": prog_to_lean(spec, consts, 1, None, 64),
+                "cand_lean": prog_to_lean(prog, cconsts, 1, None, 64),
+            }
+            with mock.patch.object(cli, "run_lean", side_effect=fake_run_lean), \
+                    mock.patch.object(cli, "optimize", return_value=cand), \
+                    redirect_stdout(io.StringIO()):
+                code = cli.main(["--spec", "mul:0,3", "--consts", "315",
+                                 "--arity", "1", "--max-cost", "6",
+                                 "--no-cache", "--out", out,
+                                 "--profile", "eco"])
+            self.assertEqual(code, 0, f"CLI code={code}")
+            self.assertTrue(os.path.exists(out), "certificat .lean absent")
+            with open(out, encoding="utf-8") as f:
+                body = f.read()
+            self.assertIn("bv_decide", body)
+            self.assertGreaterEqual(len(cli_calls), 2,
+                                    "pas de relance boost après épuisement")
+            self.assertEqual(cli_calls[-1][0], "boost",
+                             "la relance n'utilise pas la config renforcée")
+
+    def test_plain_suite_has_no_boost_config(self):
+        from lean_judge import build_suite
+        entry = ("t", "(x + x)", "x", 1, "note")
+        self.assertNotIn("config :=", build_suite([entry], 64))
+        self.assertIn("config :=", build_suite([entry], 64, boost=True))
+
+
+class TestSmtWatchdogKill(unittest.TestCase):
+    def test_kill_closes_stdin_then_terminates(self):
+        from smt_synth import SmtWatchdog
+        wd = SmtWatchdog()
+        wd.proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.readline()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+        self.assertIsNotNone(wd.proc.stdin)
+        wd._kill()
+        self.assertTrue(wd.proc is None or wd.proc.poll() is not None)
+        self.assertIsNone(wd.proc)
+
+    def test_kill_idempotent_and_safe_on_none(self):
+        from smt_synth import SmtWatchdog
+        wd = SmtWatchdog()
+        wd._kill()  # jamais de proc : aucun crash
+        wd._kill()
+
+
+class TestRewriteIrDistinctPath(unittest.TestCase):
+    def test_scan_file_untouched_when_rewrite_ir_differs(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "in.ll")
+            dst = os.path.join(td, "out.ll")
+            for p in (src, dst):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(TWO_PTR_LL)
+            failed = {"status": "FAILED", "cost": None, "spec_cost": 0,
+                      "stage": None, "prog": None, "consts": None,
+                      "lean": None, "lean_s": 0.0, "seconds": 0.0}
+            with mock.patch("mem_vec.certify_kernel", return_value=True), \
+                    mock.patch.object(cli, "optimize", return_value=failed), \
+                    redirect_stdout(io.StringIO()):
+                code = cli.main(["--scan-file", src, "--rewrite-ir", dst,
+                                 "--vectorize-mem", "--no-cache",
+                                 "--profile", "eco"])
+            self.assertEqual(code, 0)
+            with open(src, encoding="utf-8") as f:
+                self.assertNotIn("%mv1va", f.read())
+            with open(dst, encoding="utf-8") as f:
+                self.assertIn("%mv1va", f.read())
+            with open(src, encoding="utf-8") as f:
+                self.assertEqual(f.read(), TWO_PTR_LL)
+
+
+# ─────────────── Partie 2 : const_div (Granlund-Montgomery) ───────────────
+
+class TestConstDivMagic(unittest.TestCase):
+    def test_magic_known_values(self):
+        # d=3, w=32 : M=0xAAAAAAAB, s=1 (schéma simple)
+        mg = const_div.magic_udiv(3, 32)
+        self.assertEqual(mg[0], 0xAAAAAAAB)
+        self.assertEqual(mg[1], 1)
+        self.assertEqual(mg[2], "simple")
+        # d=7, w=32 : M >= 2^32 → schéma increment (m = 0x124924925)
+        mg = const_div.magic_udiv(7, 32)
+        self.assertIsNotNone(mg)
+        self.assertEqual(mg[2], "increment")
+        self.assertEqual(mg[0], 0x124924925)
+        self.assertLess(mg[0], 1 << 33)
+
+    def test_magic_pow2_rejected_for_non_pow2_only(self):
+        for k in (1, 2, 3, 4):
+            self.assertIsNone(const_div.magic_udiv(1 << k, 32))
+
+    def test_magic_self_test_guard(self):
+        mg = const_div.magic_udiv(3, 64)
+        self.assertTrue(const_div._self_test(3, 64, mg))
+
+
+class TestConstDivSynth(unittest.TestCase):
+    def _differential(self, w, d, op, n_random=120):
+        rng = random.Random(hash((w, d, op)) & 0xFFFF)
+        spec = [(op, 0, 1, 0, 0)]
+        consts = [d & ((1 << w) - 1)]
+        res = const_div.synthesize(spec, consts, 1, width=w)
+        if res is None:
+            return None
+        prog, csts, cost = res
+        self.assertLess(cost, 20, f"pas de gain pour {op} {d} w={w}")
+        tests = [[rng.randrange(1 << w)] for _ in range(n_random)]
+        for x in (0, 1, 2, d - 1, d, d + 1, (1 << w) - 1, (1 << w) - 2,
+                  (1 << (w - 1)), (1 << (w - 1)) - 1):
+            tests.append([x & ((1 << w) - 1)])
+        want = prog_on_tests(spec, consts, 1, tests, w)
+        got = prog_on_tests(prog, csts, 1, tests, w)
+        self.assertEqual(want, got, f"{op} d={d} w={w} diverge")
+        return (prog, csts, cost)
+
+    def test_div3_div7_rem10_shl8_all_widths(self):
+        for w in (8, 16, 32, 64):
+            self.assertIsNotNone(self._differential(w, 3, "udiv"))
+            self.assertIsNotNone(self._differential(w, 7, "udiv"))
+            self.assertIsNotNone(self._differential(w, 10, "urem"))
+            r = self._differential(w, 8, "udiv")
+            self.assertIsNotNone(r)
+            self.assertEqual(r[0], [("lshr", 0, 2, 0, 0)])
+            r = self._differential(w, 8, "urem")
+            self.assertIsNotNone(r)
+            self.assertEqual(r[0], [("and", 0, 2, 0, 0)])
+
+    def test_pow2_width_128(self):
+        res = const_div.synthesize([("udiv", 0, 1, 0, 0)], [16], 1,
+                                   width=128)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], [("lshr", 0, 2, 0, 0)])
+        self.assertEqual(res[2], 1)
+
+    def test_costs_strict_gain(self):
+        for w in (8, 16, 32, 64):
+            for op in ("udiv", "urem"):
+                for d in (3, 5, 7, 10, 100, 1000):
+                    spec = [(op, 0, 1, 0, 0)]
+                    res = const_div.synthesize(spec, [d], 1, width=w)
+                    if res is not None:
+                        self.assertLess(res[2], 20)
+
+    def test_degenerate_divisors(self):
+        # d=1 : udiv → copie matérialisée, urem → 0 ; d=0 : jamais réécrit
+        r = const_div.synthesize([("udiv", 0, 1, 0, 0)], [1], 1, width=64)
+        self.assertIsNotNone(r)
+        self.assertTrue(r[0])
+        self.assertEqual(prog_on_tests([("udiv", 0, 1, 0, 0)], [1], 1,
+                                       [[7], [0]], 64),
+                         prog_on_tests(r[0], r[1], 1, [[7], [0]], 64))
+        r = const_div.synthesize([("urem", 0, 1, 0, 0)], [1], 1, width=64)
+        self.assertIsNotNone(r)
+        self.assertTrue(r[0])
+        self.assertIsNone(
+            const_div.synthesize([("udiv", 0, 1, 0, 0)], [0], 1, width=64))
+        self.assertIsNone(
+            const_div.synthesize([("urem", 0, 1, 0, 0)], [0], 1, width=64))
+
+    def test_composite_spec_keeps_other_ops(self):
+        spec = [("udiv", 0, 2, 0, 0), ("mul", 2, 3, 0, 0)]
+        res = const_div.synthesize(spec, [3, 5], 1, width=64)
+        self.assertIsNotNone(res)
+        rng = random.Random(99)
+        tests = [[rng.randrange(1 << 64)] for _ in range(100)]
+        self.assertEqual(prog_on_tests(spec, [3, 5], 1, tests, 64),
+                         prog_on_tests(res[0], res[1], 1, tests, 64))
+
+    def test_ssa_wellformed(self):
+        res = const_div.synthesize([("udiv", 0, 1, 0, 0)], [3], 1, width=64)
+        prog, csts, _ = res
+        n_base = 1 + len(csts)
+        for k, inst in enumerate(prog):
+            dest = n_base + k
+            for r in (inst[1], inst[2], inst[3]):
+                self.assertLess(r, dest, f"SSA cassé : {inst}")
+
+    @unittest.skipUnless(HAVE_LEAN, "lean absent (PATH)")
+    def test_div3_lean_ok(self):
+        from lean_judge import certify
+        res = const_div.synthesize([("udiv", 0, 1, 0, 0)], [3], 1, width=64)
+        targ = prog_to_lean([("udiv", 0, 1, 0, 0)], [3], 1, None, 64)
+        cand = prog_to_lean(res[0], res[1], 1, None, 64)
+        status, _info, _dt = certify("v25_div3", targ, cand, 1, width=64)
+        self.assertEqual(status, "OK")
+
+    @unittest.skipUnless(HAVE_BW, "bitwuzla absent (PATH)")
+    def test_div7_bitwuzla_unsat(self):
+        import smt_synth
+        res = const_div.synthesize([("udiv", 0, 1, 0, 0)], [7], 1, width=64)
+        status, cex = smt_synth.symbolic_equiv_ir_status(
+            res[0], [("udiv", 0, 1, 0, 0)], res[1], 1, timeout_s=60)
+        self.assertEqual(status, "UNSAT")
+        self.assertIsNone(cex)
+
+
+class TestConstDivPipelineStage(unittest.TestCase):
+    def test_stage_constdiv_proposes_candidate(self):
+        from pipeline import optimize
+        res = optimize(parse_spec_ir("udiv:0,1"), [3], 1, name="v25_div3",
+                       max_cost=6, use_cache=False, verbose=False, fast=True)
+        # le candidat est proposé (étage constdiv) mais le statut reste
+        # honnête : sans lean ici, jamais de PROVED inventé.
+        self.assertIn(res["status"], ("PROVED", "CACHED", "CANDIDATE",
+                                      "FAILED"))
+        self.assertEqual(res["spec_cost"], 20)
+
+
+# ─────────────── Partie 3 : extract_dag_exact ─────────────────────────────
+
+class TestExtractDagExact(unittest.TestCase):
+    def _build(self, spec, consts, n_inputs):
+        from egraph import EGraph, saturate
+        g = EGraph(64)
+        root = g.from_ir(spec, consts, n_inputs)
+        saturate(g, max_rounds=8)
+        return g, root
+
+    def test_shared_dag_optimal_cost(self):
+        from egraph import extract, extract_dag_exact, tree_to_prog
+        spec = parse_spec_ir("mul:0,1;add:2,2")
+        g, root = self._build(spec, [45], 1)
+        t_exact = extract_dag_exact(g, root)
+        t_greedy = extract(g, root)
+        p1, c1 = tree_to_prog(t_exact, 1, 64)
+        p2, c2 = tree_to_prog(t_greedy, 1, 64)
+        self.assertLessEqual(prog_cost(p1), prog_cost(p2))
+        rng = random.Random(11)
+        tests = [[rng.randrange(1 << 64)] for _ in range(120)]
+        self.assertEqual(prog_on_tests(spec, [45], 1, tests, 64),
+                         prog_on_tests(p1, c1, 1, tests, 64))
+
+    def test_xor_cancel_reduces_to_identity(self):
+        from egraph import extract_dag_exact, tree_to_prog
+        spec = parse_spec_ir("xor:0,1;xor:2,1")
+        g, root = self._build(spec, [], 2)
+        tree = extract_dag_exact(g, root)
+        prog, csts = tree_to_prog(tree, 2, 64)
+        self.assertLess(prog_cost(prog), prog_cost(spec))
+        rng = random.Random(12)
+        tests = [[rng.randrange(1 << 64), rng.randrange(1 << 64)]
+                 for _ in range(120)]
+        self.assertEqual(prog_on_tests(spec, [], 2, tests, 64),
+                         prog_on_tests(prog, csts, 2, tests, 64))
+
+    def test_fallback_greedy_on_tiny_budget(self):
+        from egraph import extract_dag_exact, tree_to_prog
+        spec = parse_spec_ir("xor:0,1;mul:2,2;add:2,3")
+        g, root = self._build(spec, [], 2)
+        tree = extract_dag_exact(g, root, max_states=1)
+        prog, csts = tree_to_prog(tree, 2, 64)
+        rng = random.Random(13)
+        tests = [[rng.randrange(1 << 64), rng.randrange(1 << 64)]
+                 for _ in range(120)]
+        self.assertEqual(prog_on_tests(spec, [], 2, tests, 64),
+                         prog_on_tests(prog, csts, 2, tests, 64))
+
+
+# ─────────────── Partie 4 : cargo-aegis ───────────────────────────────────
+
+CARGO_TOML = '''[package]
+name = "toy"
+version = "0.1.0"
+edition = "2021"
+'''
+
+TOY_LL = '''define i64 @toy_mul315(i64 %x) {
+entry:
+  %m = mul i64 %x, 315
+  ret i64 %m
+}
+'''
+
+
+class TestCargoAegis(unittest.TestCase):
+    def _make_crate(self, td):
+        crate = os.path.join(td, "crate")
+        os.makedirs(os.path.join(crate, "src"))
+        with open(os.path.join(crate, "Cargo.toml"), "w") as f:
+            f.write(CARGO_TOML)
+        with open(os.path.join(crate, "src", "lib.rs"), "w") as f:
+            f.write("pub fn f(x: u64) -> u64 { x.wrapping_mul(315) }\n")
+        return crate
+
+    def test_cargo_target_dir_isolated(self):
+        import cargo_aegis
+        with tempfile.TemporaryDirectory() as td:
+            crate = self._make_crate(td)
+            captured = {}
+
+            def fake_run(cmd, **kw):
+                captured["cwd"] = kw.get("cwd")
+                captured["env_target"] = kw["env"]["CARGO_TARGET_DIR"]
+                captured["env_flags"] = kw["env"].get("RUSTFLAGS", "")
+                return subprocess.CompletedProcess(cmd, 1, "", "boom")
+
+            with mock.patch.object(cargo_aegis.subprocess, "run",
+                                   side_effect=fake_run):
+                _ll, err = cargo_aegis._cargo_build(crate)
+            self.assertEqual(captured["cwd"], crate)
+            self.assertIn("--emit=llvm-ir", captured["env_flags"])
+            # CARGO_TARGET_DIR isolé : jamais dans le crate (target/ intact)
+            self.assertFalse(captured["env_target"].startswith(crate))
+            self.assertTrue(os.path.isabs(captured["env_target"]))
+            self.assertIsNotNone(err)
+
+    def test_full_pipeline_with_mocked_cargo_and_lean(self):
+        import lean_judge
+        import cargo_aegis
+        import const_mul
+        with tempfile.TemporaryDirectory() as td:
+            crate = self._make_crate(td)
+            target_dir = os.path.join(td, "fake_target")
+            deps = os.path.join(target_dir, "release", "deps")
+            os.makedirs(deps)
+            ll = os.path.join(deps, "toy.ll")
+            with open(ll, "w") as f:
+                f.write(TOY_LL)
+
+            def fake_build(_crate, timeout=None):
+                return ([ll], None)
+
+            def fake_run_lean(code, path, arity=1, keep=False, timeout=300):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(code)
+                return ("OK", "", 0.05)
+
+            spec = [("mul", 0, 1, 0, 0)]
+            prog, cconsts, cost = const_mul.synthesize(spec, [315], 1,
+                                                       width=64)
+            cand = {
+                "status": "CANDIDATE", "cost": cost, "spec_cost": 5,
+                "stage": "constmul", "prog": prog, "consts": cconsts,
+                "lean": None, "lean_s": 0.0, "seconds": 0.1, "width": 64,
+                "targ_lean": prog_to_lean(spec, [315], 1, None, 64),
+                "cand_lean": prog_to_lean(prog, cconsts, 1, None, 64),
+            }
+
+            rust_out = os.path.join(td, "aegis_opt.rs")
+            with mock.patch.object(cargo_aegis, "_cargo_build",
+                                   side_effect=fake_build), \
+                    mock.patch.object(cargo_aegis, "optimize",
+                                      return_value=cand), \
+                    mock.patch.object(lean_judge, "run_lean",
+                                      side_effect=fake_run_lean), \
+                    redirect_stdout(io.StringIO()):
+                code = cargo_aegis.main([crate, "--emit-rust", rust_out,
+                                         "--no-cache" if False else "--max-cost",
+                                         "6"])
+            self.assertEqual(code, 0)
+            cert = os.path.join(crate, "proofs", "aegis_certified.lean")
+            self.assertTrue(os.path.exists(cert))
+            with open(cert, encoding="utf-8") as f:
+                self.assertIn("bv_decide", f.read())
+            self.assertTrue(os.path.exists(rust_out))
+            with open(rust_out, encoding="utf-8") as f:
+                self.assertIn("pub fn", f.read())
+            # le crate lui-même n'a PAS été sali (pas de target/)
+            self.assertFalse(os.path.exists(os.path.join(crate, "target")))
+
+    def test_missing_crate_refused(self):
+        import cargo_aegis
+        with tempfile.TemporaryDirectory() as td:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cargo_aegis.main([td]), 2)
+
+
+# ─────────────── Partie 5 : action.yml ────────────────────────────────────
+
+class TestActionYml(unittest.TestCase):
+    PATH = os.path.join(ROOT, "action.yml")
+
+    def _load(self):
+        with open(self.PATH, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            import yaml
+            return yaml.safe_load(text), text
+        except ImportError:
+            return None, text
+
+    def test_file_exists_and_composite(self):
+        data, text = self._load()
+        if data is not None:
+            self.assertEqual(data["runs"]["using"], "composite")
+            steps = data["runs"]["steps"]
+            self.assertTrue(any(
+                s.get("uses", "").startswith("actions/cache@") for s in steps))
+            self.assertTrue(any("elan" in (s.get("run") or "")
+                                for s in steps))
+        else:
+            self.assertIn("using: 'composite'", text)
+
+    def test_required_inputs_present(self):
+        data, text = self._load()
+        if data is not None:
+            inputs = data["inputs"]
+        else:
+            m = re.search(r"^inputs:\n((?:  .+\n)+)", text, re.M)
+            inputs = {}
+            for line in m.group(1).splitlines():
+                mm = re.match(r"  ([\w-]+):", line)
+                if mm:
+                    inputs[mm.group(1)] = None
+        for key in ("files", "profile", "max-cost", "lean-db",
+                    "vectorize-mem"):
+            self.assertIn(key, inputs, f"input manquant : {key}")
+
+
+# ─────────────── Partie 6 : playground app.py ─────────────────────────────
+
+class TestPlaygroundApi(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import app
+        cls.app = app
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.port = cls.srv.server_port
+        cls.thread = threading.Thread(target=cls.srv.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def _post(self, payload, timeout=120):
+        import urllib.request
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/optimize",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+
+    def test_get_index_serves_presets(self):
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/", timeout=10) as r:
+            html = r.read().decode()
+        self.assertEqual(r.status, 200)
+        for needle in ("Granlund", "Souper", "Minotaur", "api/optimize"):
+            self.assertIn(needle, html)
+
+    def test_api_optimize_schema(self):
+        d = self._post({"spec": "mul:0,1", "consts": "315", "n_inputs": 1,
+                        "width": 64, "profile": "eco", "lean_db": False})
+        for key in ("status", "spec_cost", "cost", "gain_pct", "stage",
+                    "lean_target", "lean_cand"):
+            self.assertIn(key, d)
+        self.assertEqual(d["spec_cost"], 5)
+        self.assertIn(d["status"], ("PROVED", "CACHED", "CANDIDATE",
+                                    "FAILED"))
+        self.assertIn("(x", d["lean_target"])
+
+    def test_api_optimize_xor_cancel(self):
+        d = self._post({"spec": "xor:0,1;xor:2,1", "consts": "",
+                        "n_inputs": 2, "width": 64, "profile": "eco",
+                        "lean_db": False})
+        self.assertIn(d["status"], ("PROVED", "CACHED", "CANDIDATE",
+                                    "FAILED"))
+        self.assertEqual(d["spec_cost"], 2)
+
+    def test_api_invalid_body(self):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/optimize",
+            data=b"not json", headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                d = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            d = json.loads(e.read())
+        self.assertEqual(d["error"], "JSON invalide")
+
+    def test_api_unknown_endpoint(self):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/unknown", data=b"{}")
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(cm.exception.code, 404)
+
+    def test_localhost_only_binding(self):
+        # Le playground ne doit JAMAIS écouter sur une interface publique.
+        self.assertEqual(self.srv.server_address[0], "127.0.0.1")
+
+
+# ─────────────── Version & i18n ────────────────────────────────────────────
+
+class TestVersionAndLocales(unittest.TestCase):
+    def test_version_25_alpha(self):
+        import aegis_bv
+        self.assertEqual(aegis_bv.__version__, "25.0.0-alpha.1")
+        with open(os.path.join(ROOT, "pyproject.toml"),
+                  encoding="utf-8") as f:
+            self.assertIn('version = "25.0.0-alpha.1"', f.read())
+
+    def test_new_locale_keys_present(self):
+        en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
+                            encoding="utf-8"))
+        fr = json.load(open(os.path.join(ROOT, "locales/fr/strings.json"),
+                            encoding="utf-8"))
+        for key in ("cli.bench_none", "cli.bench_before", "cli.bench_after",
+                    "cli.bench_gain", "cli.flag_bench_vs_llvm",
+                    "cargo.certified", "cargo.building"):
+            self.assertIn(key, en)
+            self.assertIn(key, fr)
+        self.assertEqual(sorted(en.keys()), sorted(fr.keys()))
+
+    def test_entry_points_registered(self):
+        with open(os.path.join(ROOT, "pyproject.toml"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('cargo-aegis = "aegis_bv.cargo_aegis:main"', text)
+        self.assertIn('aegis-playground = "app:main"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -79,6 +79,7 @@ _SCALAR_MAP = {
     "add": "add", "sub": "sub", "mul": "mul",
     "and": "and", "or": "or", "xor": "xor",
     "shl": "shl", "lshr": "lshr", "ashr": "ashr",
+    "udiv": "udiv", "urem": "urem",
 }
 _VEC_MAP = {  # width == 128 : lanes 32 bits (<4 x i32>)
     "vadd32": "add", "vsub32": "sub", "vxor128": "xor", "vshl32": "shl",
@@ -186,6 +187,30 @@ def mca_metrics(prog, consts, n_inputs, width, cpu, timeout=MCA_TIMEOUT_S):
     if metrics is not None:
         _memo[key] = metrics
     return metrics
+
+
+def bench_before_after(spec_prog, spec_consts, cand_prog, cand_consts,
+                       n_inputs, width, cpu=None, timeout=MCA_TIMEOUT_S):
+    """V25 — benchmark matériel avant/après via llvm-mca (fail-soft).
+
+    Retourne un dict {before, after, gain_rthroughput, gain_cycles}
+    ou None si llvm-mca est indisponible ou une des mesures échoue.
+    Le gain est (avant − après) : positif = l'optimisation accélère.
+    """
+    cpu = cpu or _UNAME_CPU.get(os.uname().machine.lower())
+    before = mca_metrics(spec_prog, spec_consts, n_inputs, width, cpu,
+                         timeout=timeout)
+    if before is None:
+        return None
+    after = mca_metrics(cand_prog, cand_consts, n_inputs, width, cpu,
+                        timeout=timeout)
+    if after is None:
+        return None
+    return {"before": before, "after": after,
+            "gain_rthroughput": round(before[0] - after[0], 4),
+            "gain_cycles": before[1] - after[1],
+            "gain_uops": before[2] - after[2],
+            "cpu": cpu}
 
 
 def rank_key_fn(mca_cpu, n_inputs, width):

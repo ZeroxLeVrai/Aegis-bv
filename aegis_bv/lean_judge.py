@@ -113,14 +113,19 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity):
             + f"\n#print axioms {name}\n")
 
 
-def build_suite(entries, width=64):
-    """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)]."""
+def build_suite(entries, width=64, boost=False):
+    """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)].
+
+    boost=True : tactique renforcée (config SAT étendue + acNf, cf.
+    build_lean) — relance de re-vérification finale quand la preuve
+    standard a échoué par épuisement du solveur SAT interne."""
     names = [entry[0] for entry in entries]
     for name in names:
         _validate_name(name)
     if len(names) != len(set(names)):
         raise ValueError("noms de théorèmes dupliqués dans build_suite")
     out = [LEAN_HEADER]
+    tactic = _tactic(boost)
     for name, targ, cand, arity, meta in entries:
         sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
         call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
@@ -129,7 +134,7 @@ def build_suite(entries, width=64):
                    f"def {name}_targ {sig} : BitVec {width} := {targ}\n"
                    f"def {name}_cand {sig} : BitVec {width} := {cand}\n"
                    f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-                   f"simp only [{name}_cand, {name}_targ] <;> bv_decide\n"
+                   f"simp only [{name}_cand, {name}_targ] <;> {tactic}\n"
                    f"#print axioms {name}\n")
     return "\n".join(out)
 

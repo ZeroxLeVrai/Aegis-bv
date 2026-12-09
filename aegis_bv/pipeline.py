@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cache as cache_mod
+import const_div
 import const_mul
 import engine
 from egraph import optimize_ir, record_rule
@@ -162,6 +163,17 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         p3, c3, cost3 = cm
         log(f"étage constmul : coût {cost3}")
         candidates.append(("constmul", p3, c3, cost3))
+
+    # ── V25 : division/modulo par constante (Granlund-Montgomery, HD
+    # ch. 10-9) — udiv/urem à diviseur constant → mulhu + shifts/adds.
+    # Générateur comme constmul : les oracles revalident intégralement. ──
+    try:
+        cd = const_div.synthesize(spec_prog, consts, n_inputs, width=width)
+    except Exception:
+        cd = None
+    if cd is not None and cd[2] < spec_cost:
+        log(f"étage constdiv : coût {cd[2]}")
+        candidates.append(("constdiv", cd[0], cd[1], cd[2]))
 
     # ── V24.1 : mine d'or formelle Lean 4 (STRICTEMENT opt-in) ──
     # Propose UNIQUEMENT un candidat à l'étage "lean_db" ; il est ensuite

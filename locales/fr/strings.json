@@ -213,5 +213,22 @@
   "cli.vectorize_error": "✗ vectorisation mémoire impossible : {e}",
   "cli.vectorize_prescan": "  ▸ vectorisation mémoire (pré-scan fichier complet) : {n} groupe(s) fusionné(s)",
   "cli.vectorize_only_ok": "✓ {n} groupe(s) vectoriel(s) certifié(s) et réécrit(s) — aucun bloc scalaire à optimiser",
-  "menu.profile_prompt": "  Profil de puissance (eco/balanced/max/extreme) [balanced] : "
+  "menu.profile_prompt": "  Profil de puissance (eco/balanced/max/extreme) [balanced] : ",
+  "cli.bench_none": "llvm-mca : indisponible — mesure matérielle avant/après ignorée (fail-soft)",
+  "cli.bench_before": "  avant     : Block RThroughput {rt} — {cycles} cycles ({cpu})",
+  "cli.bench_after": "  après     : Block RThroughput {rt} — {cycles} cycles",
+  "cli.bench_gain": "  gain matériel : RThroughput −{rt}, cycles −{cycles}, µops −{uops} (llvm-mca)",
+  "cli.flag_bench_vs_llvm": "--bench-vs-llvm : mesure via llvm-mca les cycles CPU et le débit (Block RThroughput) avant et après optimisation, et affiche le gain matériel exact (fail-soft si llvm-mca est absent)",
+  "cargo.no_crate": "✗ aucun Cargo.toml trouvé dans {path} — cargo-aegis exige la racine d'un crate Rust",
+  "cargo.building": "▶ compilation de {path} (CARGO_TARGET_DIR isolé, RUSTFLAGS=--emit=llvm-ir)",
+  "cargo.build_failed": "✗ cargo build a échoué : {e}",
+  "cargo.ll_found": "  ▸ {n} fichier(s) LLVM IR générés",
+  "cargo.no_blocks": "aucun bloc scalaire i64 optimisable trouvé dans l'IR LLVM généré",
+  "cargo.row": "  {name:<28} spec={spec:<3} → {status} (coût {cost})",
+  "cargo.no_candidates": "aucun candidat certifié — crate laissé intact (fail-closed)",
+  "cargo.certify_failed": "✗ certification Lean 4 refusée ({status}) — aucun certificat écrit : {info}",
+  "cargo.certified": "✓ {n} optimisation(s) certifiée(s) par Lean 4 → {path}",
+  "cargo.rust_emitted": "✓ {n} fonction(s) Rust optimisée(s) émise(s) → {path}",
+  "cargo.rust_none": "aucune fonction Rust émissible (preuve OK mais émission refusée, fail-closed)",
+  "cargo.done": "cargo-aegis terminé en {s}s"
 }

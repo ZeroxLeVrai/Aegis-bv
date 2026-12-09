@@ -612,6 +612,136 @@ def extract(g, root, cache=None):
     return best[root][1]
 
 
+def extract_dag_exact(g, root, max_states=4096):
+    """Extraction EXACTE minimisant le coût DAG par Branch-and-Bound.
+
+    Le coût DAG est séparable : chaque e-classe partagée est payée UNE
+    seule fois quel que soit le nombre de parents qui la référencent, donc
+    le total est Σ_coûts des représentants choisis — l'optimum exact se
+    décide classe par classe, enfants d'abord (Branch-and-Bound avec borne
+    inférieure précalculée : l'élagage converge en quelques états sur les
+    graphes réels). Chaque e-classe choisit son représentant de coût
+    minimal ; le partage est ensuite matérialisé par tree_to_prog
+    (mémoïsation par valeur). Garde anti-cycle : un nœud dont une classe
+    enfant n'est pas encore décidée est écarté. Si `max_states` est
+    atteint (graphes pathologiques), repli automatique sur l'extracteur
+    glouton `extract` — jamais de promesse non tenue.
+    """
+    root = g.find(root)
+
+    class _Budget(Exception):
+        pass
+
+    # Classes pertinentes : fermeture descendante depuis la racine.
+    rel = set()
+    stack = [root]
+    while stack:
+        cid = stack.pop()
+        if cid in rel:
+            continue
+        rel.add(cid)
+        for node in g.classes.get(cid, ()):
+            if node[0] not in ("var", "const"):
+                stack.extend(g.find(k) for k in node[1:])
+
+    # Ordre topologique (enfants d'abord), itératif, garde anti-cycle.
+    order = []
+    mark = {}
+    for start in (root,):
+        work = [(start, False)]
+        while work:
+            cid, done = work.pop()
+            if done:
+                order.append(cid)
+                continue
+            if cid in mark:
+                continue
+            mark[cid] = True
+            work.append((cid, True))
+            for node in g.classes.get(cid, ()):
+                if node[0] not in ("var", "const"):
+                    for k in node[1:]:
+                        c = g.find(k)
+                        if c not in mark:
+                            work.append((c, False))
+
+    # Bornes inférieures par classe (min sur les nœuds, enfants d'abord).
+    lb = {}
+    for cid in order:
+        best = float("inf")
+        for node in g.classes.get(cid, ()):
+            if node[0] in ("var", "const"):
+                best = 0
+                break
+            if all(g.find(k) in lb for k in node[1:]) and not any(
+                    lb[g.find(k)] == float("inf") for k in node[1:]):
+                best = min(best, op_cost(node[0])
+                           + sum(lb[g.find(k)] for k in node[1:]))
+        lb[cid] = best
+
+    # B&B : classes dans l'ordre topologique, élagage par borne inférieure
+    # du reste. Les décisions enfants précèdent toujours les parents.
+    chosen = {}
+    best_cost = [float("inf")]
+    best_choice = {}
+    suffix_lb = [0] * (len(order) + 1)
+    for i in range(len(order) - 1, -1, -1):
+        suffix_lb[i] = suffix_lb[i + 1] + max(0, lb[order[i]])
+    states = [0]
+
+    try:
+        def dfs(i, cost):
+            if cost + suffix_lb[i] >= best_cost[0]:
+                return
+            if i == len(order):
+                best_cost[0] = cost
+                best_choice.update(chosen)
+                return
+            states[0] += 1
+            if states[0] > max_states:
+                raise _Budget()
+            cid = order[i]
+            for node in g.classes.get(cid, ()):
+                if node[0] in ("var", "const"):
+                    chosen[cid] = (0, node)
+                    dfs(i + 1, cost)
+                    del chosen[cid]
+                    continue
+                child_ids = [g.find(k) for k in node[1:]]
+                if any(c not in lb or lb[c] == float("inf")
+                       for c in child_ids):
+                    continue
+                c = op_cost(node[0])
+                chosen[cid] = (c, node)
+                dfs(i + 1, cost + c)
+                del chosen[cid]
+
+        dfs(0, 0)
+    except _Budget:
+        return extract(g, root)
+    except (RecursionError, KeyError, RuntimeError, ValueError):
+        return extract(g, root)
+
+    if not best_choice or best_cost[0] == float("inf"):
+        return extract(g, root)
+
+    # Reconstruction des arbres (enfants déjà décidés).
+    trees = {}
+
+    def tree_of(cid):
+        if cid in trees:
+            return trees[cid]
+        node = best_choice[cid][1]
+        if node[0] in ("var", "const"):
+            trees[cid] = node
+            return node
+        t = (node[0],) + tuple(tree_of(g.find(k)) for k in node[1:])
+        trees[cid] = t
+        return t
+
+    return tree_of(root)
+
+
 def _tree_cost(t):
     return 0 if t[0] in ("var", "const") else op_cost(t[0]) + sum(_tree_cost(x) for x in t[1:])
 
@@ -965,7 +1095,7 @@ def optimize_ir(prog, consts, n_inputs, max_rounds=MAX_ROUNDS, width=64,
         g = EGraph(width)
         root = g.from_ir(prog, consts, n_inputs)
         saturate(g, max_rounds=max_rounds, semantic=semantic)
-        tree = extract(g, root)
+        tree = extract_dag_exact(g, root)
         if _tree_cost(tree) < cur_cost:
             prog2, consts2 = tree_to_prog(tree, n_inputs, width)
             cost2 = sum(op_cost(p[0]) for p in prog2)

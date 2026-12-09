@@ -1,0 +1,48 @@
+# ARCHITECTURE — Aegis-bv v25 (1 page)
+
+## Flux de données
+`frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
+`pipeline.optimize` → étages générateurs → oracles → artefacts
+(`.lean` certifié, C99/Rust/AVX émis, JSON).
+
+## Invariants fail-closed (non négociables)
+1. **Jamais de statut sans preuve** : tout candidat passe `diff_check`
+   (exécution différentielle), Bitwuzla, Lean 4 `bv_decide` +
+   `#print axioms` (aucun axiome caché). Un étage qui ne peut pas prouver
+   ne propose rien.
+2. **Les étages ne sont que des GÉNÉRATEURS** (e-graph, constmul,
+   constdiv, lean_db, Rust, SMT) : jamais un juge.
+3. **Fail-soft/fail-closed** : outil absent (lean, bitwuzla, llvm-mca,
+   cargo) → statut honnête, jamais inventé ; aucune écriture sans preuve.
+
+## Étages (dans `aegis_bv/pipeline.py`)
+- **e-graph** (`egraph.py`) : saturation par règles apprises + extraction
+  exacte du coût DAG (`extract_dag_exact`, B&B, repli glouton).
+- **constmul** (`const_mul.py`) : `x*C` → chaînes add/sub/shl
+  (Hacker's Delight 10-2, cache persistant, BFS Rust natif).
+- **constdiv** (`const_div.py`) : `x/d`, `x%d` → magic Granlund-Montgomery
+  (condition exacte O(1), schémas simple + increment, pow2 8..128).
+- **lean_db** (`lean_library.py`, opt-in `--lean-db`) : mine d'or
+  d'identités BitVec ; ne propose que des candidats re-vérifiés.
+- **rust** (`engine.rs` via `engine.py`) : recherche native (mulhu non
+  supporté côté Rust → INVALID_SPEC fail-soft).
+- **bitwuzla** (`smt_synth.py`) : synthèse SMT avec watchdog propre
+  (`SmtWatchdog._kill` ferme stdin).
+
+## Modules
+- `ir.py` : sémantique de référence unique (`ir_eval`), coûts, émission
+  Lean (`prog_to_lean`, let-bindings sur DAG partagé).
+- `lean_judge.py` : `build_suite` (+ `boost`), `run_lean`, verdicts.
+- `mem_vec.py` : vectorisation SLP mémoire, nommage SSA unique (`%mv{i}va/vb`).
+- `resources.py` : profils eco/balanced/max/extreme (RAM/CPU/budgets).
+- `emitcode.py` : émission C99/Rust (refus sans PROVED).
+- `mca_cost.py` : coût matériel llvm-mca (+ `--bench-vs-llvm` avant/après).
+- `cli.py` / `menu.py` / `i18n.py` + `locales/{en,fr}` : interface bilingue.
+- `diagnose.py` : diagnostic d'échec actionnable (n'affaiblit jamais).
+- `cargo_aegis.py` (`cargo-aegis`), `action.yml`, `app.py`
+  (`aegis-playground`) : écosystème 1-clic.
+- `cache.py` : cache de preuves rejouées Lean (accélérateur, jamais juge).
+
+## Largeurs
+Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`
+(diff_check puis preuve Lean directe). 128 bits : e-graph + SMT.

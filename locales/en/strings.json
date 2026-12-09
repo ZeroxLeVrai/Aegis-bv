@@ -213,5 +213,22 @@
   "cli.vectorize_error": "✗ memory vectorization failed: {e}",
   "cli.vectorize_prescan": "  ▸ memory vectorization (whole-file pre-scan): {n} group(s) fused",
   "cli.vectorize_only_ok": "✓ {n} vector group(s) certified and rewritten — no scalar block to optimize",
-  "menu.profile_prompt": "  Power profile (eco/balanced/max/extreme) [balanced]: "
+  "menu.profile_prompt": "  Power profile (eco/balanced/max/extreme) [balanced]: ",
+  "cli.bench_none": "llvm-mca : unavailable — hardware before/after measurement skipped (fail-soft)",
+  "cli.bench_before": "  before    : Block RThroughput {rt} — {cycles} cycles ({cpu})",
+  "cli.bench_after": "  after     : Block RThroughput {rt} — {cycles} cycles",
+  "cli.bench_gain": "  hardware gain: RThroughput −{rt}, cycles −{cycles}, µops −{uops} (llvm-mca)",
+  "cli.flag_bench_vs_llvm": "--bench-vs-llvm: measure llvm-mca CPU cycles and Block RThroughput before and after optimization, and print the exact hardware gain (fail-soft when llvm-mca is missing)",
+  "cargo.no_crate": "✗ no Cargo.toml found in {path} — cargo-aegis needs a Rust crate root",
+  "cargo.building": "▶ compiling {path} (isolated CARGO_TARGET_DIR, RUSTFLAGS=--emit=llvm-ir)",
+  "cargo.build_failed": "✗ cargo build failed: {e}",
+  "cargo.ll_found": "  ▸ {n} LLVM IR file(s) generated",
+  "cargo.no_blocks": "no optimizable scalar i64 block found in the generated LLVM IR",
+  "cargo.row": "  {name:<28} spec={spec:<3} → {status} (cost {cost})",
+  "cargo.no_candidates": "no certified candidate — crate left untouched (fail-closed)",
+  "cargo.certify_failed": "✗ Lean 4 certification failed ({status}) — no certificate written: {info}",
+  "cargo.certified": "✓ {n} optimization(s) certified by Lean 4 → {path}",
+  "cargo.rust_emitted": "✓ {n} optimized Rust function(s) emitted → {path}",
+  "cargo.rust_none": "no Rust function emittable (proof OK but emission refused, fail-closed)",
+  "cargo.done": "cargo-aegis done in {s}s"
 }

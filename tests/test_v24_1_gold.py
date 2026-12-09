@@ -342,8 +342,14 @@ class TestMemVecSsaRegression(unittest.TestCase):
                                  "--vectorize-mem", "--no-cache",
                                  "--profile", "eco"])
             self.assertEqual(code, 0)
-            with open(path, encoding="utf-8") as f:
+            # V24.1.1 : le résultat vectorisé va vers --rewrite-ir ; le
+            # fichier --scan-file n'est JAMAIS écrasé quand les chemins
+            # diffèrent (les constantes TWO_PTR_LL ne doivent plus y être
+            # vectorisées : registre %mv1va absent du source).
+            with open(out, encoding="utf-8") as f:
                 self.assertIn("%mv1va", f.read())
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn("%mv1va", f.read())
 
 
 # ─────────────────── Partie 1 : let-bindings Lean 4 (DAG) ─────────────────

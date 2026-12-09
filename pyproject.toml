@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-bv"
-version = "24.1.0"
+version = "25.0.0-alpha.1"
 description = "Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4 (bv_decide, zéro sorry)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,10 +18,12 @@ smt = ["bitwuzla==0.11.1"]
 [project.scripts]
 aegis-bv = "aegis_bv.cli:main"
 aegis-menu = "menu:main"
+cargo-aegis = "aegis_bv.cargo_aegis:main"
+aegis-playground = "app:main"
 
 [tool.setuptools]
 packages = ["aegis_bv", "v13"]
-py-modules = ["menu", "colab_setup", "boot", "menu_v13", "colab_v13", "colab_boot"]
+py-modules = ["menu", "colab_setup", "boot", "menu_v13", "colab_v13", "colab_boot", "app"]
 
 [tool.setuptools.package-data]
 aegis_bv = ["engine.rs", "README.md"]

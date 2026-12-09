@@ -14,6 +14,58 @@ discovers a cheaper equivalent program from scratch (CEGIS) and certifies the
 equivalence with Lean 4 `bv_decide`, followed by a `#print axioms` audit on a
 strict whitelist. No Mathlib, no `sorry`.
 
+## Aegis-bv v25 — « Next-Gen Verified Superoptimizer » (25.0.0-alpha.1)
+
+v25 turns Aegis-bv into a 1-click verified-superoptimizer ecosystem:
+constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
+cost 20 → 6–15, widths 8/16/32/64 + pow2 up to 128), exact DAG-cost e-graph
+extraction (branch-and-bound), hardware before/after benchmarking
+(`--bench-vs-llvm` via llvm-mca), a native Rust crate optimizer
+(`cargo-aegis`), a reusable GitHub Action, and a real-time web playground —
+everything fail-closed, everything Lean 4-certified.
+
+**Footprint & capabilities** (feature comparison only — no superiority claim):
+
+| Aspect        | Aegis-bv v25                     | Minotaur                | Souper              |
+|---------------|----------------------------------|-------------------------|---------------------|
+| Footprint     | pure Python stdlib (+ embedded Rust engine built on the fly) | full LLVM toolchain | LLVM + solver build |
+| Install       | `pip install .`                  | LLVM pass + toolkit     | build from source   |
+| Certificates  | Lean 4 `bv_decide` + `#print axioms` | Alive2 fixpoint     | none                |
+| Div/mod by constant | mulhu magic (Granlund–Montgomery, exact O(1) validity test) | via InstCombine | — |
+| CI integration| official composite `action.yml`  | manual                  | manual              |
+| Interactive   | CLI + menu (EN/FR) + web playground | —                    | —                   |
+
+### 1-click quick starts
+
+```bash
+# Optimize a whole Rust crate (isolated CARGO_TARGET_DIR, never touches
+# your target/), certificate in proofs/aegis_certified.lean:
+cargo-aegis /path/to/crate --emit-rust aegis_opt.rs
+
+# Real-time web playground (localhost only, zero dependency):
+aegis-playground --port 8000
+```
+
+In any GitHub repository:
+
+```yaml
+- uses: ZeroxLeVrai/Aegis-bv@main
+  with:
+    files: |
+      kernel.ll
+      math.ll
+    profile: max        # eco | balanced | max | extreme
+    max-cost: '6'
+    lean-db: 'false'    # optional Lean 4 goldmine (strictly opt-in)
+    vectorize-mem: 'true'
+```
+
+One-command Colab demo:
+
+```python
+!curl -fsSL -o /tmp/boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/boot.py && python /tmp/boot.py
+```
+
 ## Architecture
 
 - **Frontend**: CLI expressions, LLVM IR (`--ll`), WAT (`--wat`); supported
@@ -75,6 +127,22 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
+- v25.0.0-alpha.1 (current, « Next-Gen Verified Superoptimizer »):
+  integer division & modulo by constant via exact Granlund–Montgomery magic
+  numbers — new `udiv`/`urem`/`mulhu` IR ops (cost 20/20/5) across
+  ir/smt/emitcode/frontends, new `const_div` stage with a rigorously derived
+  O(1) validity condition (two-residue exactness theorem, exhaustively
+  validated on w=8 and heavily sampled on 16/32/64) covering both the
+  "simple" and the "increment" scheme plus powers of two on 8–128 bits;
+  exact DAG-cost e-graph extraction (`extract_dag_exact`, branch-and-bound
+  with greedy fallback); `--bench-vs-llvm` hardware before/after gain via
+  llvm-mca (fail-soft); `cargo-aegis` Rust crate optimizer (isolated
+  CARGO_TARGET_DIR, Lean certificate, optional Rust emission); official
+  reusable GitHub Action (`action.yml`); real-time web playground (`app.py`,
+  100% stdlib, localhost-only, presets + C99/Rust/Lean side-by-side).
+  v24.1.1 fixes included: solver-exhaustion boost retry, clean
+  `SmtWatchdog._kill`, and `--rewrite-ir` never overwrites `--scan-file`
+  when the paths differ.
 - v24.1.0 (Solid Gold Edition): Colab-benchmark critical fixes — shared-DAG
   Lean 4 proofs now emit `let`-bindings instead of exponentially duplicated
   substitutions (`mul_315` `bv_decide` time collapses from ~71s to seconds),
@@ -92,7 +160,7 @@ separate protocol, and no superiority claim is made here.
   identities from the Lean 4 stdlib / `lean-mlir` / *Hacker's Delight* —
   candidates are never trusted, only re-verified by the full oracle chain;
   `--sync-lean-db` imports external JSON packs on demand.
-- v24.0.0 (current): real hardware cost ranking via `llvm-mca`
+- v24.0.0: real hardware cost ranking via `llvm-mca`
   (`--mca-cpu`, fail-soft), vector widths 256 (AVX2) and 512 (AVX-512)
   proved by Lean 4 `BitVec 256/512` before any intrinsic is emitted
   (fail-closed), SLP memory coalescing scalar→`<4 x i32>`
