@@ -74,6 +74,11 @@ jobs:
               echo "RESULT: FAIL ($((SECONDS-start))s)"
               fail=1
             fi
-            tail -c 600 /tmp/diag8/$(basename $f).out
+            if [ $fail -eq 1 ]; then
+              echo "---- FULL OUTPUT ----"
+              cat /tmp/diag8/$(basename $f).out
+            else
+              tail -c 600 /tmp/diag8/$(basename $f).out
+            fi
           done
           exit $fail
