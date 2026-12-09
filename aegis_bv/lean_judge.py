@@ -165,7 +165,7 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                        nat_facts)
-        return (LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n"
+        return (LEAN_HEADER + "\nset_option maxRecDepth 1000000\n\n"
                 + d_targ + "\n" + d_cand + "\n" + thm
                 + f"\n#print axioms {name}\n")
     else:
@@ -222,7 +222,7 @@ def build_suite(entries, width=64, boost=False):
             targ_n, cand_n = _natize(targ), _natize(cand)
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                            facts)
-            out.append(f"\nset_option maxRecDepth 200000\n"
+            out.append(f"\nset_option maxRecDepth 1000000\n"
                        f"-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"

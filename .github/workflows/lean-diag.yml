@@ -32,59 +32,46 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 15 - variantes formulation coeur (recursion noyau)"
+      - name: "Passe 16 - 8 cas reels (maxRecDepth 1M)"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag15
+          mkdir -p /tmp/diag16
           python3 - <<'PYEOF'
           import sys
           sys.path.insert(0, "aegis_bv")
-          import lean_judge as lj
-          W = 2 ** 64
-          mp = 2635249153387078803
-          M10 = 14757395258967641293
-          c7 = "(x.toNat * %d / %d)" % (mp, W)
-          n7 = "(%s + ((x.toNat - %s) / 2))" % (c7, c7)
-          c10 = "(x.toNat * %d / %d)" % (M10, W)
-          def emit(fn, decls, thm_lines):
-              body = lj.LEAN_HEADER + "\nset_option maxRecDepth 1000000\n\n"
-              for d in decls:
-                  body += d
-              for t in thm_lines:
-                  body += t
-              open(fn, "w").write(body)
-          def thm(nm, stmt):
-              return "theorem %s (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : %s := by omega\n" % (nm, stmt)
-          # urem10 : v_rev / v_flat / v_bounds
-          emit("/tmp/diag15/u_rev.lean", [],
-               [thm("u_rev", "x.toNat / 10 = %s / 8" % c10)])
-          emit("/tmp/diag15/u_flat.lean", [],
-               ["theorem u_flat (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : (x.toNat * %d / (%d * 8)) = x.toNat / 10 := by rw [Nat.div_div_eq_div_mul]; omega\n" % (M10, W)])
-          emit("/tmp/diag15/u_bounds.lean", [],
-               [thm("u_b1", "8 * (x.toNat / 10) <= %s" % c10),
-                thm("u_b2", "%s <= 8 * (x.toNat / 10) + 7" % c10),
-                thm("u_b3", "%s / 8 = x.toNat / 10" % c10)])
-          # div7 : v_rev / v_bounds / brut maxRecDepth 1000000
-          emit("/tmp/diag15/d_rev.lean", [],
-               [thm("d_rev", "x.toNat / 7 = %s / 4" % n7)])
-          emit("/tmp/diag15/d_bounds.lean", [],
-               [thm("d_b1", "4 * (x.toNat / 7) <= %s" % n7),
-                thm("d_b2", "%s <= 4 * (x.toNat / 7) + 3" % n7),
-                thm("d_b3", "%s / 4 = x.toNat / 7" % n7)])
-          emit("/tmp/diag15/d_plain.lean", [],
-               [thm("d_plain", "%s / 4 = x.toNat / 7" % n7)])
+          from ir import prog_to_lean
+          import const_div, lean_judge as lj
+          cases = [
+              ("x_div3",   [("udiv", 0, 1, 0, 0)], [3]),
+              ("x_urem10", [("urem", 0, 1, 0, 0)], [10]),
+              ("x_div7",   [("udiv", 0, 1, 0, 0)], [7]),
+              ("x_div8",   [("udiv", 0, 1, 0, 0)], [8]),
+              ("x_urem8",  [("urem", 0, 1, 0, 0)], [8]),
+              ("x_div1",   [("udiv", 0, 1, 0, 0)], [1]),
+              ("x_urem7",  [("urem", 0, 1, 0, 0)], [7]),
+              ("x_div255", [("udiv", 0, 1, 0, 0)], [255]),
+          ]
+          for name, spec, consts in cases:
+              res = const_div.synthesize(spec, consts, 1, width=64)
+              assert res is not None, name
+              targ = prog_to_lean(spec, consts, 1, None, 64)
+              cand = prog_to_lean(res[0], res[1], 1, None, 64)
+              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
+              code = lj.build_lean(name, targ, cand, 1, width=64,
+                                   nat_facts=facts)
+              open("/tmp/diag16/%s.lean" % name, "w").write(code)
           PYEOF
           fail=0
-          for f in /tmp/diag15/*.lean; do
+          for f in /tmp/diag16/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag15/$(basename $f).out 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag16/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
               fail=1
               echo "---- erreurs ----"
-              grep -E "error" -A 4 /tmp/diag15/$(basename $f).out | head -40
+              grep -E "error" -A 6 /tmp/diag16/$(basename $f).out | head -50
             fi
           done
           exit $fail
