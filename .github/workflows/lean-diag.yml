@@ -32,13 +32,14 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Sondes bv_decide
+      - name: Découverte lemmes + tentatives omega
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           mkdir -p /tmp/diag
           python3 - <<'PYEOF'
-          M64 = 12297829382473034411  # 0xAAAAAAAB
-          M32 = 2863311531            # 0xAAAAAAAB
+          M64 = 12297829382473034411   # 0xAAAAAAAB (d=3, s=1, simple)
+          M10 = 14757395258967641293   # d=10, s=3, simple
+          M7 = 21081993227096630419    # d=7, s=3, increment (m >= 2^64)
           HDR = """import Std.Tactic.BVDecide
           set_option maxHeartbeats 4000000
           set_option maxRecDepth 4096
@@ -48,55 +49,83 @@ jobs:
               with open(f"/tmp/diag/{name}.lean", "w") as f:
                   f.write(body)
 
-          mulhu64 = (f"(BitVec.extractLsb' 64 64 "
-                     f"(BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M64} : BitVec 64)))")
-          # P6 : identité quotient/reste 64 bits (diviseur + multiplieur 64 bits seuls)
-          write("p6_qr_identity", HDR +
-                "theorem probe (x : BitVec 64) :\n"
-                "    (3 : BitVec 64) * (BitVec.udiv x (3 : BitVec 64)) + (BitVec.umod x (3 : BitVec 64)) = x := by\n"
-                "bv_decide\n#print axioms probe\n")
-          # P9 : div3 complet en 2 etapes (have QR puis bv_decide final)
-          write("p9_two_step", HDR +
-                f"def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu64} >>> 1)\n"
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "simp only [t_cand, t_targ]\n"
-                "have h1 : (3 : BitVec 64) * (BitVec.udiv x (3 : BitVec 64)) + (BitVec.umod x (3 : BitVec 64)) = x := by bv_decide\n"
-                "have h2 : (BitVec.umod x (3 : BitVec 64)) < (3 : BitVec 64) := by bv_decide\n"
-                "bv_decide\n#print axioms probe\n")
-          # P10 : div3 complet en 32 bits (emission actuelle, une etape)
-          mulhu32 = (f"(BitVec.extractLsb' 32 32 "
-                     f"(BitVec.zeroExtend 64 x * BitVec.zeroExtend 64 ({M32} : BitVec 32)))")
-          write("p10_w32_onestep", HDR +
-                "def t_targ (x : BitVec 32) : BitVec 32 := (BitVec.udiv x (3 : BitVec 32))\n"
-                f"def t_cand (x : BitVec 32) : BitVec 32 := ({mulhu32} >>> 1)\n"
-                "theorem probe (x : BitVec 32) : t_cand x = t_targ x := by\n"
-                "simp only [t_cand, t_targ] <;> bv_decide\n#print axioms probe\n")
-          # P11 : div3 complet 64 bits, timeout 600 + acNf
-          write("p11_timeout600", HDR +
+          # D0 : la tactique bv_omega existe-t-elle ?
+          write("d0_bvomega", HDR +
+                "example (a : BitVec 64) : a = a := by bv_omega\n")
+
+          # D1 : inventaire des lemmes toNat (les inconnus => erreurs listées)
+          checks = ["BitVec.eq_of_toNat_eq", "BitVec.toNat_injective",
+                    "BitVec.toNat_udiv", "BitVec.toNat_umod",
+                    "BitVec.toNat_mul", "BitVec.toNat_add", "BitVec.toNat_sub",
+                    "BitVec.toNat_zeroExtend", "BitVec.toNat_zeroExtend'",
+                    "BitVec.toNat_extractLsb'", "BitVec.toNat_extractLsb",
+                    "BitVec.toNat_ushiftRight", "BitVec.toNat_shiftRight",
+                    "BitVec.toNat_lshr", "BitVec.toNat_ofNat",
+                    "BitVec.toNat_setWidth", "BitVec.toNat_truncate",
+                    "Nat.shiftRight_eq_div_pow", "Nat.div_div_eq_div_mul",
+                    "Nat.div_add_mod", "Nat.mul_div_assoc",
+                    "Nat.div_mul_cancel", "Nat.mul_div_cancel_left"]
+          body = HDR + "\n"
+          for c in checks:
+              body += f"#check @{c}\n"
+          write("d1_lemmas", body)
+
+          mulhu3 = (f"(BitVec.extractLsb' 64 64 "
+                    f"(BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M64} : BitVec 64)))")
+          # D2 : div3 w=64 via bv_omega direct
+          write("d2_div3_bvomega", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu64} >>> 1)\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu3} >>> 1)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "simp only [t_cand, t_targ] <;> bv_decide (config := { timeout := 600, acNf := true })\n"
-                "#print axioms probe\n")
-          # P12 : variante setWidth pour mulhu + have QR
-          mulhu64b = (f"(BitVec.setWidth 64 "
-                      f"((BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M64} : BitVec 64)) >>> 64))")
-          write("p12_setwidth_twostep", HDR +
+                "simp only [t_cand, t_targ]\nbv_omega\n#print axioms probe\n")
+
+          # D3 : div3 w=64 via transfert toNat + omega
+          write("d3_div3_tonat", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu64b} >>> 1)\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu3} >>> 1)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "simp only [t_cand, t_targ]\n"
-                "have h1 : (3 : BitVec 64) * (BitVec.udiv x (3 : BitVec 64)) + (BitVec.umod x (3 : BitVec 64)) = x := by bv_decide\n"
-                "have h2 : (BitVec.umod x (3 : BitVec 64)) < (3 : BitVec 64) := by bv_decide\n"
-                "bv_decide\n#print axioms probe\n")
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_extractLsb',\n"
+                "  BitVec.toNat_zeroExtend, BitVec.toNat_mul, BitVec.toNat_ushiftRight,\n"
+                "  Nat.shiftRight_eq_div_pow]\n"
+                "have hlt : x.toNat < 18446744073709551616 := x.isLt\n"
+                "omega\n#print axioms probe\n")
+
+          mulhu10 = (f"(BitVec.extractLsb' 64 64 "
+                     f"(BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M10} : BitVec 64)))")
+          # D4 : urem x%10 w=64 (cand = x - 10*Q) via toNat + omega
+          write("d4_urem_tonat", HDR +
+                "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.umod x (10 : BitVec 64))\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := (x - (10 : BitVec 64) * (({mulhu10}) >>> 3))\n"
+                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [t_cand, t_targ, BitVec.toNat_umod, BitVec.toNat_udiv,\n"
+                "  BitVec.toNat_extractLsb', BitVec.toNat_zeroExtend, BitVec.toNat_mul,\n"
+                "  BitVec.toNat_ushiftRight, BitVec.toNat_sub, Nat.shiftRight_eq_div_pow]\n"
+                "have hlt : x.toNat < 18446744073709551616 := x.isLt\n"
+                "omega\n#print axioms probe\n")
+
+          # D5 : increment d=7 w=64 via toNat + omega
+          mulhu7 = (f"(BitVec.extractLsb' 64 64 "
+                    f"(BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M7 - 18446744073709551616} : BitVec 64)))")
+          write("d5_incr_tonat", HDR +
+                "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (7 : BitVec 64))\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := (({mulhu7} + ((x - {mulhu7}) >>> 1)) >>> 2)\n"
+                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_extractLsb',\n"
+                "  BitVec.toNat_zeroExtend, BitVec.toNat_mul, BitVec.toNat_ushiftRight,\n"
+                "  BitVec.toNat_add, BitVec.toNat_sub, Nat.shiftRight_eq_div_pow]\n"
+                "have hlt : x.toNat < 18446744073709551616 := x.isLt\n"
+                "omega\n#print axioms probe\n")
           PYEOF
           for f in /tmp/diag/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 620 lean "$f" 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
             fi
+            head -c 3000 /tmp/diag/$(basename $f).out
           done
