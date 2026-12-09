@@ -231,13 +231,12 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # try rw du cœur : l'omega FINAL sur un but à soustraction
-                # tronquée + mod déclenche « kernel deep recursion » (diag
-                # passes 11-12) ; réécrit, le but final reste trivialement
-                # dans le domaine natif d'omega (diag passe 13).
+                # Candidat sans `sub` (x + (W-d)*q) : après le rw du quotient,
+                # le but résiduel `(a + (W-d)*(a/d)) % W = a % d` est linéaire
+                # et omega le clôt directement (le bloc _nat_close_residual
+                # n'est plus nécessaire — diag passe 20).
                 line = (f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
-                        f" := by omega\ntry rw [hQ{d}]\n"
-                        + "\n".join(_nat_close_residual(d, var, W)))
+                        f" := by omega\ntry rw [hQ{d}]\nomega")
             else:
                 mp = m - W
                 cc = f"({var}.toNat * {mp} / {W})"
@@ -341,7 +340,14 @@ def _expand_udiv(pl, xr, dreg, d):
 
 
 def _expand_urem(pl, xr, dreg, d):
-    """Émet x % d = x - (x // d) * d, retourne le résultat (ou None)."""
+    """Émet x % d.
+
+    d non puissance de 2 : `x + (2^w - d) * (x // d)` — identique à
+    `x - (x // d) * d` modulo 2^w, mais SANS `sub` : la congruence Lean
+    `BitVec.toNat_sub` sur un subtracteur composé fait récurer le noyau
+    Lean 4 (« kernel deep recursion », diag passes 19-20), alors que les
+    congruences add/mul sont bon marché.
+    """
     if d == 1:
         return pl.const_reg(0)
     if d & (d - 1) == 0:
@@ -349,8 +355,8 @@ def _expand_urem(pl, xr, dreg, d):
     q = _expand_udiv(pl, xr, dreg, d)
     if q is None:
         return None
-    tq = pl.emit("mul", q, dreg)
-    return pl.emit("sub", xr, tq)
+    nd = pl.emit("mul", pl.const_reg((1 << pl.width) - d), q)
+    return pl.emit("add", xr, nd)
 
 
 def synthesize(spec_prog, consts, n_inputs, width=64):
