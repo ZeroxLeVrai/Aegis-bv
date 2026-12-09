@@ -113,5 +113,54 @@ class TestLocationEncoding(unittest.TestCase):
             self.assertTrue(ok, msg=str(cex))
 
 
+@unittest.skipUnless(HAVE_BZ, "bitwuzla indisponible")
+class TestLocationEncodingM2M3(unittest.TestCase):
+    """V22.2 — l'encodage de localisation accepte m=2 (l'ancien encodage
+    levait `value '2' does not fit into a bit-vector of size '1'`) et m=3."""
+
+    def _locations(self, m):
+        from smt_loc import add_location_constraints
+        from smt_synth import Bz, _onehot
+        from ir import SCALAR_OPS
+        ctx = Bz(30.0, 64)
+        n_base, K = 3, 0
+        op_sels = [_onehot(ctx, f"op{i}", len(SCALAR_OPS)) for i in range(m)]
+        r1 = [_onehot(ctx, f"a{i}", n_base + K + i) for i in range(m)]
+        r2 = [_onehot(ctx, f"b{i}", n_base + K + i) for i in range(m)]
+        r3 = [_onehot(ctx, f"c{i}", n_base + K + i) for i in range(m)]
+        return add_location_constraints(ctx, m, n_base, K, op_sels, r1, r2,
+                                        r3, SCALAR_OPS)
+
+    def test_m2_no_value_overflow(self):
+        L = self._locations(2)
+        self.assertEqual(len(L), 2)
+
+    def test_m3(self):
+        L = self._locations(3)
+        self.assertEqual(len(L), 3)
+
+    def test_m2_end_to_end_reaches_length_2(self):
+        # 2x+1 n'est pas exprimable en 1 instruction avec les constantes
+        # [0, 1, 1] → la boucle CEGIS atteint m=2, où l'ancien encodage
+        # levait `value '2' does not fit into a bit-vector of size '1'`
+        # (→ NO_CANDIDATE) ; désormais FOUND.
+        from smt_synth import synthesize_with_consts, symbolic_equiv_ir
+        spec = parse_spec_ir("add:0,0;add:3,3")
+        with mock.patch.dict(os.environ, {"AEGIS_SMT_LOC": "1"}):
+            prog, cc, cost, st = synthesize_with_consts(
+                spec, [0, 1, 1], 1, max_instrs=2, time_budget=60,
+                verbose=False)
+        self.assertEqual(st, "FOUND")
+        self.assertIsNotNone(prog)
+        self.assertLessEqual(cost, 2)
+        rng = random.Random(5)
+        pts = list(base_tests(1)) + [(rng.getrandbits(64), 0) for _ in range(32)]
+        self.assertEqual(prog_on_tests(prog, cc, 1, pts),
+                         prog_on_tests(spec, [0, 1, 1], 1, pts))
+        ok, cex = symbolic_equiv_ir(prog, spec, cc, 1,
+                                    spec_consts=[0, 1, 1], timeout_s=30)
+        self.assertTrue(ok, msg=str(cex))
+
+
 if __name__ == "__main__":
     unittest.main()

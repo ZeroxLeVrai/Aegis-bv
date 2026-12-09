@@ -65,11 +65,19 @@ def _mini_select():
     except Exception:
         tty = False
     if tty:
-        print("Select language / Choisissez votre langue :")
-        print("  1) English (default)")
-        print("  2) Français")
+        _W = 62
+
+        def _row(s):
+            return "║" + (" " + s).ljust(_W) + "║"
+
+        print("╔" + "═" * _W + "╗")
+        print(_row("Aegis-bv — Language Selection / Choix de la langue"))
+        print("╠" + "═" * _W + "╣")
+        print(_row("[1]  English  (default)"))
+        print(_row("[2]  Français"))
+        print("╚" + "═" * _W + "╝")
         try:
-            choice = input("Choice [1/2]: ").strip().lower()
+            choice = input("  Choice / Choix [1/2] : ").strip().lower()
         except (EOFError, OSError):
             choice = ""
         lang = "fr" if choice == "2" else "en"

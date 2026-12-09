@@ -1,51 +1,96 @@
 # Aegis-bv
 
-[Français](README.fr.md) — version française | [English](README.md)
+[English](README.md) | [Français](README.fr.md) — version française
 
 [![CI](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml/badge.svg)](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
 
 Aegis-bv est un superoptimiseur BitVec multi-largeur (8/16/32/64/128 bits)
-certifié Lean 4. Le pipeline CEGIS **découvre from scratch** des candidats
-optimisés et les **certifie** en Lean 4 v4.28.0 : `bv_decide` natif + audit
-`#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
+certifié Lean 4, dans l'esprit de [Souper](https://github.com/google/souper),
+[Minotaur](https://github.com/minotaur-toolkit/minotaur) et
+[Alive2](https://github.com/AliveToolkit/alive2). Étant donné une
+spécification, le pipeline CEGIS **découvre from scratch** un programme
+équivalent moins cher et **certifie** l'équivalence en Lean 4 v4.28.0 :
+`bv_decide` natif + audit `#print axioms` en liste blanche. Zéro Mathlib,
+zéro `sorry`.
 
-## Ce qui est prouvé — et ce qui ne l'est pas
-1. **Candidat trouvé** — recherche bornée. *Rien n'est prouvé à ce stade.*
-2. **Équivalence prouvée** — Bitwuzla (UNSAT) puis Lean `bv_decide`, pour
-   TOUTES les entrées de la largeur choisie. `--demanded` n'affaiblit jamais
-   la preuve (garde known-bits sonore des deux côtés).
-3. **Minimalité** — NON établie en général (budgets/timeouts).
-   `--prove-optimal` rapporte une optimalité **scopée à l'espace exploré**
-   (`PROVED_OPTIMAL_IN_SPACE`), jamais une affirmation absolue.
+## Architecture
 
-Coût : Mul=5, reste=1 — modèle ABSTRAIT, pas des cycles CPU.
-
-## Moteur & innovations
-- **Moteur Rust** : évaluation 16 lanes L1 d'abord, coupe registre mort,
-  ordre canonique des instructions indépendantes, neutres/absorbants
-  sonores, cancels étendus, **table de dédup partagée lock-free**
-  (AtomicU64), moteurs multi-largeur 8/16/32/128, chaînes const-mul
-  natives (`--const-mul`), `-O3 + LTO fat + panic=abort`. Coupes exactes ;
-  seen = dédup heuristique (statut honnête).
-- **E-graph** : identités Hacker's Delight sonores (isolate-lsb,
-  factorisation de masque, différence bit-à-bit, moyenne-floor), règles
-  apprises, known-bits ; extraction avec partage des coûts DAG.
-- **SMT** : ordre strict des constantes magiques libres (symétrie K!
-  éliminée), watchdog Bitwuzla à worker persistant.
+- **Frontend** : expressions CLI, LLVM IR (`--ll`), WAT (`--wat`) ; largeurs
+  8, 16, 32, 64 et 128 bits.
+- **E-graph** (style egg) : identités Hacker's Delight sonores, règles
+  apprises, analyse known-bits ; extraction avec partage des coûts DAG
+  (chaque e-classe fille comptée une seule fois).
+- **Moteur Rust** (`-O3 + LTO fat + panic=abort`, sans Cargo) : évaluation
+  16 lanes L1 d'abord, coupe registre mort, ordre canonique des
+  instructions indépendantes, neutres/absorbants sonores, cancels étendus,
+  table de dédup partagée lock-free, moteurs multi-largeur 8/16/32/128,
+  chaînes const-mul natives.
+- **SMT** : équivalence symbolique Bitwuzla QF_BV, ordre strict des
+  constantes magiques libres, watchdog à worker persistant, encodage par
+  localisation optionnel (`AEGIS_SMT_LOC=1`).
+- **Étages de découverte** : candidats e-graph, énumération Rust ∥ CEGIS
+  Bitwuzla (course, désactivable par `--no-race`), chaînes const-mul,
+  propositions `lut3` et SWAR→SIMD.
 - **Juge Lean 4** : théorèmes `bv_decide`, preuve en lot avec repli
   dichotomique portable, théorèmes conditionnels (`nsw`/`nuw`/`exact`,
   diamants) sous `--ll-flags`.
-- **Ergonomie** : auto-PATH Rust/Lean, menu interactif, mode `--fast`,
-  export C99/Rust/SIMD fail-closed, packaging `pip install -e .`
-  (`aegis-bv`, `aegis-menu`).
-- **Langue** : interface EN/FR (`--lang`, option `L` du menu, prompt au
-  premier lancement, choix conservé dans `~/.aegis_lang`). Les statuts
-  machine (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`, `BUDGET_EXHAUSTED`,
-  …), les clés JSON et le code Lean généré ne sont JAMAIS traduits.
+- **Diagnostiqueur d'échec** (`diagnose.py`) : chaque exécution `FAILED`
+  rapporte un code machine actionnable (`TRIVIAL_COST`,
+  `PROVED_UNSAT_IN_SPACE`, `MISSING_MAGIC_CONST`, `BUDGET_OR_TIMEOUT` ou
+  aucun) et une commande CLI suggérée — cela ne change jamais le statut et
+  ne prétend jamais prouver l'optimalité.
+- **Exports** : C99 / Rust / SIMD fail-closed, refusés si le résultat
+  n'est pas entièrement prouvé.
+
+## Comparaison
+
+Comparaison de fonctionnalités uniquement ; les benchmarks avec entrées et
+budgets identiques relèvent d'un protocole séparé, et aucune revendication
+de supériorité n'est faite ici.
+
+| Aspect                | Aegis-bv                          | Minotaur                          | Souper                    |
+|-----------------------|-----------------------------------|-----------------------------------|---------------------------|
+| Domaine               | BitVec (exprs / LLVM IR / WAT)    | LLVM IR                           | LLVM IR (instcombine)     |
+| Largeurs              | 8/16/32/64/128                    | via types LLVM                    | mots iN                   |
+| Recherche             | E-graph + Rust ∥ SMT CEGIS        | E-graph + énumérative             | énumération SMT           |
+| Solveur               | Bitwuzla (QF_BV)                  | Z3                                | SMT (Z3)                  |
+| Certificat final      | Lean 4 `bv_decide` + audit axiomes | vérifications fixpoint Alive2    | aucun (par instruction)   |
+| Opérations SIMD       | `vadd32`, `lut3`, propositions SWAR | —                               | —                         |
+| Flags conditionnels   | hypothèses `nsw`/`nuw`/`exact`    | via Alive2                        | nsw/nuw                   |
+| Interface             | CLI + menu interactif (EN/FR)     | pass + toolkit                    | pass + outil              |
+
+## Atouts clés
+
+- **Certificat de bout en bout** : un candidat n'est rapporté qu'après que
+  Lean 4 `bv_decide` a prouvé l'équivalence pour TOUTES les entrées de la
+  largeur, avec un audit explicite `#print axioms` en liste blanche.
+- **Statuts honnêtes** : `PROVED`, `CANDIDATE`, `FAILED`,
+  `PROVED_OPTIMAL_IN_SPACE`, … — la minimalité n'est jamais revendiquée en
+  général ; `--prove-optimal` scopé à l'espace exploré uniquement.
+- **Multi-largeur par construction** : le même pipeline couvre les mots de
+  8 à 128 bits, y compris les opérations large SIMD 128.
+- **Échecs actionnables** : chaque exécution `FAILED` s'accompagne d'un
+  code de diagnostic et d'une commande concrète au lieu d'une erreur nue.
+- **Interface bilingue** : sélection EN/FR au démarrage (`--lang`, option
+  `L` du menu, téléchargement à la demande d'un seul fichier
+  `locales/<lang>/strings.json`) ; les statuts machine, les clés JSON et
+  le code Lean ne sont jamais traduits.
+
+## Feuille de route
+
+- v22.2.0 (actuelle) : correctifs critiques issus des benchmarks (arbres
+  `lut3` multi-instructions, encodage de localisation SMT à `m=2`),
+  `--fast` par défaut dans l'UI, diagnostiqueur d'échec actionnable,
+  encadré bilingue aligné.
+- Ensuite : protocole de benchmark comparatif à entrées/budgets identiques
+  vs Souper/Minotaur, CEGIS adaptatif avec banque de contre-exemples,
+  intégration d'un vérificateur de certificats LRAT, couverture du lifting
+  SIMD.
 
 ## Installation
+
 ```bash
 pip install -e .            # package aegis_bv + points d'entrée
 aegis-bv --expr "(x * 73)" --consts 0,1,3,73 --max-cost 4
@@ -57,17 +102,60 @@ une seule fois (`1` English / `2` Français), mémorise le choix dans
 `~/.aegis_lang` et ne télécharge à la demande que le fichier
 `locales/<lang>/strings.json` de la langue choisie.
 
+## Utilisation
+
+```bash
+aegis-bv --expr "(x ^ y) & 1" --consts 0,1
+aegis-bv --spec spec.txt --width 32 --max-cost 5
+aegis-bv --ll input.ll --ll-flags
+aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
+aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
+```
+
+**Le mode rapide est le défaut** : la CLI lance `--fast` sauf si
+`--exhaustive` est passé. Le mode rapide arrête Rust/SMT dès qu'un gain
+strict est trouvé à l'étage 0 (la chaîne de preuve est inchangée — le gain
+reste intégralement re-prouvé). Passez `--exhaustive` pour forcer la
+recherche complète (Rust ∥ Bitwuzla même après un gain d'étage 0).
+`--fast` reste accepté pour rétrocompatibilité et est mutuellement exclusif
+de `--exhaustive`.
+
+Options utiles : `--consts` (pool de constantes), `--free-consts K`
+(autorise K constantes libres SMT — débloque les specs à nombres magiques),
+`--sketch` (verrouille le candidat e-graph comme esquisse SMT),
+`--demanded` (demande known-bits, n'affaiblit jamais la preuve),
+`--emit-c/--emit-rust/--emit-simd-c/--emit-simd-rust` (exports fail-closed),
+`--json` (sortie lisible par machine, inclut le dict `diagnosis` en échec),
+`--lang {en,fr}`.
+
 ## Test rapide — UNE commande (Colab)
+
 ```python
 !curl -fsSL -o /tmp/boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/boot.py && python /tmp/boot.py
 ```
 
-## Oracles
-1. Test différentiel (base + aléatoire + CEX).
-2. Équivalence symbolique Bitwuzla QF_BV — UNSAT = preuve.
-3. Lean 4 `bv_decide` — théorème + audit `#print axioms`.
+## Codes retour
 
-Codes retour CLI : 0 artefact écrit + revérifié ; 2 échec (ne prouve PAS
-l'optimalité) ; 3 incohérence de coût ; 4 re-vérification Lean échouée.
+| Code | Signification                                                        |
+|------|----------------------------------------------------------------------|
+| 0    | artefact écrit et revérifié                                          |
+| 2    | échec — ne prouve PAS l'optimalité ; un dict `diagnosis` est rapporté |
+| 3    | incohérence de coût                                                  |
+| 4    | re-vérification Lean échouée                                         |
+
+## Références
+
+- [google/souper](https://github.com/google/souper) — superoptimiseur pour
+  LLVM IR.
+- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
+  superoptimiseur à e-graphes.
+- [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — validation
+  automatique de traduction pour LLVM.
+- [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — solveur SMT
+  pour bit-vectors de taille fixe.
+- [egg-tng/egg](https://github.com/egg-tng/egg) — e-graphes / égalité
+  saturée.
+- [lean-lang/lean4](https://github.com/lean-lang/lean4) — l'assistant de
+  preuve Lean 4 (`bv_decide`).
 
 Voir [`aegis_bv/README.md`](aegis_bv/README.md) pour l'architecture complète.

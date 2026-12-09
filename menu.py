@@ -41,9 +41,11 @@ def title(msg): return _c("1;96", msg)
 
 
 def banner(title_):
-    t = title(title_)
+    # V22.2 : padding AVANT la couleur ANSI — sinon les codes d'échappement
+    # sont comptés dans la largeur et la bordure droite ║ se décale.
+    t = title(f"{title_:<60}")
     print("\n╔" + "═" * 62 + "╗")
-    print(f"║ {t:<60} ║")
+    print(f"║ {t} ║")
     print("╚" + "═" * 62 + "╝")
 
 
@@ -91,6 +93,7 @@ def mode_optimize():
     banner(tr("menu.mode1_banner"))
     print(tr("menu.mode1_desc1"))
     print(tr("menu.mode1_desc2"))
+    print(tr("menu.mode1_fast_note"))
     print(tr("menu.mode1_choice_a"))
     print(tr("menu.mode1_choice_b"))
     print(tr("menu.mode1_choice_c"))
