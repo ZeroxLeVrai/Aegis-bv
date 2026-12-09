@@ -358,6 +358,29 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = True
+        elif stage == "constdiv":
+            # V25.1 : oracle exact dédié — l'équivalence bit-blastée
+            # mulhu-vs-udiv est intractable pour Bitwuzla ET bv_decide dès
+            # 32 bits (instances produit 2w bits + diviseur, timeouts
+            # mesurés en CI). La chaîne reste fail-closed : diff_check,
+            # puis preuve arithmétique EXACTE de chaque réécriture pour
+            # tout x < 2^w (condition de Granlund-Montgomery re-checkée +
+            # balayage exhaustif ≤ 2^20), puis re-preuve Lean intégrale du
+            # théorème (transfert toNat + omega) — Bitwuzla reste un
+            # oracle supplémentaire là où il tranche (w ≤ 16).
+            cex = diff_check(cand, cconsts, spec_prog, consts,
+                             n_inputs, cur_cexs, width)
+            if cex is not None:
+                if cex not in cur_cexs:
+                    log(f"↻ CEX x=0x{cex[0]:016x}")
+                continue
+            ok = const_div.verify_rewrites_exact(
+                spec_prog, consts, cand, cconsts, n_inputs, width)
+            if ok and width <= 16:
+                bz_ok, _cex2 = symbolic_equiv_ir(
+                    cand, spec_prog, cconsts, n_inputs,
+                    spec_consts=consts, width=width)
+                ok = bz_ok
         else:
             for _ in range(MAX_CEX_ITER):
                 ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,

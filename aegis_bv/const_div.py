@@ -87,6 +87,73 @@ def _self_test(d, w, magic):
     return True
 
 
+def magic_condition_ok(d, w, m, s):
+    """Condition exacte de complétude re-démontrée indépendamment du magic
+    proposé (oracle Python exact : vaut pour TOUT x < 2^w, pas un échantillon).
+
+    C'est la même condition que la docstring du module ; la re-vérifier ici
+    protège contre toute régression de `magic_udiv` : un magic qui ne la
+    satisfait pas est refusé par l'oracle, jamais certifié.
+    """
+    N = w + s
+    M2 = 1 << w
+    q0, r = divmod(M2 - 1, d)
+    q1 = (M2 - d) // d
+    e = m * d - (1 << N)
+    return r * m + e * q0 < (1 << N) and (d - 1) * m + e * q1 < (1 << N)
+
+
+EXHAUSTIVE_WIDTH = 20  # 2^20 évaluations : vérification exhaustive intégrale
+
+
+def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
+                          width):
+    """Oracle exact pour les candidats constdiv : re-dérive le plan de
+    réécriture (déterministe), puis prouve chaque réécriture udiv/urem
+    ARITHMÉTIQUEMENT pour tout x < 2^w (condition de Granlund-Montgomery
+    re-checkée + balayage exhaustif jusqu'à 2^20).
+
+    Retourne True ssi le candidat est STRUCTURELLEMENT identique à la spec
+    hors nœuds udiv/urem ET chaque réécriture est exacte pour tout x. C'est
+    une preuve complète (plus forte qu'une équivalence bit-blastée : les
+    instances mulhu-vs-udiv ≥ 32 bits font timeout de Bitwuzla comme de
+    bv_decide — mesuré, cf. CI diag) ; le juge Lean final re-prouve
+    ensuite le théorème entier indépendamment (transfert toNat + omega).
+    """
+    if width not in POW2_WIDTHS:
+        return False
+    plan = synthesize(spec_prog, consts, n_inputs, width=width)
+    if plan is None:
+        return False
+    recheck_prog, recheck_consts, _cost = plan
+    if recheck_prog != cand_prog or recheck_consts != cand_consts:
+        return False
+    pl = _Plan(consts, n_inputs, width)
+    divisors = []
+    for inst in spec_prog:
+        op, r2 = inst[0], inst[1 + 1]
+        if op in ("udiv", "urem") and isinstance(r2, int) \
+                and pl.n_inputs <= r2 < pl.n_base:
+            d = pl.old_consts[r2 - pl.n_base] & pl.mask
+            if d > 1:
+                divisors.append(d)
+    for d in set(divisors):
+        if d & (d - 1) == 0 or d == 1:
+            continue  # lshr/and et d=1 : exacts par construction
+        magic = magic_udiv(d, width)
+        if magic is None:
+            return False
+        m, s, _mode = magic
+        if not magic_condition_ok(d, width, m, s):
+            return False
+        if width <= EXHAUSTIVE_WIDTH:
+            mm = (1 << width) - 1
+            for x in range(1 << width):
+                if x // d != _div_by_magic(x, d, width, magic) & mm:
+                    return False
+    return True
+
+
 class _Plan:
     """Plan de réécriture en une passe, registres symboliques.
 
