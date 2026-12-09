@@ -9,6 +9,7 @@ enregistrées avec la règle, banque de CEX persistante (côté smt_synth).
 Le cache ne stocke que du déjà-prouvé et rejoue la preuve à chaque hit.
 """
 
+import os
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -62,7 +63,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              node_budget=60_000_000, engine_timeout=600, smt_time_budget=300,
              smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
              width=64, free_consts=0, demanded=None, engine_threads=None,
-             race=True, use_sketch=False, rule_widths=None, proof_scope=None):
+             race=True, use_sketch=False, rule_widths=None, proof_scope=None,
+             fast=False):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -140,10 +142,37 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         log(f"étage constmul : coût {cost3}")
         candidates.append(("constmul", p3, c3, cost3))
 
+    # V21.3 chantiers 10/11 : découverte lut3/SWAR opt-in (AEGIS_SIMD_SYNTH=1).
+    if os.environ.get("AEGIS_SIMD_SYNTH") == "1" and width == 128:
+        import os as _osl
+        try:
+            from lut3_synth import propose_lut3, propose_swar
+            for _propose in (propose_lut3, propose_swar):
+                try:
+                    r = _propose(spec_prog, consts, n_inputs)
+                    if r is not None and r[2] < spec_cost:
+                        candidates.append(("logic", r[0], r[1], r[2]))
+                except (ValueError, KeyError, IndexError):
+                    pass  # découverte heuristique : étage ignoré, jamais faux
+        except ImportError:
+            pass
+
     best_known = min((c for _, _, _, c in candidates), default=None)
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
-    rust_ok = width == 64 and not any(p[0] in SIMD_OPS for p in spec_prog)
+    # V21.1 chantier 2 : --fast — gain STRICT déjà obtenu à l'étage 0 :
+    # on saute la course Rust/SMT et on va directement aux oracles + Lean.
+    # La preuve n'est JAMAIS affaiblie (mêmes oracles, même juge, mêmes
+    # statuts) ; seule la recherche de candidats MEILLEURS est tronquée.
+    if fast and best_known is not None:
+        log("mode --fast : gain strict à l'étage 0 — Rust/SMT sautés")
+        rust_cap = 0
+        smt_cap = 0
+    # V21.2b : chemin Rust multi-largeur opt-in (64 bits reste sur V20).
+    import os as _osw
+    _mw = _osw.environ.get("AEGIS_ENGINE_MULTIWIDTH") == "1"
+    rust_ok = (width == 64 or (_mw and width in (8, 16, 32, 128))) \
+        and not any(p[0] in SIMD_OPS for p in spec_prog)
 
     dem = demanded
     if dem == "auto":
@@ -164,7 +193,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         return engine.run_engine(
             spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
             node_budget=node_budget, retry_noseen=(max_cost <= 4),
-            timeout=engine_timeout, demanded=dem, threads=engine_threads)
+            timeout=engine_timeout, demanded=dem, threads=engine_threads,
+            width=width)
 
     def smt_job(cap, budget):
         return synthesize_with_consts(

@@ -265,7 +265,7 @@ def _run_scan(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4")
-    src = ap.add_mutually_exclusive_group(required=True)
+    src = ap.add_mutually_exclusive_group(required=False)
     src.add_argument("--expr"); src.add_argument("--spec"); src.add_argument("--wat")
     src.add_argument("--ll"); src.add_argument("--scan-file")
     ap.add_argument("--arity", type=int, default=1, choices=(1, 2))
@@ -278,6 +278,19 @@ def main(argv=None):
     ap.add_argument("--engine-threads", type=int, default=None)
     ap.add_argument("--sketch", action="store_true",
                     help="B3 : verrouiller le candidat e-graph comme esquisse SMT")
+    ap.add_argument("--fast", action="store_true",
+                    help="V21.1 : sauter Rust/SMT dès qu'un gain strict est "
+                         "trouvé à l'étage 0 (preuve inchangée)")
+    ap.add_argument("--exhaustive", action="store_true",
+                    help="forcer la recherche complète (défaut ; exclusif de --fast)")
+    ap.add_argument("--emit-simd-c", default=None, metavar="CHEMIN")
+    ap.add_argument("--emit-simd-rust", default=None, metavar="CHEMIN")
+    ap.add_argument("--prove-optimal", action="store_true",
+                    help="V21.3 : optimalité SCOPÉE (jamais absolue)")
+    ap.add_argument("--mine-rules", action="store_true")
+    ap.add_argument("--export-rules", default=None, metavar="DIR")
+    ap.add_argument("--ll-flags", action="store_true",
+                    help="V21.3 : nsw/nuw/exact + diamants (preuve CONDITIONNELLE)")
     ap.add_argument("--no-race", action="store_true",
                     help="A7 : désactiver la course Rust ∥ Bitwuzla")
     ap.add_argument("--name", default=None); ap.add_argument("--out", default=None)
@@ -296,6 +309,29 @@ def main(argv=None):
         print("  ✗ --free-consts doit être dans [0, 4]"); return 2
     if args.engine_threads is not None and args.engine_threads < 1:
         print("  ✗ --engine-threads doit être ≥ 1"); return 2
+    if args.fast and args.exhaustive:
+        print("  ✗ --fast et --exhaustive sont incompatibles"); return 2
+    if args.ll_flags:
+        os.environ["AEGIS_LLVM_FLAGS"] = "1"
+    if args.mine_rules:
+        from rulepack import mine
+        got = mine(verbose=True)
+        print(f"  mining : {len(got)} règles PROUVÉES")
+        return 0
+    if args.export_rules:
+        from rulepack import load_proved_rules, export_instcombine, export_isle
+        rs = load_proved_rules()
+        os.makedirs(args.export_rules, exist_ok=True)
+        with open(os.path.join(args.export_rules, "aegis_instcombine.inc"),
+                  "w", encoding="utf-8") as f:
+            f.write(export_instcombine(rs, None))
+        with open(os.path.join(args.export_rules, "aegis_rules.isle"),
+                  "w", encoding="utf-8") as f:
+            f.write(export_isle(rs))
+        print(f"  export : {len(rs)} règles (TEMPLATES à revue humaine)")
+        return 0
+    if not (args.expr or args.spec or args.wat or args.ll or args.scan_file):
+        ap.error("une source est requise (--expr/--spec/--wat/--ll/--scan-file)")
     if (args.emit_c or args.emit_rust) and args.scan_file:
         print("  ✗ --emit-c/--emit-rust ne s'appliquent qu'à une cible "
               "unique (pas à --scan-file).")
@@ -333,7 +369,7 @@ def main(argv=None):
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
-                   race=not args.no_race, use_sketch=args.sketch)
+                   race=not args.no_race, use_sketch=args.sketch, fast=args.fast)
     print(f"\nstatut   : {res['status']}")
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
@@ -388,6 +424,29 @@ def main(argv=None):
                 emit_jobs.append((args.emit_c, "c"))
             if args.emit_rust:
                 emit_jobs.append((args.emit_rust, "rust"))
+
+        # ── V21.3 : export SIMD intrinsics (fail-closed) ──
+        if args.emit_simd_c or args.emit_simd_rust:
+            from emit_simd import SimdEmitRefused, write_simd
+            try:
+                proved_simd = dict(res)
+                proved_simd["status"] = "PROVED"
+                proved_simd["lean"] = code
+                if args.emit_simd_c:
+                    write_simd(proved_simd, args.emit_simd_c, "c", n_inputs, name)
+                if args.emit_simd_rust:
+                    write_simd(proved_simd, args.emit_simd_rust, "rust", n_inputs, name)
+            except SimdEmitRefused as exc:
+                print(f"  export SIMD refusé : {exc}")
+                _write_json(args, name, spec_cost, res, "SIMD_REFUSED", False)
+                return 2
+        # ── V21.3 : optimalité scopée (jamais absolue) ──
+        if args.prove_optimal:
+            from optimal import prove_optimal_in_space
+            st_opt, cert_opt = prove_optimal_in_space(
+                spec_prog, consts, n_inputs, actual_cost, width=args.width)
+            print(f"  optimalité : {st_opt}")
+            res["optimality"] = {"status": st_opt, "certificate": cert_opt}
 
         os.replace(tmp_path, out)
         tmp_path = None

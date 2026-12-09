@@ -47,6 +47,9 @@ def _check(res, width, n_inputs):
         raise EmitRefused(
             f"export refusé : statut {status!r} != 'PROVED' "
             "(aucun code ne peut être émis sans preuve Lean)")
+    if res.get("hypotheses"):
+        raise EmitRefused("preuve conditionnelle (nsw/nuw/exact) : "
+                          "export inconditionnel refusé")
     prog = res.get("prog")
     consts = res.get("consts")
     if not prog or consts is None:

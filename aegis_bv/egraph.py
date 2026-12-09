@@ -23,6 +23,8 @@ import json
 import os
 import tempfile
 
+from ops_ext import EXT_OPS
+
 from ir import (MASK, SHIFTS, SELECT, OPS, SIMD_OPS, COMMUTATIVE_ALL,
                 mask_for, op_cost, ir_eval, shift_amt, base_tests, prog_on_tests)
 
@@ -116,6 +118,8 @@ class EGraph:
                     raise ValueError("vpshufb exige un registre constant (masque)")
                 e = self.add((op, a, self.add(("const", consts[r2 - n_inputs]
                                                & mask_for(128)))))
+            elif op in EXT_OPS:
+                raise ValueError(f"{op} : non modélisé par l'e-graph (étage ignoré)")
             elif op == SELECT:
                 e = self.add((op, a, regs[r2], regs[r3]))
             else:
@@ -408,6 +412,10 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
         for key, cid in g.enodes.items():
             rebuilt.setdefault(g.find(cid), []).append(key)
         g.classes = rebuilt
+        if os.environ.get("AEGIS_KB") == "1":
+            from kb_analysis import fold_known
+            if fold_known(g):
+                added = True
         if extra_union or g.enodes != old_enodes:
             added = True
         if not added:
