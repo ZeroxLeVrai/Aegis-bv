@@ -257,6 +257,42 @@ def _run_scan(args):
         how = tr("cli.scan_how_batch_fallback") if used_fallback else tr("cli.scan_how_batch")
         print(tr("cli.scan_ok", out=out, n=len(proved), how=how,
                  calls=calls, dt=f"{dt:.1f}s"))
+        # V23 : réécriture IR in-place — UNIQUEMENT les blocs Lean OK
+        # (fail-closed : tout bloc non prouvé reste inchangé, et toute
+        # erreur d'E/S laisse le fichier source intact).
+        if getattr(args, "rewrite_ir", None):
+            try:
+                from slicer import rewrite_ll_blocks
+                proved_names = {p[0] for p in proved}
+                omap = {}
+                for b, name, _res in rows:
+                    if name in proved_names and name in sources:
+                        omap[(b["func"], b["index"])] = {
+                            "prog": sources[name][2],
+                            "consts": sources[name][3],
+                            "n_inputs": sources[name][4]}
+                with open(args.scan_file, "r", encoding="utf-8") as f:
+                    src_text = f.read()
+                new_text, rw = rewrite_ll_blocks(src_text, omap)
+                if rw:
+                    rdir = os.path.dirname(os.path.abspath(args.rewrite_ir))
+                    os.makedirs(rdir, exist_ok=True)
+                    rfd, rtmp = tempfile.mkstemp(prefix="aegis_rw_",
+                                                 dir=rdir)
+                    try:
+                        with os.fdopen(rfd, "w", encoding="utf-8") as f:
+                            f.write(new_text)
+                        os.replace(rtmp, args.rewrite_ir)
+                        rtmp = None
+                    finally:
+                        if rtmp and os.path.exists(rtmp):
+                            os.unlink(rtmp)
+                    print(tr("cli.rewrite_done", path=args.rewrite_ir,
+                             n=len(rw)))
+                else:
+                    print(tr("cli.rewrite_none"))
+            except Exception as e:
+                print(tr("cli.rewrite_error", e=e))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
@@ -291,6 +327,9 @@ def main(argv=None):
                          "même après un gain d'étage 0 ; exclusif de --fast)")
     ap.add_argument("--emit-simd-c", default=None, metavar="CHEMIN")
     ap.add_argument("--emit-simd-rust", default=None, metavar="CHEMIN")
+    ap.add_argument("--rewrite-ir", default=None, metavar="CHEMIN",
+                    help="(avec --scan-file, .ll) réécrit in-place les blocs "
+                         "prouvés OK par Lean ; fail-closed sinon")
     ap.add_argument("--prove-optimal", action="store_true",
                     help="V21.3 : optimalité SCOPÉE (jamais absolue)")
     ap.add_argument("--mine-rules", action="store_true")
@@ -342,6 +381,10 @@ def main(argv=None):
             f.write(export_isle(rs))
         print(tr("cli.export_rules_done", n=len(rs)))
         return 0
+    if args.rewrite_ir and (not args.scan_file
+                            or not args.scan_file.lower().endswith(".ll")):
+        print(tr("cli.rewrite_requires_scan"))
+        return 2
     if not (args.expr or args.spec or args.wat or args.ll or args.scan_file):
         ap.error(tr("cli.source_required"))
     if (args.emit_c or args.emit_rust) and args.scan_file:

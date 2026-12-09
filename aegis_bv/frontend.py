@@ -606,15 +606,17 @@ _LL_ANY_DEF_RE = re.compile(r"^%([\w.]+)\s*=")
 
 
 def _ll_func_bodies(text):
-    """(name, params_str, body) par fonction define i64 (accolade fermante
-    détectée par regex multiligne — indentation tolérée, V17)."""
+    """(name, params_str, body, ob) par fonction define i64 (accolade
+    fermante détectée par regex multiligne — indentation tolérée, V17).
+    V23 : retourne en plus ob, l'offset absolu de l'accolade ouvrante
+    (le corps commence à ob + 1) pour le suivi des spans de réécriture."""
     out = []
     for m in _LL_DEFINE_RE.finditer(text):
         ob = text.index("{", m.start())
         cb = _ll_close_brace(text, ob)
         if cb < 0:
             continue
-        out.append((m.group(1), m.group(2), text[ob + 1:cb]))
+        out.append((m.group(1), m.group(2), text[ob + 1:cb], ob))
     return out
 
 
@@ -633,9 +635,15 @@ def scan_ll_blocks(text):
     """Découpe un .ll COMPLET en blocs purs certifiables. Retourne
     (blocks, skipped). Chaque bloc : mini-fonction reconstruite et repassée
     dans parse_ll (validation intégrale réutilisée). Les variables libres
-    (≤ 2, typées i64) deviennent les paramètres p0/p1 du bloc."""
+    (≤ 2, typées i64) deviennent les paramètres p0/p1 du bloc.
+
+    V23 : chaque bloc porte en plus "spans" — les offsets ABSOLUS
+    (début, fin) de chaque ligne du segment dans le texte source (sans le
+    retour à la ligne) — et "defs" (noms SSA définis dans le segment).
+    Ces métadonnées alimentent la réécriture in-place fail-closed
+    (--rewrite-ir) ; elles restent sans effet pour les usages existants."""
     blocks, skipped = [], []
-    for fname, params, body in _ll_func_bodies(text):
+    for fname, params, body, ob in _ll_func_bodies(text):
         gtypes = {}
         for p in params.split(","):
             mp = _LL_PARAM_RE.match(p.strip())
@@ -660,7 +668,7 @@ def scan_ll_blocks(text):
                     return
                 target = i64_defs[-1]
             free = []
-            for ln in lines:
+            for ln, _s, _e in lines:
                 for u in _ll_line_uses(ln):
                     if u not in defs and u not in free:
                         free.append(u)
@@ -683,7 +691,7 @@ def scan_ll_blocks(text):
                               ln)
             ps = ", ".join(f"i64 %{rename[u]}" for u in free)
             mini = (f"define i64 @blk({ps}) {{\n"
-                    + "\n".join(ren(ln) for ln in lines)
+                    + "\n".join(ren(ln) for ln, _s, _e in lines)
                     + f"\nret i64 %{rename.get(target, target)}\n}}\n")
             try:
                 prog, consts, n = parse_ll(mini)
@@ -693,9 +701,19 @@ def scan_ll_blocks(text):
             blocks.append({"func": fname, "index": len(
                 [b for b in blocks if b["func"] == fname]),
                 "prog": prog, "consts": consts, "n_inputs": n,
-                "inputs": free, "value": target})
+                "inputs": free, "value": target,
+                "spans": [(s, e) for _ln, s, e in lines],
+                "defs": list(defs)})
 
-        for raw in body.splitlines():
+        # V23 : parcours avec offsets absolus. body commence à ob + 1 ;
+        # split("\n") conserve les \r éventuels (CRLF) dans raw : le span
+        # s'arrête AVANT le \r afin de préserver les fins de ligne.
+        abs_pos = ob + 1
+        for raw in body.split("\n"):
+            abs_start = abs_pos
+            abs_pos += len(raw) + 1
+            span_end = abs_start + len(raw) \
+                - (1 if raw.endswith("\r") else 0)
             line = raw.split(";")[0].strip()
             if not line:
                 continue
@@ -709,9 +727,12 @@ def scan_ll_blocks(text):
             if any(bad in line for bad in _LL_FORBIDDEN) or not _ll_supported(line):
                 flush()
                 continue
+            if text[abs_start:span_end] != raw[:-1 if raw.endswith("\r") else None]:
+                flush()  # incohérence d'offset : fail-closed, bloc ignoré
+                continue
             dst = _LL_ANY_DEF_RE.match(line).group(1)
             typ = "i1" if _LL_ICMP_RE.match(line) else "i64"
-            seg.append(line)
+            seg.append((line, abs_start, span_end))
             seg_defs[dst] = typ
             gtypes[dst] = typ
         flush()

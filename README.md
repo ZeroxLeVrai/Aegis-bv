@@ -75,7 +75,11 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
-- v22.2.0 (current): benchmark-driven critical fixes (`lut3` multi-statement
+- v23.0.0 (current): certified in-place IR rewriting (`--rewrite-ir`),
+  persistent `const_mul` chain cache, fast 128-bit `logic` proof path
+  (differential check then Lean `bv_decide` directly), Rust multi-width
+  engine fast prune and fixed lut3 constant-leaf handling.
+- v22.2.0: benchmark-driven critical fixes (`lut3` multi-statement
   trees, SMT location encoding at `m=2`), `--fast` by default in the UI,
   actionable failure diagnosician, polished bilingual language box.
 - Next: comparative benchmark protocol with identical inputs/budgets vs
@@ -104,6 +108,7 @@ aegis-bv --spec spec.txt --width 32 --max-cost 5
 aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
+aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
 ```
 
 **Fast mode is the default**: the CLI runs `--fast` unless `--exhaustive` is
@@ -119,6 +124,21 @@ candidate as SMT sketch), `--demanded` (known-bits demand, never weakens
 the proof), `--emit-c/--emit-rust/--emit-simd-c/--emit-simd-rust`
 (fail-closed exports), `--json` (machine-readable output, includes the
 `diagnosis` dict on failure), `--lang {en,fr}`.
+
+**Certified in-place IR rewriting (`--rewrite-ir PATH`, with `--scan-file`)**:
+after a scan succeeds and every proved block is certified `OK` by Lean 4
+(`bv_decide`), the `.ll` file is rewritten with the optimized SSA
+instructions — LLVM register names and everything else preserved. Fail-closed:
+any block that is not proved (or whose reassembly cannot be rendered with
+certainty) stays strictly unchanged, and the output is written atomically.
+
+**Persistent `const_mul` cache**: constant-multiply chains (replacing
+`x * C` with shift/add/sub sequences) are memoized in
+`const_mul_cache.json` inside the Aegis cache directory (respects
+`AEGIS_CACHE`). Known constants (45, 73, 105, 315, ...) resolve in under
+0.1 ms on subsequent runs instead of re-running the BFS. The cache is a
+pure accelerator: every replayed chain is still fully re-verified by the
+Bitwuzla + Lean 4 oracles.
 
 ## One-command try (Colab)
 

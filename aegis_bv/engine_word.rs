@@ -146,6 +146,15 @@ impl<W: Word> WSearch<W> {
         if (no.band(self.tz).to_u128() | nz.band(self.to).to_u128()) != 0 { return None; }
         if d > 0 && !reads(inst, cur - 1) { return None; }
         let n = self.target.len();
+        // V23 : prune rapide sur les 2 premières lanes (prédicat identique à
+        // la boucle complète) AVANT toute allocation du Vec de n éléments —
+        // évite une allocation inutile sur les branches rejetées dès le début.
+        for t in 0..n.min(2) {
+            let x = w_eval(op, self.regs[r1][t], self.regs[r2][t], self.regs[r3][t]);
+            if (x.band(self.tz).to_u128() | (W::m().bxor(x)).band(self.to).to_u128()) != 0 {
+                return None;
+            }
+        }
         let mut v = Vec::with_capacity(n);
         for t in 0..n {
             let x = w_eval(op, self.regs[r1][t], self.regs[r2][t], self.regs[r3][t]);

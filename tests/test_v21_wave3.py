@@ -226,6 +226,28 @@ class TestLut3MultiStatementTree(unittest.TestCase):
                 ("xor", n_base, n_base + 1, 0, 0)]
         self.assertIsNone(propose_lut3(spec, [0, 1], 4, width=128))
 
+    def test_const_leaf_mux_compresses_to_lut3(self):
+        """V23 — feuilles constantes : MASK128 est absorbé dans l'imm du
+        lut3 (seul le bit k sondé compte), le trio (x, y, 1) suffit :
+        mux = (x & y) | ((x ^ y) & ~MASK?) …  arbre and:0,1 ; xor:0,4 ;
+        and:6,3 ; or:5,7 avec consts [0, 1, MASK128] → coût 1."""
+        from lut3_synth import propose_lut3
+        consts = [0, 1, MASK128]
+        spec = parse_spec_ir("and:0,1;xor:0,4;and:6,3;or:5,7")
+        res = propose_lut3(spec, consts, 2, width=128)
+        self.assertIsNotNone(res)
+        prog, c2, cost = res
+        self.assertEqual(cost, 1)
+        self.assertEqual(len(prog), 1)
+        self.assertEqual(prog[0][:4], ("lut3", 0, 1, 3))
+        rng = random.Random(1234)
+        pts = [(rng.getrandbits(128), rng.getrandbits(128))
+               for _ in range(64)]
+        pts += [(0, 0), (0, MASK128), (MASK128, 0), (MASK128, MASK128),
+                (0, 1), (1, 0), (1, 1)]
+        self.assertEqual(prog_on_tests(prog, c2, 2, pts, 128),
+                         prog_on_tests(spec, consts, 2, pts, 128))
+
 
 if __name__ == "__main__":
     unittest.main()

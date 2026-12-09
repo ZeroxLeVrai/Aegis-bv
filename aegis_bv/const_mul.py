@@ -18,13 +18,101 @@ registres), chaque instruction ajoute un registre `vi+vj`, `vi-vj` ou
 étages rust/SMT restent disponibles) — aucune promesse de complétude.
 """
 
+import json
 import os
 import shutil
+import tempfile
+import threading
 
 from ir import MASK, OP_COST, ir_eval, prog_cost, prog_on_tests
 
 CHAIN_MAX_OPS = 4          # strictement moins cher que mul (coût 5)
 CHAIN_NODE_BUDGET = 300_000
+
+# ─── V23 : cache persistant des chaînes const_mul ──────────────────────
+# Mémoire (width, target) -> chaîne d'étapes. Fichier JSON léger, écrit
+# ATOMIQUEMENT (mkstemp + os.replace) sous verrou thread. Le cache ne fait
+# qu'ACCÉLÉRER la redécouverte : chaque chaîne rejouée est de toute façon
+# re-vérifiée par les oracles du pipeline (jamais un juge).
+_CM_LOCK = threading.Lock()
+_CM_MEMO = {}          # mémo processus : (width, target) -> chaîne ou None
+
+
+def _cache_path():
+    """Chemin du cache const_mul. Respecte AEGIS_CACHE (puis V13_CACHE) :
+    le fichier est posé à côté du cache de vérification existant."""
+    d = os.environ.get("AEGIS_CACHE") or os.environ.get("V13_CACHE")
+    if d:
+        return os.path.join(os.path.dirname(os.path.abspath(d)),
+                            "const_mul_cache.json")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        ".cache", "const_mul_cache.json")
+
+
+def cache_lookup(width, target):
+    """Retourne la chaîne ((kind, vi, vj, a), ...) mémorisée, ou None.
+    Silencieux en cas de fichier absent/corrompu (fail-soft : le BFS peut
+    toujours relancer). Mémo processus devant l'E/S : les constantes déjà
+    vues se résolvent en < 0.1 ms."""
+    key = (int(width), int(target))
+    if key in _CM_MEMO:
+        return _CM_MEMO[key]
+    try:
+        with _CM_LOCK:
+            with open(_cache_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        raw = data.get(f"{int(width)}:{int(target)}")
+        if not isinstance(raw, list):
+            chain = None
+        else:
+            chain = []
+            for st in raw:
+                if (not isinstance(st, list) or len(st) != 4
+                        or st[0] not in ("add", "sub", "shl")):
+                    chain = None
+                    break
+                chain.append((str(st[0]), int(st[1]), int(st[2]), int(st[3])))
+            else:
+                chain = tuple(chain)
+    except (OSError, ValueError, TypeError):
+        chain = None
+    _CM_MEMO[key] = chain
+    return chain
+
+
+def cache_store(width, target, chain):
+    """Mémorise (width, target) -> chaîne. Écriture atomique, silencieuse
+    sur toute erreur d'E/S (le cache est un accélérateur, jamais requis)."""
+    key = f"{int(width)}:{int(target)}"
+    entry = [[str(k), int(vi), int(vj), int(a)] for k, vi, vj, a in chain]
+    _CM_MEMO[(int(width), int(target))] = tuple(
+        (str(k), int(vi), int(vj), int(a)) for k, vi, vj, a in chain)
+    try:
+        with _CM_LOCK:
+            path = _cache_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            data[key] = entry
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                                       suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+    except OSError:
+        pass
 
 
 def _mul_const_of_spec(spec_prog, consts, n_inputs, width=64):
@@ -198,18 +286,30 @@ def synthesize(spec_prog, consts, n_inputs, width=64):
     rx, target = hit
     m = MASK if width == 64 else (1 << width) - 1
     target &= m  # x·C ≡ x·(C mod 2^w)
-    chain = _chain_for(target, width)
+    chain = cache_lookup(width, target)  # V23 : reprise instantanée
+    from_cache = chain is not None
+    if chain is None:
+        chain = _chain_for(target, width)
     if chain is None or len(chain) >= OP_COST["mul"]:
         return None
     try:
         prog, cconsts, last = _replay_chain(chain, rx, n_inputs, width)
     except (KeyError, ValueError):
-        chain = _shortest_chain(target, width)
+        if from_cache:
+            # chaîne mémorisée incohérente (fail-closed) : recalcul honnête
+            chain = _shortest_chain(target, width)
+            if chain is None or len(chain) >= OP_COST["mul"]:
+                return None
+            from_cache = False
+        else:
+            chain = _shortest_chain(target, width)
         if chain is None or len(chain) >= OP_COST["mul"]:
             return None
         prog, cconsts, last = _replay_chain(chain, rx, n_inputs, width)
     if last != target:
         return None
+    if not from_cache:
+        cache_store(width, target, chain)
     return prog, cconsts, prog_cost(prog)
 
 

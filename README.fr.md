@@ -80,7 +80,12 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
-- v22.2.0 (actuelle) : correctifs critiques issus des benchmarks (arbres
+- v23.0.0 (actuelle) : réécriture IR in-place certifiée (`--rewrite-ir`),
+  cache persistant des chaînes `const_mul`, preuve rapide 128-bit `logic`
+  (contrôle différentiel puis Lean `bv_decide` directement), prune rapide
+  du moteur Rust multi-largeur, gestion corrigée des feuilles constantes
+  `lut3`.
+- v22.2.0 : correctifs critiques issus des benchmarks (arbres
   `lut3` multi-instructions, encodage de localisation SMT à `m=2`),
   `--fast` par défaut dans l'UI, diagnostiqueur d'échec actionnable,
   encadré bilingue aligné.
@@ -110,6 +115,7 @@ aegis-bv --spec spec.txt --width 32 --max-cost 5
 aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
+aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
 ```
 
 **Le mode rapide est le défaut** : la CLI lance `--fast` sauf si
@@ -127,6 +133,22 @@ Options utiles : `--consts` (pool de constantes), `--free-consts K`
 `--emit-c/--emit-rust/--emit-simd-c/--emit-simd-rust` (exports fail-closed),
 `--json` (sortie lisible par machine, inclut le dict `diagnosis` en échec),
 `--lang {en,fr}`.
+
+**Réécriture IR in-place certifiée (`--rewrite-ir CHEMIN`, avec
+`--scan-file`)** : après un scan réussi et la certification Lean 4
+(`bv_decide`) `OK` de chaque bloc prouvé, le fichier `.ll` est réécrit avec
+les instructions SSA optimisées — noms de registres LLVM et reste du fichier
+conservés. Fail-closed : tout bloc non prouvé (ou dont le réassemblage ne
+peut être rendu avec certitude) reste strictement inchangé, et l'écriture
+est atomique.
+
+**Cache persistant `const_mul`** : les chaînes de multiplication par
+constante (remplacement de `x * C` par des séquences shift/add/sub) sont
+mémorisées dans `const_mul_cache.json` dans le dossier de cache Aegis
+(respecte `AEGIS_CACHE`). Les constantes déjà vues (45, 73, 105, 315, ...)
+se résolvent en moins de 0,1 ms aux exécutions suivantes au lieu de relancer
+le BFS. Le cache est un pur accélérateur : chaque chaîne rejouée reste
+intégralement re-vérifiée par les oracles Bitwuzla + Lean 4.
 
 ## Test rapide — UNE commande (Colab)
 
