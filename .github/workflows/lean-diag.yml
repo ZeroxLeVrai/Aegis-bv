@@ -32,17 +32,15 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 5 — émission setWidth/ofNat + helpers
+      - name: Passe 6 — matching udiv + stripping mods
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           mkdir -p /tmp/diag
           python3 - <<'PYEOF'
-          M64 = 12297829382473034411   # d=3, s=1, simple
-          M10 = 14757395258967641293   # d=10, s=3, simple
-          M255 = 9259542123273814145   # d=255, s=7, simple
-          M7 = 21081993227096630419    # d=7, s=3, increment
-          M7p = M7 - 18446744073709551616
-          W64 = 18446744073709551616   # 2^64
+          M64 = 12297829382473034411
+          M10 = 14757395258967641293
+          M7p = 2635249153387078803
+          W64 = 18446744073709551616
           W128 = 2**128
           HDR = """import Std.Tactic.BVDecide
           set_option maxHeartbeats 4000000
@@ -53,68 +51,82 @@ jobs:
               with open(f"/tmp/diag/{name}.lean", "w") as f:
                   f.write(body)
 
-          body = HDR + "\n"
-          for c in ["BitVec.toNat_and", "BitVec.toNat_or", "BitVec.toNat_xor"]:
-              body += f"#check @{c}\n"
-          write("pa_checks", body)
+          # V0 : le vrai head constant de (x / y).toNat + matching
+          write("v0_udiv_match", HDR +
+                "set_option pp.explicit true in #check @BitVec.toNat_udiv\n"
+                "set_option pp.explicit true in #check fun (x y : BitVec 64) => (x / y).toNat\n"
+                "example (x y : BitVec 64) : (BitVec.udiv x y).toNat = x.toNat / y.toNat := by\n"
+                "simp only [BitVec.toNat_udiv]\n"
+                "example (x y : BitVec 64) : (BitVec.udiv x y).toNat = x.toNat / y.toNat := by\n"
+                "simp [BitVec.toNat_udiv]\n")
 
-          write("pb_div10", HDR +
+          # W1/W2/W3 : stripping de mods simples
+          write("w1_strip_add", HDR +
+                f"example (q n : Nat) (h1 : 10 * q <= n) (h2 : n < {W64}) :\n"
+                f"    (10 * q + n % 10) % {W64} = n % 10 := by omega\n")
+          write("w2_strip_mulhu", HDR +
                 f"example (n : Nat) (h : n < {W64}) :\n"
-                f"    (n * {M10} / {W64}) / 8 = n / 10 := by omega\n")
-          write("pc_div255", HDR +
+                f"    (n * {M64} / {W64}) % {W64} = n * {M64} / {W64} := by omega\n")
+          write("w3_strip_sub", HDR +
+                f"example (t n : Nat) (h1 : t <= n) (h2 : t < {W64}) (h3 : n < {W64}) :\n"
+                f"    ({W64} - t % {W64} + n) % {W64} = n - t := by omega\n")
+
+          # W4 : increment mod-free final
+          write("w4_incr_modfree", HDR +
                 f"example (n : Nat) (h : n < {W64}) :\n"
-                f"    (n * {M255} / {W64}) / 128 = n / 255 := by omega\n")
+                f"    (({M7p} * n / {W64} + (n - {M7p} * n / {W64}) / 2) / 4) = n / 7 := by omega\n")
 
-          T = f"({M7p} * n / {W64})"
-          write("pd_incr_helpers", HDR +
-                f"example (n : Nat) (h : n < {W64}) :\n"
-                f"    ((({T} + (({W64} - {T} + n) % {W64} / 2)) % {W64}) / 4) = n / 7 := by\n"
-                f"have hT1 : {T} <= n := by omega\n"
-                f"have hT2 : {T} + (({W64} - {T} + n) % {W64} / 2) < {W64} := by omega\n"
-                "omega\n")
-
-          def mulhu(M):
-              return f"(BitVec.setWidth 64 ((BitVec.ofNat 128 (x.toNat * {M})) >>> 64))"
-
-          SIMP = ("simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_umod,\n"
-                  "  BitVec.toNat_mul, BitVec.toNat_add, BitVec.toNat_sub,\n"
-                  "  BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_setWidth,\n"
-                  "  Nat.shiftRight_eq_div_pow, Nat.reducePow]")
-          HLT = f"have hlt : x.toNat < {W64} := x.isLt\n"
-
-          write("pe_div3_new", HDR +
+          # X1 : div3 complet, émission ofNat 64 (n*M/2^64)
+          write("x1_div3", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu(M64)} >>> 1)\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := (BitVec.ofNat 64 (x.toNat * {M64} / {W64}) >>> 1)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_ushiftRight,\n"
+                "  BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, Nat.reducePow]\n"
+                f"have hlt : x.toNat < {W64} := x.isLt\n"
+                f"have hst : (x.toNat * {M64} / {W64}) % {W64} = x.toNat * {M64} / {W64} := by omega\n"
                 "omega\n#print axioms probe\n")
 
-          TQ = f"((x.toNat * {M10} % {W128}) / {W64})"
-          write("pf_urem10_new", HDR +
+          # X2 : urem10 complet, structure deux couches
+          write("x2_urem10", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.umod x (10 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := (x - (10 : BitVec 64) * ({mulhu(M10)} >>> 3))\n"
+                f"def t_cand (x : BitVec 64) : BitVec 64 := (x - (10 : BitVec 64) * (BitVec.ofNat 64 (x.toNat * {M10} / {W64}) >>> 3))\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
-                f"have hQ : {TQ} % {W64} / 8 = x.toNat / 10 := by omega\n"
+                "have hmain : t_cand x = BitVec.ofNat 64 (x.toNat % 10) := by\n"
+                "  apply BitVec.eq_of_toNat_eq\n"
+                "  simp only [t_cand, BitVec.toNat_mul, BitVec.toNat_ushiftRight,\n"
+                "    BitVec.toNat_ofNat, BitVec.toNat_sub, Nat.shiftRight_eq_div_pow, Nat.reducePow]\n"
+                f"  have hlt : x.toNat < {W64} := x.isLt\n"
+                f"  have hQ : ((x.toNat * {M10} / {W64}) % {W64}) / 8 = x.toNat / 10 := by\n"
+                f"    have hst : (x.toNat * {M10} / {W64}) % {W64} = x.toNat * {M10} / {W64} := by omega\n"
+                "    omega\n"
+                "  omega\n"
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [hmain, t_targ, BitVec.toNat_umod, BitVec.toNat_ofNat, Nat.reducePow]\n"
+                f"have hlt : x.toNat < {W64} := x.isLt\n"
                 "omega\n#print axioms probe\n")
 
-          TI = f"((x.toNat * {M7p} % {W128}) / {W64})"
-          SUB = f"(({W64} - {TI} % {W64} + x.toNat) % {W64} / 2)"
-          write("pg_incr7_new", HDR +
-                "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (7 : BitVec 64))\n"
-                f"def t_cand (x : BitVec 64) : BitVec 64 := (({mulhu(M7p)} + ((x - {mulhu(M7p)}) >>> 1)) >>> 2)\n"
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
-                f"have hT1 : {TI} % {W64} <= x.toNat := by omega\n"
-                f"have hT2 : {TI} % {W64} + {SUB} < {W64} := by omega\n"
-                "omega\n#print axioms probe\n")
-
-          write("ph_pow2", HDR +
+          # X4 : pow2 udiv complet
+          write("x4_pow2", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (8 : BitVec 64))\n"
                 "def t_cand (x : BitVec 64) : BitVec 64 := (x >>> 3)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                "apply BitVec.eq_of_toNat_eq\n"
+                "simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_ushiftRight,\n"
+                "  Nat.shiftRight_eq_div_pow, Nat.reducePow]\n"
+                f"have hlt : x.toNat < {W64} := x.isLt\n"
                 "omega\n#print axioms probe\n")
+
+          # X5 : pow2 urem via bv_decide + noms de lemmes land
+          body = HDR + "\n"
+          for c in ["Nat.land_two_pow_sub_one_eq_mod", "Nat.and_two_pow_sub_one_eq_mod",
+                    "Nat.two_pow_sub_one_eq_mod", "Nat.land_two_pow_sub_one"]:
+              body += f"#check @{c}\n"
+          body += ("example (x : BitVec 64) : (x &&& 7#64) = x % (8 : BitVec 64) := by\n"
+                   "simp only [BitVec.toNat_and, BitVec.toNat_umod, BitVec.toNat_ofNat,\n"
+                   "  Nat.reducePow] ; sorry\n")
+          write("x5_urem_pow2", body)
           PYEOF
           for f in /tmp/diag/*.lean; do
             echo "=== $f ==="
@@ -124,5 +136,5 @@ jobs:
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
             fi
-            head -c 1500 /tmp/diag/$(basename $f).out
+            head -c 1800 /tmp/diag/$(basename $f).out
           done
