@@ -32,47 +32,72 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 20 - urem sans sub (x + (W-d)*q), 8 cas reels"
+      - name: "Passe 21 - ordre operandes mul / atomisation omega final"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag20
-          cat > /tmp/diag20/gen.py <<'PYEOF'
+          mkdir -p /tmp/diag21
+          cat > /tmp/diag21/gen.py <<'PYEOF'
           
           import sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
           
-          cases = [("x_div1", "udiv", 1), ("x_div3", "udiv", 3), ("x_div7", "udiv", 7),
-                   ("x_div8", "udiv", 8), ("x_div255", "udiv", 255),
-                   ("x_urem7", "urem", 7), ("x_urem8", "urem", 8), ("x_urem10", "urem", 10)]
-          nfail = 0
-          for name, op, d in cases:
-              spec = [(op, 0, 1, 0, 0)]
-              consts = [d]
-              res = const_div.synthesize(spec, consts, 1, width=64)
-              if res is None:
-                  print("NO-CAND %s" % name)
-                  nfail += 1
-                  continue
-              targ = prog_to_lean(spec, consts, 1, None, 64)
-              cand = prog_to_lean(res[0], res[1], 1, None, 64)
-              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
-              code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
-              open("/tmp/diag20/%s.lean" % name, "w").write(code)
-              sub = "sub" in repr(res[0])
-              print("GEN %s facts=%s cand_has_sub=%s" % (name, "yes" if facts else "no", sub))
-          sys.exit(1 if nfail else 0)
+          W = 18446744073709551616
+          head = "\n".join([
+              "import Std.Tactic.BVDecide",
+              "set_option maxHeartbeats 4000000",
+              "set_option maxRecDepth 1000000",
+              "set_option linter.unusedVariables false",
+              "",
+          ])
+          
+          # p1 : fichier urem10 complet SANS l'omega final (verdict terme-simp)
+          spec = [("urem", 0, 1, 0, 0)]
+          res = const_div.synthesize(spec, [10], 1, width=64)
+          targ = prog_to_lean(spec, [10], 1, None, 64)
+          cand = prog_to_lean(res[0], res[1], 1, None, 64)
+          facts = const_div.lean_nat_facts(spec, [10], 1, 64)
+          facts_p1 = [f for f in facts if f.strip() != "omega"]
+          code = lj.build_lean("p1", targ, cand, 1, width=64, nat_facts=facts_p1)
+          code = code.replace("theorem p1 ", "theorem p1_noomega ")
+          code = code.replace("#print axioms p1", "#print axioms p1_noomega")
+          open("/tmp/diag21/p1_noomega.lean", "w").write(code)
+          
+          # p2a : omega final, produit symbolique-en-premier
+          p2a = head + "\n".join([
+              "theorem p2a (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    (x.toNat + x.toNat / 10 * %d %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
+              "  omega",
+              "",
+          ])
+          open("/tmp/diag21/p2a_symfirst.lean", "w").write(p2a)
+          
+          # p2b : omega final, produit literal-en-premier (forme actuelle)
+          p2b = head + "\n".join([
+              "theorem p2b (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    (x.toNat + %d * (x.toNat / 10) %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
+              "  omega",
+              "",
+          ])
+          open("/tmp/diag21/p2b_litfirst.lean", "w").write(p2b)
+          
+          # p3 : atomisation par generalize
+          p3 = head + "\n".join([
+              "theorem p3 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    (x.toNat + %d * (x.toNat / 10) %% %d) %% %d = x.toNat %% 10 := by" % (W, W, W),
+              "  generalize hp : %d * (x.toNat / 10) = p" % W,
+              "  omega",
+              "",
+          ])
+          open("/tmp/diag21/p3_generalize.lean", "w").write(p3)
+          print("GEN done")
           PYEOF
-          python3 /tmp/diag20/gen.py
-          nfail=0
-          for f in /tmp/diag20/*.lean; do
+          python3 /tmp/diag21/gen.py
+          for f in /tmp/diag21/*.lean; do
             echo "=== $f ==="
-            timeout 300 lean "$f" > /tmp/diag20/$(basename $f).out 2>&1 || true
-            nerr=$(grep -c "error" /tmp/diag20/$(basename $f).out || true)
-            echo "RESULT: $nerr erreurs"
-            grep -E "error|depends on axioms" /tmp/diag20/$(basename $f).out || true
-            if [ "$nerr" != "0" ]; then nfail=$((nfail+1)); fi
+            timeout 300 lean "$f" > /tmp/diag21/$(basename $f).out 2>&1 || true
+            echo "RESULT: $(grep -c "error" /tmp/diag21/$(basename $f).out || true) erreurs"
+            grep -E "error|depends on axioms" /tmp/diag21/$(basename $f).out | head -5 || true
           done
-          echo "REAL-FAILS: $nfail"
-          exit $nfail
+          exit 0
