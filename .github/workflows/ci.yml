@@ -16,7 +16,9 @@ on:
       - "pyproject.toml"
       - "tests/**"
       - "README.md"
+      - "README.fr.md"
       - "aegis_bv/README.md"
+      - "locales/**"
       - ".github/workflows/ci.yml"
   pull_request:
     paths:
@@ -32,7 +34,9 @@ on:
       - "pyproject.toml"
       - "tests/**"
       - "README.md"
+      - "README.fr.md"
       - "aegis_bv/README.md"
+      - "locales/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 

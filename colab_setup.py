@@ -12,6 +12,12 @@ import subprocess
 import sys
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (_HERE, os.path.join(_HERE, "aegis_bv")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from i18n import select_language_interactive, tr  # noqa: E402
+
 HOME = os.path.expanduser("~")
 LEAN_VERSION = "leanprover/lean4:v4.28.0"
 ELAN_URL = "https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh"
@@ -68,40 +74,42 @@ def install_all():
     os.environ["PATH"] = f"{HOME}/.elan/bin:{HOME}/.cargo/bin:" + os.environ.get("PATH", "")
     t_all = time.time()
     print("═" * 70)
-    print(" Aegis-bv — installation de l'environnement")
+    print(tr("colab.banner"))
     print("═" * 70)
     steps = []
     if _lean_version_ok():
-        print("  ▸ Lean déjà présent"); steps.append(("Lean 4.28.0", 0.0))
+        print(tr("colab.lean_present")); steps.append(("Lean 4.28.0", 0.0))
     else:
-        print("  ▸ Installation elan / Lean 4.28.0 (~1 min) …"); t0 = time.time()
+        print(tr("colab.lean_install")); t0 = time.time()
         sh('set -euo pipefail; curl -fsSL ' + ELAN_URL + ' | sh -s -- -y --default-toolchain ' + LEAN_VERSION)
         if not _lean_version_ok():
-            raise RuntimeError("installation Lean 4.28.0 échouée")
+            raise RuntimeError(tr("colab.lean_failed"))
         steps.append(("Lean 4.28.0", time.time() - t0))
         print(f"    ✓ {_lean_version_str()}  ({time.time() - t0:.0f}s)")
     if _rustc_version_ok():
-        print("  ▸ rustc déjà présent"); steps.append(("rustc", 0.0))
+        print(tr("colab.rustc_present")); steps.append(("rustc", 0.0))
     else:
-        print("  ▸ Installation rustup / rustc (~1 min) …"); t0 = time.time()
+        print(tr("colab.rustc_install")); t0 = time.time()
         sh('set -euo pipefail; curl -fsSL ' + RUSTUP_URL + ' | sh -s -- -y --profile minimal')
         if not _rustc_version_ok():
-            raise RuntimeError("installation rustc échouée")
+            raise RuntimeError(tr("colab.rustc_failed"))
         steps.append(("rustc", time.time() - t0))
         print(f"    ✓ {_rustc_version_str()}  ({time.time() - t0:.0f}s)")
     try:
         import bitwuzla  # noqa: F401
-        print("  ▸ bitwuzla (Python) déjà présent"); steps.append(("Bitwuzla", 0.0))
+        print(tr("colab.bitwuzla_present")); steps.append(("Bitwuzla", 0.0))
     except ImportError:
-        print("  ▸ pip install bitwuzla==0.11.1 …"); t0 = time.time()
+        print(tr("colab.bitwuzla_install")); t0 = time.time()
         subprocess.run([sys.executable, "-m", "pip", "install", "bitwuzla==0.11.1", "-q"], check=True, timeout=600)
         import bitwuzla  # noqa: F401
         steps.append(("Bitwuzla", time.time() - t0))
         print(f"    ✓ bitwuzla 0.11.1  ({time.time() - t0:.0f}s)")
     print("─" * 70)
     for name, dt in steps:
-        print(f"  ✓ {name:<12} {'déjà présent' if dt == 0.0 else f'installé en {dt:.0f}s'}")
-    print(f"  Environnement prêt en {time.time() - t_all:.0f}s — Lean : {_lean_version_str()} | rustc : {_rustc_version_str()}")
+        detail = tr("colab.step_present") if dt == 0.0 else tr("colab.step_installed", dt=f"{dt:.0f}s")
+        print(f"  ✓ {name:<12} {detail}")
+    print(tr("colab.env_ready", s=f"{time.time() - t_all:.0f}s",
+             lean=_lean_version_str(), rustc=_rustc_version_str()))
     print("═" * 70)
 
 
@@ -120,49 +128,54 @@ def run_demo(name, args):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis_bv"))
     from cli import main as cli_main
     out = f"Optimized_{name}.lean"
-    print(f"\n══ {name} ══")
+    print(tr("colab.demo_header", name=name))
     t0 = time.time()
     code = cli_main([*args, "--name", f"aegis_{name}", "--out", out, "--json", f"{name}.json"])
-    status = "ÉCHEC"
+    status = tr("colab.demo_failure_default")
     try:
         with open(f"{name}.json") as f:
             status = json.load(f)["result"]["status"]
     except Exception:
         pass
     if status in ("PROVED", "CACHED") and code == 0:
-        print(f"  → {out} : OPTIMISÉ + PROUVÉ ({status}) en {time.time() - t0:.1f}s\n")
+        print(tr("colab.demo_proved", out=out, status=status, dt=f"{time.time() - t0:.1f}s"))
     elif status == "FAILED":
-        print("  → aucun candidat certifié trouvé. Cela ne prouve PAS que la fonction est optimale.\n")
+        print(tr("colab.demo_not_found"))
     else:
-        print(f"  → {name} : {status} (code CLI {code}) en {time.time() - t0:.1f}s\n")
+        print(tr("colab.demo_status", name=name, status=status, code=code,
+                 dt=f"{time.time() - t0:.1f}s"))
     return code == 0 and status in ("PROVED", "CACHED")
 
 
 def _final_table(rows, total_s):
     print("═" * 70)
-    print(" RÉCAPITULATIF DE LA DÉMO")
+    print(tr("colab.recap_title"))
     print("─" * 70)
-    print(f"  {'FONCTION':<11} {'STATUT':<9} {'COÛT':>5} {'PREUVE':>7} {'TEMPS':>7}  LIVRABLE")
+    print(tr("colab.table_header", h1=tr("colab.h_function"), h2=tr("colab.h_status"),
+             h3=tr("colab.h_cost"), h4=tr("colab.h_proof"), h5=tr("colab.h_time"),
+             h6=tr("colab.h_deliverable")))
     print("  " + "─" * 66)
     for name, ok, info, dt in rows:
         status, cost, stage, lean_s = info
         st = (status or "PROVED") if ok else (status if status in ("FAILED", "COST_MISMATCH") else "FAILED")
         cost_s = f"{cost}" if isinstance(cost, int) else "—"
         lean_s = f"{lean_s:.1f}s" if isinstance(lean_s, (int, float)) else "—"
-        art = f"Optimized_{name}.lean" if ok else "aucun (pas de preuve)"
+        art = f"Optimized_{name}.lean" if ok else tr("colab.no_proof")
         print(f"  {name:<11} {st:<9} {cost_s:>5} {lean_s:>7} {dt:>6.1f}s  {art}")
     print("─" * 70)
-    print(f"  Total : {sum(1 for _, ok, _, _ in rows if ok)}/{len(rows)} optimisées + prouvées — {total_s:.1f}s")
+    print(tr("colab.recap_total", ok=sum(1 for _, ok, _, _ in rows if ok),
+             n=len(rows), s=f"{total_s:.1f}s"))
     arts = sorted(f for f in os.listdir(".") if f.startswith("Optimized_") and f.endswith(".lean"))
     if arts:
-        print("  Fichiers de preuve recompilables (`lean <fichier>`) :")
+        print(tr("colab.recompilable"))
         for a in arts:
-            print(f"    • {a} ({os.path.getsize(a)} octets)")
+            print(tr("colab.proof_file", a=a, n=os.path.getsize(a)))
     print("═" * 70)
 
 
 def main():
     t_start = time.time()
+    select_language_interactive()
     if "--menu" in sys.argv:
         install_all()
         sys.argv.remove("--menu")
@@ -180,7 +193,7 @@ def main():
         try:
             ok = run_demo(name, args)
         except Exception as e:
-            print(f"  ✗ {name} : {type(e).__name__} : {e}"); ok = False
+            print(tr("colab.demo_error", name=name, etype=type(e).__name__, e=e)); ok = False
         rows.append((name, ok, _demo_info(f"{name}.json"), time.time() - t0))
     _final_table(rows, time.time() - t_start)
     return 0 if sum(1 for _, ok, _, _ in rows if ok) == len(DEMOS) else 1

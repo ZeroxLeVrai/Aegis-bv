@@ -1,6 +1,7 @@
 """Tests du scanner de constantes : statuts honnêtes, jamais de coût inventé."""
 
 import io
+import json
 import os
 import sys
 import unittest
@@ -137,20 +138,32 @@ class TestMenuText(unittest.TestCase):
         with open(os.path.join(ROOT, "menu.py"), encoding="utf-8") as f:
             return f.read()
 
+    def _fr_locale(self):
+        with open(os.path.join(ROOT, "locales", "fr", "strings.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+
     def test_no_optimal_promise(self):
         src = self._source()
+        fr = self._fr_locale()
+        fr_text = "\n".join(fr.values())
         self.assertNotIn("coût optimal de x*k", src)
-        self.assertIn("coût candidat", src)
-        self.assertIn("BORNÉE", src)
+        self.assertNotIn("coût optimal de x*k", fr_text)
+        self.assertIn("coût candidat", fr_text)
+        self.assertIn("BORNÉE", fr_text)
 
     def test_about_is_mode_6(self):
         src = self._source()
-        self.assertIn('banner("MODE 6', src)
-        self.assertNotIn('banner("MODE 5 — À PROPOS', src)
+        fr = self._fr_locale()
+        self.assertIn('banner(tr("menu.mode6_banner"))', src)
+        self.assertTrue(fr["menu.mode6_banner"].startswith("MODE 6"))
+        self.assertNotIn("MODE 5 — À PROPOS", src)
+        self.assertNotIn("MODE 5 — À PROPOS", "\n".join(fr.values()))
 
     def test_menu_label_mentions_candidate(self):
-        src = self._source()
-        self.assertIn("coût candidat de x*k", src)
+        fr = self._fr_locale()
+        self.assertIn("coût candidat de x*k", fr["menu.entry5"])
+        self.assertIn("coût candidat de x*k", fr["menu.mode5_banner"])
 
 
 class TestModeScanConstsOutput(unittest.TestCase):
