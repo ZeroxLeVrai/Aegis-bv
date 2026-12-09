@@ -21,6 +21,7 @@ for _d in (os.path.join(_HOME, ".elan", "bin"), os.path.join(_HOME, ".cargo", "b
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from i18n import tr  # noqa: E402
 from ir import MASK, mask_for, prog_cost, prog_to_lean  # noqa: E402
 from lean_judge import build_suite, run_lean, certify_batch  # noqa: E402
 from pipeline import optimize  # noqa: E402
@@ -82,7 +83,7 @@ def _certify_scan_entries(entries, sources, path, timeout=900, width=64,
         if state["calls"] >= max_calls:
             for e in group:
                 statuses.setdefault(
-                    e[0], ("FAIL", "budget de repli Lean épuisé"))
+                    e[0], ("FAIL", tr("cli.scan_fallback_budget")))
             return
         state["calls"] += 1
         batch, _code, dt = certify_batch(group, path, timeout=timeout,
@@ -90,7 +91,7 @@ def _certify_scan_entries(entries, sources, path, timeout=900, width=64,
         state["dt"] += dt
         bad = []
         for e in group:
-            st, info, _d = batch.get(e[0], ("FAIL", "absent du lot", 0.0))
+            st, info, _d = batch.get(e[0], ("FAIL", tr("cli.scan_batch_missing"), 0.0))
             if st == "OK":
                 proved[e[0]] = e
                 statuses[e[0]] = ("OK", info)
@@ -120,10 +121,10 @@ def _certify_scan_entries(entries, sources, path, timeout=900, width=64,
         state["calls"] += 1
         b2, _c2, dt2 = certify_batch([e2], path, timeout=timeout, width=width)
         state["dt"] += dt2
-        st2, info2, _d2 = b2.get(name, ("FAIL", "repli absent", 0.0))
+        st2, info2, _d2 = b2.get(name, ("FAIL", tr("cli.scan_fallback_missing"), 0.0))
         if st2 == "OK":
             proved[name] = e2
-            statuses[name] = ("OK", "repli portable")
+            statuses[name] = ("OK", tr("cli.scan_fallback_ok"))
         else:
             statuses[name] = (st2, info2)
 
@@ -140,14 +141,15 @@ def _run_scan(args):
     try:
         blocks, skipped = scan_file(args.scan_file)
     except (OSError, ValueError) as e:
-        print(f"  ✗ scan impossible : {e}"); return 2
+        print(tr("cli.scan_impossible", e=e)); return 2
     print("═" * 70)
-    print(f" Aegis-bv SCAN — {args.scan_file} : {len(blocks)} bloc(s) pur(s), {len(skipped)} ignoré(s)")
+    print(tr("cli.scan_header", path=args.scan_file, n_blocks=len(blocks),
+             n_skipped=len(skipped)))
     print("═" * 70)
     for s in skipped:
-        print(f"  ⚠ ignoré [{s['func']}] : {s['reason']}")
+        print(tr("cli.scan_skipped", func=s["func"], reason=s["reason"]))
     if not blocks:
-        print("  aucun bloc pur certifiable — aucun livrable.")
+        print(tr("cli.scan_no_blocks"))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump({"mode": "scan-file", "blocks": [], "skipped": skipped,
@@ -168,7 +170,8 @@ def _run_scan(args):
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for b, name, res in ex.map(work, blocks):
             rows.append((b, name, res))
-            print(f"  ▶ {name}  spec={prog_cost(b['prog'])}  → {res['status']} coût={res['cost']}")
+            print(tr("cli.scan_row", name=name, spec=prog_cost(b["prog"]),
+                     status=res["status"], cost=res["cost"]))
     entries = []
     sources = {}
     for b, name, res in rows:
@@ -202,7 +205,7 @@ def _run_scan(args):
                                  "gain_pct": round(gain, 1) if gain is not None else None,
                                  "stage": res["stage"]})
     if not entries:
-        print("  aucun candidat certifié — aucun livrable.")
+        print(tr("cli.scan_no_candidates"))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
@@ -216,15 +219,15 @@ def _run_scan(args):
             entries, sources, tmp, timeout=900)
         for name, (st, info) in statuses.items():
             if st != "OK":
-                print(f"    ✗ {name} : Lean={st} {str(info)[:200]}")
+                print(tr("cli.scan_lean_fail", name=name, status=st,
+                         info=str(info)[:200]))
         report["lean_calls"] = calls
         report["lean_fallback"] = used_fallback
 
         if not proved or len(proved) != len(entries):
             missing = [e[0] for e in entries if e[0] not in
                        {p[0] for p in proved}]
-            print(f"  livrable refusé : suite partielle ({dt:.1f}s) — "
-                  f"blocs non prouvés : {missing}")
+            print(tr("cli.scan_partial", dt=f"{dt:.1f}s", missing=missing))
             report["lean_status"] = "PARTIAL"
             report["unproved"] = missing
             if args.json:
@@ -240,8 +243,8 @@ def _run_scan(args):
             st, info, dt2 = run_lean(code, tmp, 1, keep=True, timeout=900)
             dt += dt2
             if st != "OK":
-                print(f"  livrable refusé : suite recomposée Lean={st} — "
-                      f"{str(info)[:300]}")
+                print(tr("cli.scan_recomposed_refused", status=st,
+                         info=str(info)[:300]))
                 report["lean_status"] = "PARTIAL"
                 if args.json:
                     with open(args.json, "w", encoding="utf-8") as f:
@@ -251,9 +254,9 @@ def _run_scan(args):
         os.replace(tmp, out)
         tmp = None
         report.update(artifact_written=True, lean_status="OK", artifact=out)
-        how = "lot + repli" if used_fallback else "lot"
-        print(f"  livrable : {out} → OK — {len(proved)} théorèmes ({how}, "
-              f"{calls} invocation(s) Lean, {dt:.1f}s)")
+        how = tr("cli.scan_how_batch_fallback") if used_fallback else tr("cli.scan_how_batch")
+        print(tr("cli.scan_ok", out=out, n=len(proved), how=how,
+                 calls=calls, dt=f"{dt:.1f}s"))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
@@ -293,6 +296,9 @@ def main(argv=None):
                     help="V21.3 : nsw/nuw/exact + diamants (preuve CONDITIONNELLE)")
     ap.add_argument("--no-race", action="store_true",
                     help="A7 : désactiver la course Rust ∥ Bitwuzla")
+    ap.add_argument("--lang", default=None, choices=("en", "fr"),
+                    help="langue de l'interface (en/fr) ; défaut : sélection "
+                         "interactive ou fr")
     ap.add_argument("--name", default=None); ap.add_argument("--out", default=None)
     ap.add_argument("--json", default=None)
     ap.add_argument("--no-cache", action="store_true"); ap.add_argument("--fresh-cache", action="store_true")
@@ -303,20 +309,23 @@ def main(argv=None):
                     help="V20 : exporter le programme prouvé en Rust "
                          "(fail-closed : refusé si non prouvé)")
     args = ap.parse_args(argv)
+    if args.lang:
+        from i18n import set_lang as _set_lang
+        _set_lang(args.lang)
     if args.fresh_cache:
         os.environ["AEGIS_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="aegis_cache_"), "verified_cache.json")
     if args.free_consts < 0 or args.free_consts > 4:
-        print("  ✗ --free-consts doit être dans [0, 4]"); return 2
+        print(tr("cli.free_consts_range")); return 2
     if args.engine_threads is not None and args.engine_threads < 1:
-        print("  ✗ --engine-threads doit être ≥ 1"); return 2
+        print(tr("cli.engine_threads_range")); return 2
     if args.fast and args.exhaustive:
-        print("  ✗ --fast et --exhaustive sont incompatibles"); return 2
+        print(tr("cli.fast_exclusive")); return 2
     if args.ll_flags:
         os.environ["AEGIS_LLVM_FLAGS"] = "1"
     if args.mine_rules:
         from rulepack import mine
         got = mine(verbose=True)
-        print(f"  mining : {len(got)} règles PROUVÉES")
+        print(tr("cli.mine_rules_done", n=len(got)))
         return 0
     if args.export_rules:
         from rulepack import load_proved_rules, export_instcombine, export_isle
@@ -328,13 +337,12 @@ def main(argv=None):
         with open(os.path.join(args.export_rules, "aegis_rules.isle"),
                   "w", encoding="utf-8") as f:
             f.write(export_isle(rs))
-        print(f"  export : {len(rs)} règles (TEMPLATES à revue humaine)")
+        print(tr("cli.export_rules_done", n=len(rs)))
         return 0
     if not (args.expr or args.spec or args.wat or args.ll or args.scan_file):
-        ap.error("une source est requise (--expr/--spec/--wat/--ll/--scan-file)")
+        ap.error(tr("cli.source_required"))
     if (args.emit_c or args.emit_rust) and args.scan_file:
-        print("  ✗ --emit-c/--emit-rust ne s'appliquent qu'à une cible "
-              "unique (pas à --scan-file).")
+        print(tr("cli.emit_single_target"))
         return 2
     if args.scan_file:
         return _run_scan(args)
@@ -363,29 +371,31 @@ def main(argv=None):
     name = args.name or _auto_name(spec_prog)
     spec_cost = prog_cost(spec_prog)
     print("═" * 70)
-    print(f" Aegis-bv — {name}  (coût spec {spec_cost}, {n_inputs} entrée(s), BitVec {args.width})")
-    print(f" constantes : {consts}")
+    print(tr("cli.header", name=name, spec_cost=spec_cost, n_inputs=n_inputs,
+             width=args.width))
+    print(tr("cli.consts_line", consts=consts))
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch, fast=args.fast)
-    print(f"\nstatut   : {res['status']}")
+    print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
-        print(f"  coût     : {spec_cost} → {res['cost']}  (-{gain:.0f}%)  étage: {res['stage']}")
-        print(f"  preuve   : équivalence prouvée (Lean bv_decide {res['lean_s']}s)")
-        print("  (minimalité non établie : recherche bornée par budgets)")
+        print(tr("cli.cost_line", spec_cost=spec_cost, cost=res["cost"],
+                 gain=f"{gain:.0f}", stage=res["stage"]))
+        print(tr("cli.proof_line", lean_s=res["lean_s"]))
+        print(tr("cli.minimality_note"))
     elif res["status"] == "FAILED":
-        print("  aucun candidat certifié trouvé dans le budget de recherche.")
-        print("  Cela ne prouve PAS que la fonction est optimale.")
-    print(f"  temps    : {res['seconds']}s")
+        print(tr("cli.failed_note1"))
+        print(tr("cli.failed_note2"))
+    print(tr("cli.time_line", s=res["seconds"]))
     if res["status"] not in ("PROVED", "CACHED", "CANDIDATE") or res["prog"] is None:
-        print(f"  livrable : aucun (statut {res['status']} — pas de preuve à écrire)")
+        print(tr("cli.no_artifact", status=res["status"]))
         _write_json(args, name, spec_cost, res, "NO_ARTIFACT", False); return 2
     actual_cost = prog_cost(res["prog"])
     if actual_cost != res["cost"]:
-        print(f"  ERREUR : coût moteur={res['cost']} mais coût IR={actual_cost}.")
+        print(tr("cli.cost_mismatch", engine_cost=res["cost"], ir_cost=actual_cost))
         _write_json(args, name, spec_cost, res, "COST_MISMATCH", False); return 3
     entries = [(name, prog_to_lean(spec_prog, consts, n_inputs, None, args.width),
                 prog_to_lean(res["prog"], res["consts"], n_inputs, None, args.width), n_inputs,
@@ -397,7 +407,7 @@ def main(argv=None):
     try:
         status, info, _ = run_lean(code, tmp_path, n_inputs, keep=True)
         if status != "OK":
-            print(f"  livrable refusé : Lean={status} — {str(info)[:300]}")
+            print(tr("cli.artifact_refused", status=status, info=str(info)[:300]))
             _write_json(args, name, spec_cost, res, status, False)
             return 4
 
@@ -417,7 +427,7 @@ def main(argv=None):
                 if args.emit_rust:
                     emit_rust(proved, n_inputs, name=name, width=args.width)
             except EmitRefused as exc:
-                print(f"  export refusé : {exc}")
+                print(tr("cli.export_refused", exc=exc))
                 _write_json(args, name, spec_cost, res, "EMIT_REFUSED", False)
                 return 2
             if args.emit_c:
@@ -437,7 +447,7 @@ def main(argv=None):
                 if args.emit_simd_rust:
                     write_simd(proved_simd, args.emit_simd_rust, "rust", n_inputs, name)
             except SimdEmitRefused as exc:
-                print(f"  export SIMD refusé : {exc}")
+                print(tr("cli.simd_refused", exc=exc))
                 _write_json(args, name, spec_cost, res, "SIMD_REFUSED", False)
                 return 2
         # ── V21.3 : optimalité scopée (jamais absolue) ──
@@ -445,16 +455,16 @@ def main(argv=None):
             from optimal import prove_optimal_in_space
             st_opt, cert_opt = prove_optimal_in_space(
                 spec_prog, consts, n_inputs, actual_cost, width=args.width)
-            print(f"  optimalité : {st_opt}")
+            print(tr("cli.optimality_line", status=st_opt))
             res["optimality"] = {"status": st_opt, "certificate": cert_opt}
 
         os.replace(tmp_path, out)
         tmp_path = None
-        print(f"  livrable : {out} → OK (candidat exact revérifié)")
+        print(tr("cli.artifact_ok", out=out))
         for path_emit, lang in emit_jobs:
             write_emitted(proved, path_emit, lang, n_inputs,
                           name=name, width=args.width)
-            print(f"  export   : {path_emit} → OK ({lang}, programme prouvé)")
+            print(tr("cli.export_ok", path=path_emit, lang=lang))
         _write_json(args, name, spec_cost, res, "OK", True, artifact=out)
         return 0
     finally:

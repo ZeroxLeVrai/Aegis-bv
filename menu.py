@@ -2,7 +2,8 @@
 """Interface interactive Aegis-bv — menu tout-en-un (aegis-menu).
 
 Six modes ; le Mode 1 propose largeur, constantes magiques, demanded auto et
-scan de fichier complet. Fonctionne dans Colab ou terminal.
+scan de fichier complet. Option `L` : bascule de langue EN/FR à chaud.
+Fonctionne dans Colab ou terminal.
 """
 
 import os
@@ -12,6 +13,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "aegis_bv"))
+
+from i18n import get_lang, select_language_interactive, set_lang, tr  # noqa: E402
 
 MASK = (1 << 64) - 1
 
@@ -44,6 +47,27 @@ def banner(title_):
     print("╚" + "═" * 62 + "╝")
 
 
+def _menu_box():
+    w = 59
+    top = "  ┌" + "─" * 62 + "┐"
+    sep = "  ├" + "─" * 62 + "┤"
+    bot = "  └" + "─" * 62 + "┘"
+
+    def row(s):
+        return "  │   " + s[:w].ljust(w) + "│"
+
+    lines = [top, row(tr("menu.box_title")), sep]
+    for key in ("menu.entry1", "menu.entry2", "menu.entry3", "menu.entry4",
+                "menu.entry5", "menu.entry6", "menu.entry_lang", "menu.entry_q"):
+        lines.append(row(tr(key)))
+    lines.append(bot)
+    return "\n".join(lines) + "\n"
+
+
+# Compat : version figée (langue par défaut) pour les usages historiques.
+MENU = _menu_box()
+
+
 def ask_int(prompt, default=None, min_value=0):
     txt = input(prompt).strip().replace(" ", "")
     if not txt and default is not None:
@@ -51,49 +75,49 @@ def ask_int(prompt, default=None, min_value=0):
     try:
         v = int(txt, 0)
     except ValueError:
-        print(warn("  ⚠ entrée invalide — recommence (décimal ou 0x… hex)"))
+        print(warn(tr("menu.invalid_input")))
         return ask_int(prompt, default, min_value)
     if v < min_value:
-        print(warn(f"  ⚠ valeur négative refusée — minimum {min_value}"))
+        print(warn(tr("menu.negative_refused", min_value=min_value)))
         return ask_int(prompt, default, min_value)
     return v & MASK
 
 
 def ask_restart():
-    return input("\n↩ Entrée pour revenir au menu (q + Entrée pour quitter) : ").strip().lower() != "q"
+    return input(tr("menu.restart_prompt")).strip().lower() != "q"
 
 
 def mode_optimize():
-    banner("MODE 1 — OPTIMISER UNE FONCTION (superoptimiseur certifié)")
-    print("Le pipeline découvre le programme le moins cher équivalent, puis le")
-    print("PROUVE : Bitwuzla (équivalence symbolique) + Lean 4 bv_decide.\n")
-    print("  a) expression C-like   ex : (x ^ (x & (x - 1)))")
-    print("  b) fichier WebAssembly (.wat)")
-    print("  c) fichier LLVM IR (.ll)")
-    print("  d) scanner un fichier COMPLET (.ll / .wat) par blocs")
-    choice = input("\nTon choix (a/b/c/d) : ").strip().lower()
+    banner(tr("menu.mode1_banner"))
+    print(tr("menu.mode1_desc1"))
+    print(tr("menu.mode1_desc2"))
+    print(tr("menu.mode1_choice_a"))
+    print(tr("menu.mode1_choice_b"))
+    print(tr("menu.mode1_choice_c"))
+    print(tr("menu.mode1_choice_d"))
+    choice = input(tr("menu.mode1_prompt")).strip().lower()
     from cli import main as cli_main
     if choice == "d":
-        path = input("Chemin du fichier (.ll/.wat) : ").strip()
+        path = input(tr("menu.scan_path_prompt")).strip()
         cli_main(["--scan-file", path, "--out", "Certified_Project.lean"])
         return
-    width = input("Largeur BitVec [64] (8/16/32/64/128) : ").strip() or "64"
-    fc = input("Constantes magiques libres --free-consts [0] (0-4) : ").strip() or "0"
+    width = input(tr("menu.width_prompt")).strip() or "64"
+    fc = input(tr("menu.free_consts_prompt")).strip() or "0"
     common = ["--width", width, "--free-consts", fc, "--demanded", "auto"]
     if choice == "a":
-        expr = input("Expression (variables x et y) : ").strip() or "(x ^ (x & (x - 1)))"
+        expr = input(tr("menu.expr_prompt")).strip() or "(x ^ (x & (x - 1)))"
         arity = 2 if "y" in expr else 1
-        consts = input("Constantes utiles [0,1] (ex : 0,1,3,73) : ").strip() or "0,1"
-        mc = input("Coût max de recherche [4] : ").strip() or "4"
+        consts = input(tr("menu.consts_prompt")).strip() or "0,1"
+        mc = input(tr("menu.max_cost_prompt")).strip() or "4"
         cli_main(["--expr", expr, "--arity", str(arity), "--consts", consts,
                   "--max-cost", mc, "--smt-instrs", mc, "--name", "menu",
                   "--out", "Optimized.lean", *common])
     elif choice in ("b", "c"):
-        path = input("Chemin du fichier : ").strip()
+        path = input(tr("menu.file_path_prompt")).strip()
         flag = "--wat" if choice == "b" else "--ll"
         cli_main([flag, path, "--out", "Optimized.lean", *common])
     else:
-        print("  ⚠ choix inconnu")
+        print(tr("menu.unknown_choice_short"))
 
 
 def popcount(v):
@@ -101,63 +125,64 @@ def popcount(v):
 
 
 def mode_analyze():
-    banner("MODE 2 — ANALYSER UN NOMBRE")
-    print("Toutes les propriétés binaires d'un entier 64 bits.\n")
-    v = ask_int("Nombre à analyser : ")
+    banner(tr("menu.mode2_banner"))
+    print(tr("menu.mode2_desc"))
+    v = ask_int(tr("menu.analyze_prompt"))
     b = format(v, "064b")
-    print(f"\ndécimal      : {v}")
-    print(f"  hexadécimal  : 0x{v:016X}")
-    print(f"  binaire      : {b[:8]} {b[8:16]} {b[16:24]} {b[24:32]}")
-    print(f"                 {b[32:40]} {b[40:48]} {b[48:56]} {b[56:64]}")
+    print(tr("menu.an_dec", v=v))
+    print(tr("menu.an_hex", v=v))
+    print(tr("menu.an_bin", b0=b[:8], b1=b[8:16], b2=b[16:24], b3=b[24:32]))
+    print(tr("menu.an_bin2", b4=b[32:40], b5=b[40:48], b6=b[48:56], b7=b[56:64]))
     pc = popcount(v)
-    print(f"\nnombre de 1 (popcount) : {pc}")
-    print(f"  nombre de 0            : {64 - pc}")
-    print(f"  parité (1 si impair)   : {pc & 1}")
-    print(f"  bits à 1 (positions)   : {[i for i in range(64) if (v >> i) & 1]}")
+    print(tr("menu.an_popcount", pc=pc))
+    print(tr("menu.an_zeros", z=64 - pc))
+    print(tr("menu.an_parity", p=pc & 1))
+    print(tr("menu.an_bits", bits=[i for i in range(64) if (v >> i) & 1]))
     low = v & (~v + 1 & MASK)
-    print(f"\nbit de poids faible isolé (x & -x) : {low} (0x{low:X})")
-    print(f"  zéros à droite (trailing)          : {(low.bit_length() - 1) if v else 64}")
-    print(f"  zéros à gauche (leading)           : {64 - v.bit_length() if v else 64}")
+    print(tr("menu.an_lsb", low=low, lowx=f"{low:X}"))
+    print(tr("menu.an_trailing", t=(low.bit_length() - 1) if v else 64))
+    print(tr("menu.an_leading", l=64 - v.bit_length() if v else 64))
     if v:
-        k = ask_int("Rotation gauche de k bits [7] : ", default=7) & 63
+        k = ask_int(tr("menu.rot_prompt"), default=7) & 63
         rl = ((v << k) | (v >> (64 - k))) & MASK if k else v
         rr = ((v >> k) | (v << (64 - k))) & MASK if k else v
-        print(f"\nrotation gauche de {k} : 0x{rl:016X} (popcount {popcount(rl)})")
-        print(f"  rotation droite de {k} : 0x{rr:016X} (popcount {popcount(rr)})")
-    print(f"\nx & (x - 1) supprime le bit 1 le plus bas : {v & (v - 1)}")
-    print(f"  inverse de tous les bits (~x)             : {~v & MASK}")
+        print(tr("menu.an_rotl", k=k, rl=f"{rl:016X}", pcl=popcount(rl)))
+        print(tr("menu.an_rotr", k=k, rr=f"{rr:016X}", pcr=popcount(rr)))
+    print(tr("menu.an_clear_low", v=v & (v - 1)))
+    print(tr("menu.an_invert", v=~v & MASK))
 
 
 def mode_scan():
-    banner("MODE 3 — BALAYER UNE PLAGE  A → B")
-    print("Mesure le popcount de CHAQUE nombre de la plage (≤ 1 000 000).\n")
-    a = ask_int("Début A : ")
-    b = ask_int("Fin B   : ", default=a + 99)
+    banner(tr("menu.mode3_banner"))
+    print(tr("menu.mode3_desc"))
+    a = ask_int(tr("menu.range_start_prompt"))
+    b = ask_int(tr("menu.range_end_prompt"), default=a + 99)
     if b < a:
         a, b = b, a
     n = b - a + 1
     if n > 1_000_000:
-        print(f"  ⚠ plage trop grande ({n}) — tronquée à 1 000 000")
+        print(tr("menu.range_too_big", n=n))
         b = a + 999_999; n = 1_000_000
     counts = [popcount(v) for v in range(a, b + 1)]
     total = sum(counts)
-    print(f"\nplage            : [{a} … {b}]  ({n} valeurs)")
-    print(f"  bits à 1 totaux  : {total}")
-    print(f"  moyenne          : {total / n:.2f} bits par nombre")
-    print(f"  min / max        : {min(counts)} / {max(counts)}")
+    print(tr("menu.range_shown", a=a, b=b, n=n))
+    print(tr("menu.range_total", total=total))
+    print(tr("menu.range_mean", mean=total / n))
+    print(tr("menu.range_minmax", mn=min(counts), mx=max(counts)))
     perfect = [v for v, c in zip(range(a, b + 1), counts) if c == 1]
-    print(f"  puissances de 2 dans la plage : {len(perfect)}"
-          + (f" → {perfect[:8]}{' …' if len(perfect) > 8 else ''}" if perfect else ""))
-    print("\nhistogramme (bits à 1 → nombre de valeurs) :")
+    suffix = (f" → {perfect[:8]}{' …' if len(perfect) > 8 else ''}" if perfect else "")
+    print(tr("menu.range_powers", n=len(perfect), suffix=suffix))
+    print(tr("menu.range_hist"))
     hist = {}
     for c in counts:
         hist[c] = hist.get(c, 0) + 1
     scale = 40 / max(hist.values())
     for c in sorted(hist):
         print(f"    {c:2d} │ {'█' * max(1, round(hist[c] * scale))} {hist[c]}")
-    if input("\nAfficher le détail ? [o/N] : ").strip().lower() == "o":
+    if input(tr("menu.range_detail_prompt")).strip().lower() == "o":
         for v, c in zip(range(a, b + 1), counts):
-            print(f"    {v:>10d} (0x{v:08X}) → {c} bit(s) à 1" + ("   ← puissance de 2" if c == 1 else ""))
+            sfx = tr("menu.power_of_two_suffix") if c == 1 else ""
+            print(tr("menu.range_detail_row", v=v, vh=f"{v:08X}", c=c, suffix=sfx))
 
 
 def scan_constant(k, max_cost=4, node_budget=20_000_000, timeout=20, engine_fn=None, verify_fn=None):
@@ -181,7 +206,7 @@ def scan_constant(k, max_cost=4, node_budget=20_000_000, timeout=20, engine_fn=N
         prog, _cost, status = engine_fn(spec, consts, 1, max_cost=max_cost, node_budget=node_budget,
                                         retry_noseen=False, timeout=timeout, threads=1)
     except Exception as e:
-        print(f"      ✗ k={k} : erreur moteur ({type(e).__name__} : {e})")
+        print(tr("menu.const_engine_error", k=k, etype=type(e).__name__, e=e))
         return ("ERROR", None, None)
     if prog is None:
         if status in ("BUDGET_EXHAUSTED", "TIMEOUT", "EXHAUSTED_NO_CANDIDATE"):
@@ -191,7 +216,7 @@ def scan_constant(k, max_cost=4, node_budget=20_000_000, timeout=20, engine_fn=N
     try:
         ok, _cex = verify_fn(prog, spec, consts, 1)
     except Exception as e:
-        print(f"      ✗ k={k} : erreur de vérification ({type(e).__name__})")
+        print(tr("menu.const_verify_error", k=k, etype=type(e).__name__))
         return ("ERROR", actual, prog)
     if ok:
         return ("EQUIVALENT_PROVED", actual, prog)
@@ -199,31 +224,30 @@ def scan_constant(k, max_cost=4, node_budget=20_000_000, timeout=20, engine_fn=N
 
 
 def mode_scan_consts():
-    banner("MODE 5 — SCANNER LES CONSTANTES : coût candidat de x*k")
-    print("Pour chaque constante k de A à B, le moteur Rust cherche (recherche")
-    print("BORNÉE par coût max et budget de nœuds) un programme moins cher qui")
-    print("calcule x*k sans mul (coûts Mul=5, autres=1). Chaque candidat est")
-    print("vérifié par équivalence symbolique Bitwuzla. Le coût affiché est un")
-    print("coût CANDIDAT : l'optimalité n'est PAS établie. Chaque ligne peut")
-    print("ensuite être certifiée Lean 4 individuellement via le mode 1.")
-    print("Exemple : 45 → ((x<<<3)+x)<<<2 + ((x<<<3)+x), coût candidat 4.")
+    banner(tr("menu.mode5_banner"))
+    print(tr("menu.mode5_desc1"))
+    print(tr("menu.mode5_desc2"))
+    print(tr("menu.mode5_desc3"))
+    print(tr("menu.mode5_desc4"))
+    print(tr("menu.mode5_desc5"))
+    print(tr("menu.mode5_desc6"))
+    print(tr("menu.mode5_desc7"))
     print()
-    a = ask_int("Constante de départ A [1] : ", default=1)
-    b = ask_int("Constante de fin B   [64] : ", default=64)
+    a = ask_int(tr("menu.const_start_prompt"), default=1)
+    b = ask_int(tr("menu.const_end_prompt"), default=64)
     if b < a:
         a, b = b, a
     n = b - a + 1
     if n > 1024:
-        print(f"  ⚠ {n} constantes — tronqué à 1024"); b = a + 1023; n = 1024
+        print(tr("menu.consts_truncated", n=n)); b = a + 1023; n = 1024
     from concurrent.futures import ThreadPoolExecutor
-    print(f"\nRecherche bornée pour {n} constantes (1 worker Rust par job, "
-          f"{min(5, (os.cpu_count() or 1))} jobs en parallèle)…")
+    print(tr("menu.consts_searching", n=n, par=min(5, (os.cpu_count() or 1))))
     results = []; done = 0
     with ThreadPoolExecutor(max_workers=min(5, (os.cpu_count() or 1))) as ex:
         for k, st, c, _prog in ex.map(lambda k: (k, *scan_constant(k)), range(a, b + 1)):
             results.append((k, st, c)); done += 1
             if done % max(1, n // 10) == 0 or done == n:
-                print(f"    … {done}/{n}")
+                print(tr("menu.progress", done=done, n=n))
     proved = [(k, c) for k, st, c in results if st == "EQUIVALENT_PROVED"]
     trivial = [(k, st) for k, st, _c in results if st in ("ZERO", "IDENTITY")]
     not_found = [(k, st) for k, st, _c in results if st in ("NOT_FOUND_WITHIN_BUDGET", "BUDGET_EXHAUSTED", "TIMEOUT", "EXHAUSTED_NO_CANDIDATE")]
@@ -232,106 +256,90 @@ def mode_scan_consts():
         by_cost = {}
         for k, c in proved:
             by_cost.setdefault(c, []).append(k)
-        print("\nCOÛT CANDIDAT  ║  CONSTANTES (équivalence Bitwuzla prouvée)")
-        print("  ───────────────╫──────────────────────────────────────────")
+        print(tr("menu.cost_table_header"))
+        print("  ─────────────╫" + "─" * 50)
         for c in sorted(by_cost):
             ks = by_cost[c]
             head = ", ".join(str(k) for k in ks[:12])
             more = f" … (+{len(ks) - 12})" if len(ks) > 12 else ""
-            print(f"   {c:2d}           ║  {head}{more}")
-        print("\nHistogramme des coûts candidats :")
+            print(tr("menu.cost_row", c=c, ks=f"{head}{more}"))
+        print(tr("menu.cost_hist_title"))
         scale = 40 / max(len(v) for v in by_cost.values())
         for c in sorted(by_cost):
-            print(f"    coût {c} │ {'█' * max(1, round(len(by_cost[c]) * scale))} {len(by_cost[c])}")
+            print(tr("menu.cost_hist_row", c=c,
+                     bars='█' * max(1, round(len(by_cost[c]) * scale)), n=len(by_cost[c])))
     if trivial:
         heads = ", ".join(f"{k} ({st})" for k, st in trivial[:12])
-        print(f"\nCas triviaux : {heads}" + (f" … (+{len(trivial) - 12})" if len(trivial) > 12 else ""))
+        more = f" … (+{len(trivial) - 12})" if len(trivial) > 12 else ""
+        print(tr("menu.trivial_cases", heads=heads, more=more))
     if not_found:
-        print(warn(f"\n⚠ {len(not_found)} constantes sans candidat dans le budget "
-                   f"(recherche incomplète ou domaine épuisé) — optimalité NON établie"))
+        print(warn(tr("menu.consts_not_found", n=len(not_found))))
     if rejected:
-        print(warn(f"  ⚠ {len(rejected)} constantes avec candidat rejeté par Bitwuzla"))
+        print(warn(tr("menu.consts_rejected", n=len(rejected))))
     if proved:
         cheap = sum(1 for _, c in proved if c <= 2)
-        print(good(f"\n★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions"))
-        print("    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)")
-    print("\nNote : « coût candidat » signifie programme trouvé et équivalent,")
-    print("  PAS minimal — la recherche est bornée par les budgets.")
+        print(good(tr("menu.consts_cheap", cheap=cheap, n=n)))
+        print(tr("menu.consts_cheap_note"))
+    print(tr("menu.cost_note1"))
+    print(tr("menu.cost_note2"))
 
 
 def mode_demo():
-    banner("MODE 4 — DÉMO CERTIFIÉE (4 fonctions inédites)")
-    print("Pipeline complet : e-graph → Rust -O3 → SMT Bitwuzla → juge Lean 4.\n")
+    banner(tr("menu.mode4_banner"))
+    print(tr("menu.mode4_desc"))
     from colab_setup import DEMOS, run_demo
     ok = 0
     for name, args in DEMOS:
         try:
             ok += run_demo(name, args)
         except Exception as e:
-            print(f"  ✗ {name} : {type(e).__name__} : {e}")
+            print(tr("menu.demo_error", name=name, etype=type(e).__name__, e=e))
     bilan = good if ok == len(DEMOS) else warn
-    print(bilan(f"\n★ {ok}/{len(DEMOS)} démos réussies — livrables Optimized_*.lean"))
+    print(bilan(tr("menu.demo_result", ok=ok, n=len(DEMOS))))
 
 
 def mode_about():
-    banner("MODE 6 — À PROPOS : COMMENT ÇA MARCHE")
-    print("""
-Le projet est un SUPEROPTIMISEUR : tu donnes une fonction, il trouve le
-programme de bits LE MOINS CHER qui fait exactement la même chose.
-
-Chaîne de certification — un candidat n'est JAMAIS cru sur parole :
-  1. Test différentiel    : 256 entrées aléatoires + cas extrêmes.
-  2. Bitwuzla (SMT QF_BV) : équivalence SYMBOLIQUE — unsat = preuve.
-  3. Lean 4 bv_decide     : théorème vérifié par le noyau Lean, audit
-     `#print axioms` (liste blanche stricte, zéro Mathlib, zéro sorry).
-
-Étages : E-graph (egg) + règles apprises ; moteur Rust -O3+LTO (known-bits,
-coupes exactes, table lock-free) ; SMT Bitwuzla (constantes magiques).
-
-Références : google/souper, egraphs-good/egg, AliveToolkit/alive2,
-bitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.
-""")
+    banner(tr("menu.mode6_banner"))
+    print(tr("menu.about_text"))
 
 
-MENU = """
-  ┌──────────────────────────────────────────────────────────────┐
-  │   Aegis-bv — Superoptimiseur BitVec certifié Lean 4            │
-  ├──────────────────────────────────────────────────────────────┤
-  │   1   Optimiser une fonction (superoptimiseur)               │
-  │   2   Analyser un nombre (binaire, popcount, rotations…)     │
-  │   3   Balayer une plage A → B (tous les popcounts)           │
-  │   4   Démo certifiée (4 fonctions inédites)                  │
-  │   5   Scanner les constantes (coût candidat de x*k)          │
-  │   6   À propos — comment ça marche                           │
-  │   q   Quitter                                                │
-  └──────────────────────────────────────────────────────────────┘
-"""
+def _toggle_language():
+    other = "fr" if get_lang() == "en" else "en"
+    set_lang(other, persist=True)   # télécharge l'autre dossier à la demande
+    print(good(tr("menu.lang_switched")))
+
+
 MODES = {"1": mode_optimize, "2": mode_analyze, "3": mode_scan,
          "4": mode_demo, "5": mode_scan_consts, "6": mode_about}
 
 
 def main():
+    # Langue AU TOUT DÉBUT (avant l'installation de l'environnement).
+    select_language_interactive()
     from colab_setup import install_all
     install_all()
     while True:
-        print(MENU)
-        choice = input("  Ton choix : ").strip().lower()
+        print(_menu_box())
+        choice = input(tr("menu.choice_prompt")).strip().lower()
         if choice == "q":
-            print("\nÀ bientôt — les livrables Optimized_*.lean restent valides.")
+            print(tr("menu.goodbye"))
             return 0
+        if choice == "l":
+            _toggle_language()
+            continue
         fn = MODES.get(choice)
         if fn is None:
-            print(warn("  ⚠ choix inconnu — entre 1-6 ou q")); continue
+            print(warn(tr("menu.unknown_choice"))); continue
         t0 = time.time()
         try:
             fn()
         except KeyboardInterrupt:
-            print("\n⏹ interrompu")
+            print(tr("menu.interrupted"))
         except Exception as e:
-            print(bad(f"\n✗ erreur : {type(e).__name__} : {e}"))
+            print(bad(tr("menu.error", etype=type(e).__name__, e=e)))
         print(f"\n({time.time() - t0:.1f}s)")
         if not ask_restart():
-            print("\nÀ bientôt — les livrables Optimized_*.lean restent valides.")
+            print(tr("menu.goodbye"))
             return 0
 
 
