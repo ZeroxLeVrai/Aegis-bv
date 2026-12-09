@@ -204,5 +204,14 @@
   "cli.prove_widths_none": "Preuve multi-largeur : aucune largeur prouvée OK (rien d'enregistré)",
   "cli.flag_mca_cpu": "--mca-cpu CPU : classe les candidats par coût matériel réel via llvm-mca (fail-soft : repli sur le modèle de coût abstrait)",
   "cli.flag_vectorize_mem": "--vectorize-mem : coalescing SLP de 4 opérations scalaires i32 contiguës en <4 x i32> (noyau certifié Lean 4, fail-closed si aliasing/ordre non prouvable)",
-  "cli.flag_prove_all_widths": "--prove-all-widths : après une optimisation scalaire prouvée, prouve la règle sur les largeurs 8/16/32/64 et n'enregistre que les largeurs réellement prouvées"
+  "cli.flag_prove_all_widths": "--prove-all-widths : après une optimisation scalaire prouvée, prouve la règle sur les largeurs 8/16/32/64 et n'enregistre que les largeurs réellement prouvées",
+  "cli.telemetry_line": " profil    : {profile} — {threads} thread(s), RAM ≤ {ram} Mo, budget {nodes} nœuds, SMT {smt}s (seen_bits {seen})",
+  "cli.lean_db_on": " mine d'or : Lean 4 DB activée (--lean-db) — candidats re-vérifiés intégralement par les oracles",
+  "cli.sync_need_path": "✗ --sync-lean-db exige un chemin de pack (argument ou AEGIS_LEAN_DB_PATH)",
+  "cli.sync_error": "✗ synchronisation impossible : {e}",
+  "cli.sync_done": "✓ mine d'or Lean 4 synchronisée : {accepted} entrée(s) acceptée(s), {rejected} rejetée(s) → {path}",
+  "cli.vectorize_error": "✗ vectorisation mémoire impossible : {e}",
+  "cli.vectorize_prescan": "  ▸ vectorisation mémoire (pré-scan fichier complet) : {n} groupe(s) fusionné(s)",
+  "cli.vectorize_only_ok": "✓ {n} groupe(s) vectoriel(s) certifié(s) et réécrit(s) — aucun bloc scalaire à optimiser",
+  "menu.profile_prompt": "  Profil de puissance (eco/balanced/max/extreme) [balanced] : "
 }

@@ -25,6 +25,16 @@ from i18n import tr  # noqa: E402
 from ir import MASK, mask_for, prog_cost, prog_to_lean  # noqa: E402
 from lean_judge import build_suite, run_lean, certify_batch  # noqa: E402
 from pipeline import optimize  # noqa: E402
+from resources import (resolve_resource_plan, apply_resource_plan,  # noqa: E402
+                       telemetry)
+
+
+def _fmt_nodes(n):
+    if n % 1_000_000_000 == 0 and n:
+        return f"{n // 1_000_000_000}G"
+    if n % 1_000_000 == 0 and n:
+        return f"{n // 1_000_000}M"
+    return str(n)
 
 
 def _auto_name(spec_prog):
@@ -137,11 +147,30 @@ def _run_scan(args):
     from frontend import scan_file
     import cache as cache_mod
     t0 = time.time()
+    # V24.1 : vectorisation mémoire PRÉALABLE — appliquée à TOUT le fichier
+    # .ll (y compris les fonctions `define void` que le scan scalaire i64
+    # ignore), AVANT le scan scalaire. Fail-closed : sans groupe certifié,
+    # le fichier reste strictement inchangé.
+    vec_fused = []
+    if getattr(args, "vectorize_mem", False) and getattr(args, "rewrite_ir", None):
+        try:
+            from mem_vec import vectorize_file
+            vec_fused, _fused2 = vectorize_file(args.scan_file, certify=True,
+                                                verbose=True)
+        except (OSError, ValueError) as e:
+            print(tr("cli.vectorize_error", e=e))
+            vec_fused = []
+        if vec_fused:
+            print(tr("cli.vectorize_prescan", n=len(vec_fused)))
+    plan = getattr(args, "_plan", None)
+    node_budget = plan["node_budget"] if plan else 60_000_000
+    plan_threads = plan["threads"] if plan else (os.cpu_count() or 1)
     out = args.out or "Certified_Project.lean"
     try:
         blocks, skipped = scan_file(args.scan_file)
     except (OSError, ValueError) as e:
-        print(tr("cli.scan_impossible", e=e)); return 2
+        print(tr("cli.scan_impossible", e=e))
+        return 0 if vec_fused else 2
     print("═" * 70)
     print(tr("cli.scan_header", path=args.scan_file, n_blocks=len(blocks),
              n_skipped=len(skipped)))
@@ -154,16 +183,22 @@ def _run_scan(args):
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump({"mode": "scan-file", "blocks": [], "skipped": skipped,
                            "artifact_written": False, "lean_status": "NO_ARTIFACT"}, f, indent=2)
+        if vec_fused:
+            print(tr("cli.vectorize_only_ok", n=len(vec_fused)))
+            return 0
         return 2
-    workers = max(1, min(4, os.cpu_count() or 1, len(blocks)))
-    per_threads = args.engine_threads or max(1, (os.cpu_count() or 1) // workers)
+    workers = max(1, min(4, plan_threads, len(blocks)))
+    per_threads = max(1, plan_threads // workers)
 
     def work(b):
         name = "blk_" + re.sub(r"[^\w]", "_", f"{b['func']}_{b['index']}")
         res = optimize(b["prog"], b["consts"], b["n_inputs"], name=name,
                        max_cost=args.max_cost, smt_instrs=args.smt_instrs,
+                       node_budget=node_budget,
+                       smt_time_budget=(plan["smt_budget"] if plan else 300),
                        use_cache=not args.no_cache, verbose=False, lean="defer",
-                       width=64, engine_threads=per_threads)
+                       width=64, engine_threads=per_threads,
+                       use_lean_db=bool(getattr(args, "lean_db", False)))
         return (b, name, res)
 
     rows = []
@@ -209,6 +244,9 @@ def _run_scan(args):
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, default=str)
+        if vec_fused:
+            print(tr("cli.vectorize_only_ok", n=len(vec_fused)))
+            return 0
         return 2
 
     out_dir = os.path.dirname(os.path.abspath(out))
@@ -365,6 +403,32 @@ def main(argv=None):
                          "règle sur les largeurs 8/16/32/64 et n'enregistre "
                          "dans learned_rules.json que les largeurs réellement "
                          "prouvées OK par Lean 4 (fail-closed)")
+    ap.add_argument("--profile", default="balanced",
+                    choices=("eco", "balanced", "max", "extreme"),
+                    help="V24.1 : profil de puissance — eco (2 threads, "
+                         "RAM ≤ 256 Mo), balanced (défaut), max (500M nœuds), "
+                         "extreme (2G nœuds + accélérateurs opt-in). Ne "
+                         "change JAMAIS la force des oracles")
+    ap.add_argument("--max-ram-mb", type=int, default=None, metavar="MO",
+                    help="V24.1 : plafond RAM personnalisé (surcharge le "
+                         "profil) ; node_budget recalculé proportionnellement")
+    ap.add_argument("--node-budget", type=int, default=None, metavar="N",
+                    help="V24.1 : budget de nœuds du moteur Rust (surcharge "
+                         "le profil)")
+    ap.add_argument("--smt-budget", type=int, default=None, metavar="S",
+                    help="V24.1 : budget Bitwuzla en secondes (surcharge le "
+                         "profil)")
+    ap.add_argument("--lean-db", action="store_true", default=False,
+                    help="V24.1 : mine d'or formelle Lean 4 (DÉSACTIVÉ par "
+                         "défaut ; opt-in) — propose des candidats à l'étage "
+                         "'lean_db', ensuite intégralement re-vérifiés par "
+                         "diff_check + Bitwuzla + bv_decide + #print axioms")
+    ap.add_argument("--sync-lean-db", nargs="?", const="", default=None,
+                    metavar="CHEMIN",
+                    help="V24.1 : importe/synchronise un pack "
+                         "lean_bitvec_db.json dans ~/.cache/aegis-bv/ "
+                         "(ON-DEMAND uniquement) puis quitte ; défaut : "
+                         "AEGIS_LEAN_DB_PATH")
     ap.add_argument("--lang", default=None, choices=("en", "fr"),
                     help="langue de l'interface (en/fr) ; défaut : sélection "
                          "interactive ou fr")
@@ -381,6 +445,31 @@ def main(argv=None):
     if args.lang:
         from i18n import set_lang as _set_lang
         _set_lang(args.lang)
+    # V24.1 : --sync-lean-db — import ON-DEMAND d'un pack JSON externe,
+    # puis sortie immédiate (jamais appelé implicitement).
+    if args.sync_lean_db is not None:
+        from lean_library import sync_lean_db
+        path = args.sync_lean_db or os.environ.get("AEGIS_LEAN_DB_PATH")
+        if not path:
+            print(tr("cli.sync_need_path"))
+            return 2
+        try:
+            accepted, rejected, out = sync_lean_db(path, verbose=True)
+        except (OSError, ValueError, KeyError) as e:
+            print(tr("cli.sync_error", e=e))
+            return 2
+        print(tr("cli.sync_done", accepted=accepted, rejected=rejected,
+                 path=out))
+        return 0
+    # V24.1 : plan de ressources (profil + surcharges) — borne la RECHERCHE
+    # (threads, budgets), jamais les oracles. extreme active les
+    # accélérateurs opt-in via l'environnement (AEGIS_KB, MULTIWIDTH, SIMD).
+    plan = resolve_resource_plan(profile=args.profile, max_ram_mb=args.max_ram_mb,
+                                 threads=args.engine_threads,
+                                 node_budget=args.node_budget,
+                                 smt_budget=args.smt_budget)
+    apply_resource_plan(plan)
+    args._plan = plan
     if args.fresh_cache:
         os.environ["AEGIS_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="aegis_cache_"), "verified_cache.json")
     if args.free_consts < 0 or args.free_consts > 4:
@@ -447,13 +536,22 @@ def main(argv=None):
     print(tr("cli.header", name=name, spec_cost=spec_cost, n_inputs=n_inputs,
              width=args.width))
     print(tr("cli.consts_line", consts=consts))
+    print(tr("cli.telemetry_line", profile=plan["profile"],
+             threads=plan["threads"], ram=plan["ram_cap_mb"],
+             nodes=_fmt_nodes(plan["node_budget"]), smt=plan["smt_budget"],
+             seen=plan["seen_bits"]))
+    if bool(args.lean_db):
+        print(tr("cli.lean_db_on"))
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
                    fast=(not args.exhaustive),
-                   mca_cpu=getattr(args, "mca_cpu", None))
+                   mca_cpu=getattr(args, "mca_cpu", None),
+                   node_budget=plan["node_budget"],
+                   smt_time_budget=plan["smt_budget"],
+                   use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0

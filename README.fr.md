@@ -80,6 +80,27 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
+- v24.1.0 (Solid Gold Edition) : correctifs critiques issus des benchmarks
+  Colab — les preuves Lean 4 sur DAG partagé émettent désormais des
+  `let`-bindings au lieu de substitutions dupliquées exponentiellement (temps
+  `bv_decide` de `mul_315` ramené de ~71 s à quelques secondes), collision de
+  noms de registres SSA corrigée lors de la fusion SLP de deux pointeurs
+  distincts (`--vectorize-mem` réécrit maintenant des fichiers `.ll`
+  entiers, `define void` inclus), et chemin rapide de preuve `logic` étendu
+  de 128 à 256/512 bits (contrôle différentiel puis Lean `bv_decide`
+  direct, sans la lenteur de Bitwuzla aux grandes largeurs). Déblocage
+  RAM/CPU : `SEEN_BITS_MAX` porté de 22 à 30 dans le moteur Rust
+  (`AtomicSeenTable` jusqu'à 1 milliard de slots ≈ 8 Go), taille de la table
+  `seen` bornée par le budget de nœuds, et `--retry-noseen` autorisé à gros
+  budget de nœuds. Nouveaux profils de puissance matérielle :
+  `--profile {eco,balanced,max,extreme}` avec surcharges
+  `--max-ram-mb/--node-budget/--smt-budget` (détection matérielle sans
+  dépendance, télémétrie traduite). Mine d'or formelle Lean 4 optionnelle :
+  `--lean-db` (strictement opt-in, désactivé par défaut) propose des
+  identités BitVec canoniques issues de la stdlib Lean 4 / `lean-mlir` /
+  *Hacker's Delight* — les candidats ne sont jamais crus : ils sont
+  intégralement re-vérifiés par la chaîne d'oracles ; `--sync-lean-db`
+  importe des packs JSON externes à la demande.
 - v24.0.0 (actuelle) : classement par coût matériel réel via `llvm-mca`
   (`--mca-cpu`, fail-soft), largeurs vectorielles 256 (AVX2) et 512
   (AVX-512) prouvées par Lean 4 `BitVec 256/512` avant toute émission
@@ -131,6 +152,10 @@ aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem
 aegis-bv --expr "(x * 73)" --consts 0,1,73 --mca-cpu native
 aegis-bv --expr "(x * 45)" --consts 0,1,45 --prove-all-widths --threads 4
+aegis-bv --expr "(x * 315)" --consts 0,1,315 --profile extreme
+aegis-bv --expr "(x + x) & 0xFF" --width 512 --profile max --max-ram-mb 2048
+aegis-bv --expr "(x ^ y) & 1" --consts 0,1 --lean-db
+aegis-bv --sync-lean-db lean_bitvec_db.json
 ```
 
 **Le mode rapide est le défaut** : la CLI lance `--fast` sauf si
@@ -140,6 +165,28 @@ reste intégralement re-prouvé). Passez `--exhaustive` pour forcer la
 recherche complète (Rust ∥ Bitwuzla même après un gain d'étage 0).
 `--fast` reste accepté pour rétrocompatibilité et est mutuellement exclusif
 de `--exhaustive`.
+
+**Profils de puissance matérielle (v24.1.0)** : `--profile
+{eco,balanced,max,extreme}` (défaut `balanced`) dimensionne threads, plafond
+RAM, budget de nœuds, budget SMT et table `seen` du moteur Rust à partir
+d'une détection matérielle sans dépendance (`os.cpu_count()` +
+`/proc/meminfo`). `extreme` active en plus `AEGIS_KB`,
+`AEGIS_ENGINE_MULTIWIDTH` et `AEGIS_SIMD_SYNTH`. Affinez n'importe quel
+profil avec `--max-ram-mb <Mo>` (budget de nœuds recalculé
+proportionnellement), `--node-budget` et `--smt-budget` ; une ligne de
+télémétrie matérielle traduite est affichée avant chaque optimisation.
+
+**Mine d'or Lean 4 optionnelle (`--lean-db`, v24.1.0)** : strictement
+opt-in (désactivée par défaut, ou `AEGIS_LEAN_DB=1`). Elle ne fait que
+*proposer* des identités BitVec canoniques (avg_floor/avg_ceil, byte swaps,
+min/max signés/non signés, abs, De Morgan, smears, réductions de
+masques/décalages — issus de la stdlib Lean 4, `lean-mlir` et *Hacker's
+Delight*) appariées par empreintes canoniques O(1), et seulement si la spec
+coûte au moins 4. Une proposition n'est jamais crue : elle traverse la
+chaîne fail-closed complète (contrôle différentiel + Bitwuzla + Lean 4
+`bv_decide` + `#print axioms`). Étendez le catalogue avec
+`--sync-lean-db <pack.json>` (import dans `~/.cache/aegis-bv/`, ou
+`AEGIS_LEAN_DB_PATH`).
 
 Options utiles : `--consts` (pool de constantes), `--free-consts K`
 (autorise K constantes libres SMT — débloque les specs à nombres magiques),

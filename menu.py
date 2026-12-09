@@ -102,11 +102,13 @@ def mode_optimize():
     from cli import main as cli_main
     if choice == "d":
         path = input(tr("menu.scan_path_prompt")).strip()
-        cli_main(["--scan-file", path, "--out", "Certified_Project.lean"])
+        cli_main(["--scan-file", path, "--out", "Certified_Project.lean",
+                  "--profile", _ask_profile()])
         return
     width = input(tr("menu.width_prompt")).strip() or "64"
     fc = input(tr("menu.free_consts_prompt")).strip() or "0"
-    common = ["--width", width, "--free-consts", fc, "--demanded", "auto"]
+    common = ["--width", width, "--free-consts", fc, "--demanded", "auto",
+              "--profile", _ask_profile()]
     if choice == "a":
         expr = input(tr("menu.expr_prompt")).strip() or "(x ^ (x & (x - 1)))"
         arity = 2 if "y" in expr else 1
@@ -121,6 +123,12 @@ def mode_optimize():
         cli_main([flag, path, "--out", "Optimized.lean", *common])
     else:
         print(tr("menu.unknown_choice_short"))
+
+
+def _ask_profile():
+    """V24.1 : profil de puissance (entrée libre, défaut balanced)."""
+    prof = input(tr("menu.profile_prompt")).strip().lower()
+    return prof if prof in ("eco", "balanced", "max", "extreme") else "balanced"
 
 
 def popcount(v):
