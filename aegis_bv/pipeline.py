@@ -343,6 +343,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
         cur_cexs = list(cexs)
         ok = False
+        nfacts = None
         # V23 : preuve rapide 128-bit pour l'étage "logic" (lut3/SWAR).
         # Sur 128 bits, Bitwuzla bit-blasté est très lent alors que Lean 4
         # bv_decide (CaDiCaL) tranche en ~1-2 s. On garde diff_check (272
@@ -376,6 +377,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 continue
             ok = const_div.verify_rewrites_exact(
                 spec_prog, consts, cand, cconsts, n_inputs, width)
+            if ok:
+                nfacts = const_div.lean_nat_facts(
+                    spec_prog, consts, n_inputs, width)
             if ok and width <= 16:
                 bz_ok, _cex2 = symbolic_equiv_ir(
                     cand, spec_prog, cconsts, n_inputs,
@@ -399,10 +403,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if lean == "defer":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width), "lean_s": 0.0}
+                                       width=width, nat_facts=nfacts),
+                    "lean_s": 0.0}
             break
         status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
-                                    path=f"aegis_{name}.lean", width=width)
+                                    path=f"aegis_{name}.lean", width=width,
+                                    nat_facts=nfacts)
         if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
             # V24 : remontée CEX Lean → banque persistante (côté smt_synth).
             # Fail-soft : la banque est une optimisation, jamais une obligation.
@@ -415,7 +421,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             cfg = LeanConfig(use_slt=False, use_sshr=False)
             cand_lean = prog_to_lean(cand, cconsts, n_inputs, cfg, width)
             targ_lean = prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
-            code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width)
+            code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width,
+                              nat_facts=nfacts)
             status, info, ldt2 = run_lean(code, f"aegis_{name}.lean", n_inputs)
             ldt += ldt2
             if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
@@ -427,7 +434,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if status == "OK":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width), "lean_s": round(ldt, 1)}
+                                       width=width, nat_facts=nfacts),
+                    "lean_s": round(ldt, 1)}
             break
         log(f"✗ Lean {status} : {str(info)[:200]}")
 

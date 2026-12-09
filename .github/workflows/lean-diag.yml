@@ -32,113 +32,48 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 7 — templates finaux
+      - name: Passe 8 — fichiers .lean générés par le code réel (build_lean + lean_nat_facts)
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag
+          mkdir -p /tmp/diag8
           python3 - <<'PYEOF'
-          M64 = 12297829382473034411
-          M10 = 14757395258967641293
-          M7p = 2635249153387078803
-          W64 = 18446744073709551616
-          HDR = """import Std.Tactic.BVDecide
-          set_option maxHeartbeats 4000000
-          set_option maxRecDepth 4096
-          set_option linter.unusedVariables false
-          """
-          def write(name, body):
-              with open(f"/tmp/diag/{name}.lean", "w") as f:
-                  f.write(body)
+          import os, sys
+          sys.path.insert(0, "aegis_bv")
+          from ir import prog_to_lean
+          import const_div, lean_judge as lj
 
-          # Y1/Y2 : notation match + reduceMod
-          write("y_match", HDR +
-                "example (x y : BitVec 64) : (x / y).toNat = x.toNat / y.toNat := by\n"
-                "simp only [BitVec.toNat_udiv]\n"
-                "example (x y : BitVec 64) : (x % y).toNat = x.toNat % y.toNat := by\n"
-                "simp only [BitVec.toNat_umod]\n"
-                "example : (255 : Nat) % 18446744073709551616 = 255 := by\n"
-                "simp only [Nat.reduceMod]\n")
-
-          # mulhu « nat-friendly » : ofNat w (a.toNat * b.toNat / 2^w)
-          def mulhu(a, b, w=64):
-              return f"(BitVec.ofNat {w} ({a}.toNat * {b}.toNat / {2**w}))"
-
-          SIMP = ("simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_umod,\n"
-                  "  BitVec.toNat_mul, BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or,\n"
-                  "  BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat,\n"
-                  "  Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod]")
-          HLT = f"have hlt : x.toNat < {W64} := x.isLt\n"
-          ST64 = f"have hst : (x.toNat * {{M}} / {W64}) % {W64} = x.toNat * {{M}} / {W64} := by omega\n"
-
-          # Y4 : div3
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x / (3 : BitVec 64))\n" + \
-                f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu('x', '(12297829382473034411 : BitVec 64)')} >>> 1)\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                ST64.format(M=12297829382473034411) + "omega\n#print axioms probe\n"
-          write("y4_div3", body)
-
-          # Y5 : urem10
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x % (10 : BitVec 64))\n" + \
-                f"def t_cand (x : BitVec 64) : BitVec 64 := (x - (10 : BitVec 64) * ({mulhu('x', '(14757395258967641293 : BitVec 64)')} >>> 3))\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                ST64.format(M=14757395258967641293) + \
-                "have hQ : (x.toNat * 14757395258967641293 / 18446744073709551616) / 8 = x.toNat / 10 := by omega\n" + \
-                "omega\n#print axioms probe\n"
-          write("y5_urem10", body)
-
-          # Y6 : increment d=7
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x / (7 : BitVec 64))\n" + \
-                f"def t_cand (x : BitVec 64) : BitVec 64 := (({mulhu('x', '(2635249153387078803 : BitVec 64)')} + ((x - {mulhu('x', '(2635249153387078803 : BitVec 64)')}) >>> 1)) >>> 2)\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                ST64.format(M=2635249153387078803) + \
-                "have hT1 : (x.toNat * 2635249153387078803 / 18446744073709551616) <= x.toNat := by omega\n" + \
-                "have hT2 : (x.toNat * 2635249153387078803 / 18446744073709551616) + ((x.toNat - x.toNat * 2635249153387078803 / 18446744073709551616) / 2) < 18446744073709551616 := by omega\n" + \
-                "omega\n#print axioms probe\n"
-          write("y6_incr7", body)
-
-          # Y7 : pow2 udiv
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x / (8 : BitVec 64))\n" + \
-                "def t_cand (x : BitVec 64) : BitVec 64 := (x >>> 3)\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                "omega\n#print axioms probe\n"
-          write("y7_pow2", body)
-
-          # Y8 : pow2 urem (x %% 8 = x &&& 7)
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x % (8 : BitVec 64))\n" + \
-                "def t_cand (x : BitVec 64) : BitVec 64 := (x &&& (7 : BitVec 64))\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                "have hmask : (7 : Nat) = 2 ^ 3 - 1 := by decide\n" + \
-                "rw [hmask]\n" + \
-                "exact Nat.and_two_pow_sub_one_eq_mod _ _\n" + \
-                "#print axioms probe\n"
-          write("y8_pow2urem", body)
-
-          # Y9 : d=1 (or-materialisation)
-          body = HDR + \
-                "def t_targ (x : BitVec 64) : BitVec 64 := (x / (1 : BitVec 64))\n" + \
-                "def t_cand (x : BitVec 64) : BitVec 64 := (x ||| x)\n" + \
-                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n" + \
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT + \
-                "omega\n#print axioms probe\n"
-          write("y9_div1", body)
+          cases = [
+              ("g_div3",   [("udiv", 0, 1, 0, 0)], [3]),
+              ("g_urem10", [("urem", 0, 1, 0, 0)], [10]),
+              ("g_div7",   [("udiv", 0, 1, 0, 0)], [7]),
+              ("g_div8",   [("udiv", 0, 1, 0, 0)], [8]),
+              ("g_urem8",  [("urem", 0, 1, 0, 0)], [8]),
+              ("g_div1",   [("udiv", 0, 1, 0, 0)], [1]),
+              ("g_urem7",  [("urem", 0, 1, 0, 0)], [7]),
+              ("g_div255", [("udiv", 0, 1, 0, 0)], [255]),
+          ]
+          for name, spec, consts in cases:
+              res = const_div.synthesize(spec, consts, 1, width=64)
+              assert res is not None, name
+              targ = prog_to_lean(spec, consts, 1, None, 64)
+              cand = prog_to_lean(res[0], res[1], 1, None, 64)
+              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
+              code = lj.build_lean(name, targ, cand, 1, width=64,
+                                   nat_facts=facts)
+              with open(f"/tmp/diag8/{name}.lean", "w") as f:
+                  f.write(code)
+              print("GEN", name, "facts:", bool(facts))
           PYEOF
-          for f in /tmp/diag/*.lean; do
+          fail=0
+          for f in /tmp/diag8/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag/$(basename $f).out 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag8/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
+              fail=1
             fi
-            head -c 1200 /tmp/diag/$(basename $f).out
+            tail -c 600 /tmp/diag8/$(basename $f).out
           done
+          exit $fail

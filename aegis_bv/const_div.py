@@ -154,6 +154,71 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
     return True
 
 
+def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
+    """Lemmes `have … := by omega` du chemin nat du juge Lean (constdiv).
+
+    Déduit, pour chaque udiv/urem à diviseur constant de la spec, les faits
+    arithmétiques que `omega` ne peut pas retrouver seul — à partir des
+    MÊMES conditions que `synthesize` (magic_udiv + condition de Granlund
+    re-checkée), donc jamais en contradiction avec le plan émis. Les formes
+    sont exactement celles des sondes Lean 4.28 validées (passes P1/W2/W3/W4,
+    y4-y9 du workflow diag) :
+    - udiv simple   : aucun fait (omega clos le cœur seul, sonde y4/P1) ;
+    - urem non-pow2 : hQ (sonde y5) ;
+    - increment     : hT1 + hT2 (sondes y6/W4) ;
+    - urem pow2     : hmask + rw (sonde y8) ;
+    - udiv pow2, d=1 : aucun fait (sondes y7/y9).
+    Retourne la liste des lignes de tactique, ou None si le chemin ne
+    s'applique pas (n_inputs != 1, largeur hors POW2_WIDTHS, aucun udiv/urem
+    constant, ou magic indisponible → le juge échouera honnêtement).
+    """
+    if n_inputs != 1 or width not in POW2_WIDTHS:
+        return None
+    n_base = 1 + len(consts)
+    mask = (1 << width) - 1
+    facts, seen = [], set()
+    for inst in spec_prog:
+        op, r1, r2 = inst[0], inst[1], inst[2]
+        if op not in ("udiv", "urem"):
+            continue
+        if not (n_inputs <= r2 < n_base):
+            continue
+        d = consts[r2 - n_base] & mask
+        if d <= 1:
+            continue
+        if d & (d - 1) == 0:
+            if op != "urem":
+                continue
+            k = d.bit_length() - 1
+            line = (f"have hmask{d} : ({d - 1} : Nat) = 2 ^ {k} - 1 "
+                    f":= by decide\nrw [hmask{d}, "
+                    f"Nat.and_two_pow_sub_one_eq_mod]")
+        else:
+            magic = magic_udiv(d, width)
+            if magic is None:
+                return None
+            m, s, mode = magic
+            if not magic_condition_ok(d, width, m, s):
+                return None
+            W = 1 << width
+            t = f"({var}.toNat * {m} / {W})"
+            if mode == "simple":
+                if op == "udiv":
+                    continue
+                line = (f"have hQ{d} : {t} / {2 ** s} = {var}.toNat / {d}"
+                        f" := by omega")
+            else:
+                mp = m - W
+                tt = f"({var}.toNat * {mp} / {W})"
+                line = (f"have hT1{d} : {tt} <= {var}.toNat := by omega\n"
+                        f"have hT2{d} : {tt} + (({var}.toNat - {tt}) / 2)"
+                        f" < {W} := by omega")
+        if line not in seen:
+            seen.add(line)
+            facts.append(line)
+    return facts or None
+
+
 class _Plan:
     """Plan de réécriture en une passe, registres symboliques.
 

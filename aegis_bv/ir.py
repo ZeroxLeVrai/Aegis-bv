@@ -444,13 +444,19 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
                 e = (f"(if ({a} ^^^ {sign_lit}) < ({b} ^^^ {sign_lit}) "
                      f"then (1 : BitVec {width}) else (0 : BitVec {width}))")
         elif op == "udiv":
-            e = f"(BitVec.udiv {a} {b})"
+            # V25.1 : notation `/` (= BitVec.udiv via l'instance Div) — le
+            # lemme BitVec.toNat_udiv matche directement cette forme pour la
+            # preuve nat (transfert toNat + omega) du chemin constdiv.
+            e = f"({a} / {b})"
         elif op == "urem":
-            e = f"(BitVec.umod {a} {b})"
+            e = f"({a} % {b})"
         elif op == "mulhu":
-            dw = 2 * width
-            e = (f"(BitVec.extractLsb' {width} {width} "
-                 f"(BitVec.zeroExtend {dw} {a} * BitVec.zeroExtend {dw} {b}))")
+            # V25.1 : forme « nat-friendly » — produit haut = division
+            # entière du produit plein (a*b < 2^(2w), aucun wraparound) ;
+            # le transfert toNat + omega du juge constdiv la consomme
+            # directement, là où extractLsb'/zeroExtend le bloquent.
+            e = (f"(BitVec.ofNat {width} "
+                 f"({a}.toNat * {b}.toNat / {2 ** width}))")
         elif op in ("vxor128", "vxor256", "vxor512"):
             e = f"({a} ^^^ {b})"
         elif op in ("vadd32", "vsub32"):

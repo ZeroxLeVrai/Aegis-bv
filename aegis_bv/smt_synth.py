@@ -552,12 +552,14 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
     B4 demanded      : masque D ; égalité masquée + garde (cand & ~D)==0.
     Layout : [entrées][constantes fixes][C_0..C_{K-1} libres][temporaires].
     """
-    # V25 : mulhu EXCLU de la synthèse SMT directe — le bit-blasting d'un
-    # produit 2·width bits explose (udiv/urem restent synthétisables,
-    # Bitwuzla les traite nativement). mulhu reste encodable pour
-    # l'équivalence/cex (prog_to_bz) et provient des étages const_div.
+    # V25.1 : mulhu/udiv/urem EXCLUS du domaine de synthèse SMT — le
+    # bit-blasting d'un produit 2·width bits ou d'un diviseur explose le
+    # solveur (l'ite-chain force le blasting même si l'op n'est pas choisi,
+    # cf. régression CI v25.0.0-alpha.1 : free_consts 90s TIMEOUT au lieu
+    # de 6s). Ces ops restent encodables pour l'équivalence/cex (prog_to_bz)
+    # et proviennent de l'étage const_div (générateur, jamais juge).
     base_ops = SYNTH_OPS if width == 128 else SCALAR_OPS
-    ops = [o for o in base_ops if o != "mulhu"]
+    ops = [o for o in base_ops if o not in ("mulhu", "udiv", "urem")]
     n_ops = len(ops)
     ops_by_name = {op: k for k, op in enumerate(ops)}
     K = free_consts
