@@ -209,12 +209,17 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
+                # try rw du cœur : l'omega FINAL sur un but à soustraction
+                # tronquée + mod déclenche « kernel deep recursion » (diag
+                # passes 11-12) ; réécrit, le but final reste trivialement
+                # dans le domaine natif d'omega (diag passe 13).
                 line = (f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
-                        f" := by omega")
+                        f" := by omega\ntry rw [hQ{d}]")
             else:
                 mp = m - W
                 cc = f"({var}.toNat * {mp} / {W})"
                 half = f"(({var}.toNat - {cc}) / 2)"
+                core = f"({cc} + {half}) / {2 ** (s - 1)}"
                 line = "\n".join([
                     f"have hT1{d} : {cc} <= {var}.toNat := by omega",
                     f"have hst2{d} : ({W} - {cc} + {var}.toNat) % {W}"
@@ -224,11 +229,9 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"have hst3{d} : ({cc} + {half}) % {W} = {cc} + {half}"
                     f" := by omega",
                     f"try rw [hst3{d}]",
+                    f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
+                    f"try rw [hQ{d}]",
                 ])
-                if op == "urem":
-                    line += "\n" + (
-                        f"have hQ{d} : ({cc} + {half}) / {2 ** (s - 1)}"
-                        f" = {var}.toNat / {d} := by omega")
         if line not in seen:
             seen.add(line)
             facts.append(line)
