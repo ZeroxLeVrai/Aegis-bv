@@ -32,75 +32,96 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 18 - fermeture residuel par lemmas core (div7/urem10/urem7)"
+      - name: "Passe 19 - bissection recursion noyau (terme simp vs omega)"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag18
-          cat > /tmp/diag18/gen.py <<'PYEOF'
+          mkdir -p /tmp/diag19
+          cat > /tmp/diag19/gen.py <<'PYEOF'
           
           import sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
           
+          M10 = 14757395258967641293
+          M3 = 12297829382473034411
           W = 18446744073709551616
-          D = 10
           
-          sa_lines_bprime = [
-              "theorem satest (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    (%d - x.toNat / %d * %d %% %d + x.toNat) %% %d = x.toNat %% %d := by" % (W, D, D, W, W, D),
-              "  have hQd : x.toNat / %d * %d <= x.toNat := by omega" % (D, D),
-              "  have hX : x.toNat / %d * %d %% %d = x.toNat / %d * %d :=" % (D, D, W, D, D),
-              "      Nat.mod_eq_of_lt (by omega)",
-              "  rw [hX]",
-              "  have hlt2 : x.toNat - x.toNat / %d * %d < %d := by omega" % (D, D, W),
-              "  have hW2 : %d - x.toNat / %d * %d + x.toNat" % (W, D, D),
-              "      = (x.toNat - x.toNat / %d * %d) + %d := by omega" % (D, D, W),
-              "  rw [hW2, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]",
-              "  have hdm : %d * (x.toNat / %d) + x.toNat %% %d = x.toNat :=" % (D, D, D),
-              "      Nat.div_add_mod x.toNat %d" % D,
-              "  omega",
-          ]
-          open("/tmp/diag18/sa_bprime.lean", "w").write("\n".join(sa_lines_bprime) + "\n")
+          head = "\n".join([
+              "import Std.Tactic.BVDecide",
+              "set_option maxHeartbeats 4000000",
+              "set_option linter.unusedVariables false",
+              "",
+          ])
           
-          sa_lines_b = list(sa_lines_bprime)
-          sa_lines_b[8] = "  have hW2 : %d - x.toNat / %d * %d + x.toNat" % (W, D, D)
-          sa_lines_b[9] = "      = %d + (x.toNat - x.toNat / %d * %d) := by omega" % (W, D, D)
-          sa_lines_b[10] = "  rw [hW2, Nat.add_mod_left, Nat.mod_eq_of_lt hlt2]"
-          open("/tmp/diag18/sa_b.lean", "w").write("\n".join(sa_lines_b) + "\n")
+          k3 = head + "\n".join([
+              "theorem k3 (x : BitVec 64) :",
+              "    (x - BitVec.ofNat 64 (x.toNat * %d / %d)).toNat" % (M10, W),
+              "      = (x.toNat - x.toNat * %d / %d %% %d) %% %d :=" % (M10, W, W, W),
+              "  by simp [BitVec.toNat_sub, BitVec.toNat_ofNat]",
+              "",
+          ])
+          open("/tmp/diag19/k3_simp_congr.lean", "w").write(k3)
           
-          cases = [("x_div1", 1), ("x_div3", 3), ("x_div7", 7), ("x_div8", 8),
-                   ("x_div255", 255), ("x_urem7", 7), ("x_urem8", 8), ("x_urem10", 10)]
-          nfail = 0
-          for name, d in cases:
-              op = "urem" if "urem" in name else "udiv"
-              spec = [(op, 0, 1, 0, 0)]
-              consts = [d]
-              res = const_div.synthesize(spec, consts, 1, width=64)
-              if res is None:
-                  print("NO-CAND %s" % name)
-                  nfail += 1
-                  continue
-              targ = prog_to_lean(spec, consts, 1, None, 64)
-              cand = prog_to_lean(res[0], res[1], 1, None, 64)
-              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
-              code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
-              open("/tmp/diag18/%s.lean" % name, "w").write(code)
-              print("GEN %s facts=%s" % (name, "yes" if facts else "no"))
-          sys.exit(1 if nfail else 0)
+          k3r = head + "\n".join([
+              "theorem k3r (x : BitVec 64) :",
+              "    (x - BitVec.ofNat 64 (x.toNat * %d / %d)).toNat" % (M10, W),
+              "      = (x.toNat - x.toNat * %d / %d %% %d) %% %d :=" % (M10, W, W, W),
+              "  rfl",
+              "",
+          ])
+          open("/tmp/diag19/k3r_rfl.lean", "w").write(k3r)
+          
+          k6 = head + "\n".join([
+              "theorem k6 (x : BitVec 64) :",
+              "    (x - BitVec.ofNat 64 (x.toNat * %d / %d)).toNat" % (M10, W),
+              "      = (x.toNat - x.toNat * %d / %d %% %d) %% %d :=" % (M10, W, W, W),
+              "  BitVec.toNat_sub x (BitVec.ofNat 64 (x.toNat * %d / %d))" % (M10, W),
+              "",
+          ])
+          open("/tmp/diag19/k6_expl_term.lean", "w").write(k6)
+          
+          k5 = head + "\n".join([
+              "theorem k5 (x : BitVec 64) :",
+              "    (BitVec.ofNat 64 (x.toNat * %d / %d)).toNat" % (M3, W),
+              "      = x.toNat * %d / %d %% %d :=" % (M3, W, W),
+              "  by simp [BitVec.toNat_ofNat]",
+              "",
+          ])
+          open("/tmp/diag19/k5_ctrl_nosub.lean", "w").write(k5)
+          
+          spec = [("urem", 0, 1, 0, 0)]
+          res = const_div.synthesize(spec, [10], 1, width=64)
+          targ = prog_to_lean(spec, [10], 1, None, 64)
+          cand = prog_to_lean(res[0], res[1], 1, None, 64)
+          facts = const_div.lean_nat_facts(spec, [10], 1, 64)
+          code = lj.build_lean("k4", targ, cand, 1, width=64, nat_facts=facts)
+          code = code.replace("theorem k4 ", "theorem k4_urem10 ")
+          code = code.replace("set_option maxRecDepth 1000000", "set_option maxRecDepth 100000000")
+          code = code.replace("#print axioms k4", "#print axioms k4_urem10")
+          open("/tmp/diag19/k4_urem10_recdepth100M.lean", "w").write(code)
+          
+          code1 = lj.build_lean("k4c", targ, cand, 1, width=64, nat_facts=facts)
+          code1 = code1.replace("theorem k4c ", "theorem k4c_urem10 ")
+          code1 = code1.replace("#print axioms k4c", "#print axioms k4c_urem10")
+          open("/tmp/diag19/k4c_urem10_ctrl.lean", "w").write(code1)
+          
+          spec7 = [("udiv", 0, 1, 0, 0)]
+          res7 = const_div.synthesize(spec7, [7], 1, width=64)
+          targ7 = prog_to_lean(spec7, [7], 1, None, 64)
+          cand7 = prog_to_lean(res7[0], res7[1], 1, None, 64)
+          facts7 = const_div.lean_nat_facts(spec7, [7], 1, 64)
+          code7 = lj.build_lean("k7fix", targ7, cand7, 1, width=64, nat_facts=facts7)
+          code7 = code7.replace("theorem k7fix ", "theorem k7fix_div7 ")
+          code7 = code7.replace("#print axioms k7fix", "#print axioms k7fix_div7")
+          open("/tmp/diag19/k7fix_div7.lean", "w").write(code7)
+          print("GEN done")
           PYEOF
-          python3 /tmp/diag18/gen.py
-          nfail=0
-          for f in /tmp/diag18/*.lean; do
+          python3 /tmp/diag19/gen.py
+          for f in /tmp/diag19/*.lean; do
             echo "=== $f ==="
-            timeout 300 lean "$f" > /tmp/diag18/$(basename $f).out 2>&1 || true
-            nerr=$(grep -c "error" /tmp/diag18/$(basename $f).out || true)
-            echo "RESULT: $nerr erreurs"
-            cat /tmp/diag18/$(basename $f).out
-            case "$(basename $f)" in
-              sa_*) if [ "$nerr" != "0" ]; then echo "SA-FAIL $f"; fi ;;
-              *) if [ "$nerr" != "0" ]; then nfail=$((nfail+1)); fi ;;
-            esac
+            timeout 300 lean "$f" > /tmp/diag19/$(basename $f).out 2>&1 || true
+            echo "RESULT: $(grep -c "error" /tmp/diag19/$(basename $f).out || true) erreurs"
+            grep -E "error|depends on axioms" /tmp/diag19/$(basename $f).out || true
           done
-          echo "REAL-FAILS: $nfail"
-          exit $nfail
+          exit 0
