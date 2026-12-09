@@ -14,7 +14,7 @@ for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from menu_v13 import scan_constant  # noqa: E402
+from menu import scan_constant  # noqa: E402
 from ir import parse_spec_ir, prog_cost  # noqa: E402
 
 
@@ -168,7 +168,7 @@ class TestMenuText(unittest.TestCase):
 
 class TestModeScanConstsOutput(unittest.TestCase):
     def test_output_says_candidate_not_optimal(self):
-        import menu_v13
+        import menu
 
         def fake_engine(spec, consts, n_inputs, **kw):
             return ([("shl", 0, 2, 0, 3), ("add", 3, 0, 0, 0)], None, "FOUND")
@@ -176,13 +176,13 @@ class TestModeScanConstsOutput(unittest.TestCase):
         fake_verify = lambda *a, **k: (True, None)
 
         with mock.patch("builtins.input", side_effect=["2", "2"]), \
-                mock.patch("menu_v13.scan_constant",
+                mock.patch("menu.scan_constant",
                            side_effect=lambda k, **kw:
                                scan_constant(k, engine_fn=fake_engine,
                                              verify_fn=fake_verify)):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                menu_v13.mode_scan_consts()
+                menu.mode_scan_consts()
         out = buf.getvalue()
         self.assertIn("candidat", out.lower())
         self.assertNotIn("coût optimal", out.lower())
