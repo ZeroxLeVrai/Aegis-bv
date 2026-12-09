@@ -33,7 +33,7 @@ Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
 
 from dataclasses import dataclass
 
-WIDTHS = (8, 16, 32, 64, 128)
+WIDTHS = (8, 16, 32, 64, 128, 256, 512)
 DEFAULT_WIDTH = 64
 
 MASK = (1 << 64) - 1
@@ -44,7 +44,8 @@ BINOPS = ("add", "sub", "mul", "xor", "and", "or")
 SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
-SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb")
+SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
+            "vxor256", "vxor512")
 SCALAR_OPS = BINOPS + SHIFTS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V21.3 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
@@ -54,11 +55,12 @@ SYNTH_OPS = OPS
 SIMD_OPS = SIMD_OPS + EXT_OPS
 OPS = OPS + EXT_OPS
 COMMUTATIVE = ("add", "mul", "xor", "and", "or")
-COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128",)
+COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512")
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
-            "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb")
+            "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb",
+            "vxor256", "vxor512")
 OP_COST = {op: (5 if op == "mul" else 1) for op in OPS}
 OP_ARITY = {op: (3 if op == SELECT else 2) for op in OPS}
 OP_ARITY.update(EXT_ARITY)
@@ -68,6 +70,48 @@ SIMD_L32 = 0x7FFFFFFF7FFFFFFF7FFFFFFF7FFFFFFF
 SIMD_H32 = 0x80000000800000008000000080000000
 SIMD_ONES32 = 0x00000001000000010000000100000001
 MASK128 = (1 << 128) - 1
+# V24 — voies 32 bits pour les largeurs vectorielles larges (8 et 16 voies).
+SIMD_L32_256 = int("7fffffff" * 8, 16)
+SIMD_H32_256 = int("80000000" * 8, 16)
+SIMD_ONES32_256 = int("00000001" * 8, 16)
+MASK256 = (1 << 256) - 1
+SIMD_L32_512 = int("7fffffff" * 16, 16)
+SIMD_H32_512 = int("80000000" * 16, 16)
+SIMD_ONES32_512 = int("00000001" * 16, 16)
+MASK512 = (1 << 512) - 1
+
+
+def _simd_lane_consts(width):
+    """(masque voies basses, masque voies hautes, ones32, mask_total) pour la
+    largeur vectorielle donnée (128/256/512 — voies 32 bits)."""
+    if width == 128:
+        return SIMD_L32, SIMD_H32, SIMD_ONES32, MASK128
+    if width == 256:
+        return SIMD_L32_256, SIMD_H32_256, SIMD_ONES32_256, MASK256
+    if width == 512:
+        return SIMD_L32_512, SIMD_H32_512, SIMD_ONES32_512, MASK512
+    raise ValueError(f"largeur vectorielle non supportée : {width}")
+
+
+def simd_width_ok(op, width):
+    """V24 : validité (op SIMD, largeur) — fail-closed.
+
+    vadd32/vsub32/vshl32 : voies 32 bits, 4/8/16 voies (128/256/512).
+    vxor128/256/512 : largeur appariée exactement.
+    vpshufb + ops étendues non génériques (pmaddwd/vpmovmskb) : 128 SEULEMENT.
+    lut3 (ops_ext) : générique par voie → 128/256/512.
+    """
+    if op in ("vadd32", "vsub32", "vshl32", "lut3"):
+        return width in (128, 256, 512)
+    if op == "vxor128":
+        return width == 128
+    if op == "vxor256":
+        return width == 256
+    if op == "vxor512":
+        return width == 512
+    if op in ("vpshufb", "pmaddwd", "vpmovmskb"):
+        return width == 128
+    return False
 
 
 def mask_for(width):
@@ -80,12 +124,12 @@ def sign_for(width):
     return 1 << (width - 1)
 
 
-def simd_lane_mask(k):
-    """Masque 128 bits gardant les (32-k) bits bas de chaque voie 32."""
+def simd_lane_mask(k, lanes=4):
+    """Masque gardant les (32-k) bits bas de chaque voie 32 (`lanes` voies)."""
     k &= 31
     lane = (0xFFFFFFFF << k) & 0xFFFFFFFF
     m = 0
-    for i in range(4):
+    for i in range(lanes):
         m |= lane << (32 * i)
     return m
 
@@ -158,9 +202,10 @@ def rotr(x, s, width=64):
     return ((x >> s) | (x << (width - s))) & m
 
 
-def _swar_add(a, b):
-    return (((a & SIMD_L32) + (b & SIMD_L32)) & MASK128) \
-        ^ (a & SIMD_H32) ^ (b & SIMD_H32)
+def _swar_add(a, b, lanes=4):
+    """Addition SWAR par voies 32 bits (4/8/16 voies : 128/256/512 bits)."""
+    L, H, _ones, total = _simd_lane_consts(32 * lanes)
+    return (((a & L) + (b & L)) & total) ^ (a & H) ^ (b & H)
 
 
 def _pshufb(a, idx):
@@ -176,19 +221,24 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
     """Sémantique de référence — un seul endroit, utilisé par tous les étages."""
     m = mask_for(width)
     if op in SIMD_OPS:
-        if width != 128:
-            raise ValueError(f"{op} exige width=128 (reçu {width})")
+        # V24 : largeurs vectorielles larges — fail-closed par (op, largeur).
+        if not simd_width_ok(op, width):
+            raise ValueError(f"{op} exige une largeur vectorielle valide "
+                             f"(reçu width={width})")
         if op in EXT_OPS:
             return ext_eval(op, a, b, c, imm, width)
         if op == "vadd32":
-            return _swar_add(a, b)
+            return _swar_add(a, b, width // 32)
         if op == "vsub32":
-            return _swar_add(_swar_add(a, b ^ MASK128), SIMD_ONES32)
-        if op == "vxor128":
-            return (a ^ b) & MASK128
+            _L, _H, ones, total = _simd_lane_consts(width)
+            return _swar_add(_swar_add(a, b ^ total, width // 32),
+                             ones, width // 32)
+        if op in ("vxor128", "vxor256", "vxor512"):
+            return (a ^ b) & mask_for(width)
         if op == "vshl32":
             k = b & 31
-            return (a << k) & MASK128 & simd_lane_mask(k)
+            return ((a << k) & mask_for(width)
+                    & simd_lane_mask(k, width // 32))
         if op == "vpshufb":
             return _pshufb(a, b)
     if op == "add":
@@ -358,18 +408,21 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
             else:
                 e = (f"(if ({a} ^^^ {sign_lit}) < ({b} ^^^ {sign_lit}) "
                      f"then (1 : BitVec {width}) else (0 : BitVec {width}))")
-        elif op == "vxor128":
+        elif op in ("vxor128", "vxor256", "vxor512"):
             e = f"({a} ^^^ {b})"
         elif op in ("vadd32", "vsub32"):
             sym = "+" if op == "vadd32" else "-"
-            lanes = [_lean_lanes(a, width, 32 * k, 32) for k in range(4)]
-            other = [_lean_lanes(b, width, 32 * k, 32) for k in range(4)]
-            parts = [f"({lanes[k]} {sym} {other[k]})" for k in (3, 2, 1, 0)]
+            lanes = width // 32
+            lanes_a = [_lean_lanes(a, width, 32 * k, 32) for k in range(lanes)]
+            lanes_b = [_lean_lanes(b, width, 32 * k, 32) for k in range(lanes)]
+            parts = [f"({lanes_a[k]} {sym} {lanes_b[k]})"
+                     for k in range(lanes - 1, -1, -1)]
             e = _lean_concat(parts)
         elif op == "vshl32":
             amt = shift_amt(inst, consts, n_inputs, width)
+            lanes = width // 32
             parts = [f"({_lean_lanes(a, width, 32 * k, 32)} <<< {amt})"
-                     for k in (3, 2, 1, 0)]
+                     for k in range(lanes - 1, -1, -1)]
             e = _lean_concat(parts)
         elif op == "vpshufb":
             # r2 est un registre CONSTANT (sous-ensemble strict, validé partout)
@@ -422,7 +475,7 @@ def kb_op(op, kz, ko, r1, r2, r3, width=64):
         return (z1 | z2) & m, o1 & o2
     if op == "or":
         return z1 & z2, (o1 | o2) & m
-    if op in ("xor", "vxor128"):
+    if op in ("xor", "vxor128", "vxor256", "vxor512"):
         return ((z1 & z2) | (o1 & o2)) & m, ((z1 & o2) | (o1 & z2)) & m
     if op in ICMPS:
         return m ^ 1, 0

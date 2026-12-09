@@ -5,8 +5,8 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-V13 = os.path.join(ROOT, "v13")
-for _p in (V13, ROOT):
+AEGIS = os.path.join(ROOT, "aegis_bv")
+for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

@@ -198,5 +198,11 @@
   "cli.rewrite_requires_scan": "  ✗ --rewrite-ir requires --scan-file (and a .ll file).",
   "cli.rewrite_done": "  rewrite   : {path} → OK — {n} block(s) rewritten (Lean OK only)",
   "cli.rewrite_none": "  rewrite   : no block rewritten (no proved block qualifies — fail-closed)",
-  "cli.rewrite_error": "  ⚠ rewrite skipped: {e}"
+  "cli.rewrite_error": "  ⚠ rewrite skipped: {e}",
+  "cli.memvec_done": "  memvec     : {n} contiguous group(s) fused into <4 x i32> (Lean-certified kernel)",
+  "cli.prove_widths_done": "Multi-width proof: {widths} proved OK (learned_rules.json updated)",
+  "cli.prove_widths_none": "Multi-width proof: no width proved OK (nothing recorded)",
+  "cli.flag_mca_cpu": "--mca-cpu CPU: rank candidates by real hardware cost via llvm-mca (fail-soft: falls back to the abstract cost model)",
+  "cli.flag_vectorize_mem": "--vectorize-mem: SLP coalescing of 4 contiguous scalar i32 ops into <4 x i32> (Lean-certified kernel, fail-closed on unprovable aliasing/order)",
+  "cli.flag_prove_all_widths": "--prove-all-widths: after a proved scalar optimization, prove the rule on widths 8/16/32/64 and record only actually-proved widths"
 }

@@ -75,7 +75,16 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
-- v23.0.0 (current): certified in-place IR rewriting (`--rewrite-ir`),
+- v24.0.0 (current): real hardware cost ranking via `llvm-mca`
+  (`--mca-cpu`, fail-soft), vector widths 256 (AVX2) and 512 (AVX-512)
+  proved by Lean 4 `BitVec 256/512` before any intrinsic is emitted
+  (fail-closed), SLP memory coalescing scalar→`<4 x i32>`
+  (`--vectorize-mem`, Lean-certified kernel), recursive `const_mul` inside
+  the e-graph saturation (composite expressions like `(x*45)+(y*73)`),
+  multithreaded Rust word engine (`--threads`), Lean counterexample bank
+  (`cex_bank.json`), batch multi-width proving (`--prove-all-widths`),
+  and a dynamic `v13.*` compatibility redirect (22 static shims removed).
+- v23.0.0: certified in-place IR rewriting (`--rewrite-ir`),
   persistent `const_mul` chain cache, fast 128-bit `logic` proof path
   (differential check then Lean `bv_decide` directly), Rust multi-width
   engine fast prune and fixed lut3 constant-leaf handling.
@@ -109,6 +118,11 @@ aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
+aegis-bv --expr "(x * 45) + (y * 73)" --consts 0,1,45,73 --width 64
+aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
+aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem
+aegis-bv --expr "(x * 73)" --consts 0,1,73 --mca-cpu native
+aegis-bv --expr "(x * 45)" --consts 0,1,45 --prove-all-widths --threads 4
 ```
 
 **Fast mode is the default**: the CLI runs `--fast` unless `--exhaustive` is
@@ -139,6 +153,46 @@ certainty) stays strictly unchanged, and the output is written atomically.
 0.1 ms on subsequent runs instead of re-running the BFS. The cache is a
 pure accelerator: every replayed chain is still fully re-verified by the
 Bitwuzla + Lean 4 oracles.
+
+**Recursive `const_mul` in the e-graph**: during saturation, every e-node
+`mul(x, c)` with a non-power-of-two constant `c > 1` is unioned with the
+corresponding shift/add/sub chain (value-indexed steps, persistent cache),
+so composite expressions such as `(x * 45) + (y * 73)` can be reduced from
+stage 0. Chains are replayed through the standard oracle chain; nothing is
+unioned without a replay-backed construction.
+
+**Real hardware cost ranking (`--mca-cpu CPU`)**: candidate IR is compiled
+to minimal LLVM IR and measured with `llvm-mca -mcpu=<cpu>`
+(`native` supported via `llc`/`uname`, 5 s timeout); ranking keys are
+`(block_rthroughput, total_cycles, abstract_cost)`. Fail-soft: if `llvm-mca`
+is missing or errors, the abstract cost model is used and nothing else
+changes. The oracle chain (Bitwuzla + Lean 4) is untouched.
+
+**Wide SIMD 256/512 (fail-closed)**: widths 256 and 512 are supported
+end-to-end (E-graph, `lut3` synthesis, Bitwuzla, Lean 4 `BitVec 256/512`,
+AVX2/AVX-512 intrinsics emission). Intrinsics are emitted only after the
+Lean 4 proof at that exact width succeeds.
+
+**SLP memory coalescing (`--vectorize-mem`, with `--scan-file`/`--rewrite-ir`)**:
+four contiguous scalar `i32` operations on the same base pointer are fused
+into one `<4 x i32>` vector operation (`add`/`sub`/`xor`), with the packed
+kernel certified by a dedicated Lean 4 theorem. Fail-closed: any unprovable
+aliasing, ordering or alignment concern refuses the fusion.
+
+**Multithreaded Rust engine (`--threads N`, env `AEGIS_ENGINE_THREADS`)**:
+lock-free parallel depth-0 partitioning with a shared `AtomicSeenTable` for
+the u8/u16/u32/u128 word engines (default: up to 8 workers, capped at 16).
+Only the candidate search is parallelized — every candidate is still fully
+re-proved by the Python oracle chain.
+
+**Lean counterexample bank**: when the Lean judge returns `CEX`, the
+counterexample is recorded in `cex_bank.json` and reused by later SMT
+searches (persistent, FIFO-capped, fail-soft).
+
+**Batch multi-width proving (`--prove-all-widths`)**: after a scalar
+optimization is proved, the rule is additionally proved at widths
+8/16/32/64 and recorded in `learned_rules.json` with only the widths
+actually proved OK (fail-closed — no universality claim).
 
 ## One-command try (Colab)
 

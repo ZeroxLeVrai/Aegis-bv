@@ -274,7 +274,17 @@ def _run_scan(args):
                 with open(args.scan_file, "r", encoding="utf-8") as f:
                     src_text = f.read()
                 new_text, rw = rewrite_ll_blocks(src_text, omap)
-                if rw:
+                # V24 : coalescing mémoire SLP (fail-closed, noyau certifié
+                # Lean) — appliqué APRÈS la réécriture des blocs prouvés,
+                # sur le texte résultant.
+                fused = []
+                if getattr(args, "vectorize_mem", False):
+                    from mem_vec import vectorize_mem
+                    new_text, fused = vectorize_mem(new_text, certify=True,
+                                                    verbose=True)
+                    if fused:
+                        print(tr("cli.memvec_done", n=len(fused)))
+                if rw or fused:
                     rdir = os.path.dirname(os.path.abspath(args.rewrite_ir))
                     os.makedirs(rdir, exist_ok=True)
                     rfd, rtmp = tempfile.mkstemp(prefix="aegis_rw_",
@@ -288,7 +298,7 @@ def _run_scan(args):
                         if rtmp and os.path.exists(rtmp):
                             os.unlink(rtmp)
                     print(tr("cli.rewrite_done", path=args.rewrite_ir,
-                             n=len(rw)))
+                             n=len(rw) + len(fused)))
                 else:
                     print(tr("cli.rewrite_none"))
             except Exception as e:
@@ -311,7 +321,8 @@ def main(argv=None):
     ap.add_argument("--consts", default="0,1")
     ap.add_argument("--max-cost", type=int, default=6)
     ap.add_argument("--smt-instrs", type=int, default=6)
-    ap.add_argument("--width", type=int, default=64, choices=(8, 16, 32, 64, 128))
+    ap.add_argument("--width", type=int, default=64,
+                    choices=(8, 16, 32, 64, 128, 256, 512))
     ap.add_argument("--free-consts", type=int, default=0)
     ap.add_argument("--demanded", default=None)
     ap.add_argument("--engine-threads", type=int, default=None)
@@ -338,6 +349,22 @@ def main(argv=None):
                     help="V21.3 : nsw/nuw/exact + diamants (preuve CONDITIONNELLE)")
     ap.add_argument("--no-race", action="store_true",
                     help="A7 : désactiver la course Rust ∥ Bitwuzla")
+    ap.add_argument("--vectorize-mem", action="store_true",
+                    help="V24 : (avec --scan-file, .ll) coalescing SLP "
+                         "scalaire → <4 x i32> (add/sub/xor contigus, "
+                         "alignement prouvé, noyau certifié Lean 4 ; "
+                         "fail-closed : refus si le moindre critère "
+                         "d'aliasing/alignement n'est pas prouvable)")
+    ap.add_argument("--mca-cpu", default=None, metavar="CPU",
+                    help="V24 : classement des candidats par coût matériel "
+                         "réel via llvm-mca -mcpu=CPU (ex. x86-64, native ; "
+                         "fail-soft : repli sur le coût abstrait si llvm-mca "
+                         "est absent)")
+    ap.add_argument("--prove-all-widths", action="store_true",
+                    help="V24 : (scalaire) après une preuve OK, prouve la "
+                         "règle sur les largeurs 8/16/32/64 et n'enregistre "
+                         "dans learned_rules.json que les largeurs réellement "
+                         "prouvées OK par Lean 4 (fail-closed)")
     ap.add_argument("--lang", default=None, choices=("en", "fr"),
                     help="langue de l'interface (en/fr) ; défaut : sélection "
                          "interactive ou fr")
@@ -425,7 +452,8 @@ def main(argv=None):
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
-                   fast=(not args.exhaustive))
+                   fast=(not args.exhaustive),
+                   mca_cpu=getattr(args, "mca_cpu", None))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
@@ -451,6 +479,32 @@ def main(argv=None):
     if actual_cost != res["cost"]:
         print(tr("cli.cost_mismatch", engine_cost=res["cost"], ir_cost=actual_cost))
         _write_json(args, name, spec_cost, res, "COST_MISMATCH", False); return 3
+    if (getattr(args, "prove_all_widths", False) and args.width in (8, 16, 32, 64)
+            and res["status"] in ("PROVED", "CACHED")):
+        # V24 : preuve multi-largeur en lot — uniquement après une optimisation
+        # scalaire prouvée ; seules les largeurs réellement prouvées OK par
+        # Lean 4 sont enregistrées (fail-closed, cf. B5).
+        from lean_judge import certify_widths
+        def _t_for(w):
+            return prog_to_lean(spec_prog, consts, n_inputs, None, w)
+        def _c_for(w):
+            return prog_to_lean(res["prog"], res["consts"], n_inputs, None, w)
+        proved_ws = certify_widths(name, _t_for, _c_for, n_inputs,
+                                   widths=(8, 16, 32, 64))
+        if proved_ws:
+            try:
+                from egraph import record_rule
+                record_rule(name, spec_prog, consts, res["prog"], res["consts"],
+                            n_inputs, build_lean(name, _t_for(args.width),
+                                                 _c_for(args.width), n_inputs,
+                                                 width=args.width),
+                            width=args.width, widths=proved_ws,
+                            proof_scope="WIDTHS_LEAN_OK")
+            except Exception:
+                pass
+            print(tr("cli.prove_widths_done", widths=proved_ws))
+        else:
+            print(tr("cli.prove_widths_none"))
     entries = [(name, prog_to_lean(spec_prog, consts, n_inputs, None, args.width),
                 prog_to_lean(res["prog"], res["consts"], n_inputs, None, args.width), n_inputs,
                 f"coût={actual_cost} étage={res['stage']} width={args.width}")]

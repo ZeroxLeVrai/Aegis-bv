@@ -1,15 +1,20 @@
-"""V21.3 chantier 11 — export C <immintrin.h> / Rust std::arch.
-
-FAIL-CLOSED : statut != PROVED → refus. Preuve CONDITIONNELLE (nsw/nuw,
-chantier 12) → refus : du code inconditionnel ne peut pas porter une
-hypothèse non déchargée.
-"""
+# Aegis-bv V24 « Beyond Minotaur & Souper » — export C <immintrin.h> / Rust
+# std::arch pour les largeurs vectorielles 128 (SSE), 256 (AVX2) et 512
+# (AVX-512).
+#
+# FAIL-CLOSED : statut != PROVED → refus. Preuve CONDITIONNELLE (nsw/nuw,
+# chantier 12) → refus : du code inconditionnel ne peut pas porter une
+# hypothèse non déchargée. Largeur non vectorielle ou (op, largeur) invalide
+# → refus (simd_width_ok). Le code émis n'est JAMAIS produit sans preuve
+# Lean 4 BitVec <width> intégrale en amont.
 import hashlib
 import os
 import tempfile
 
 SIMD_ALLOWED = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
+                "vxor256", "vxor512",
                 "lut3", "pmaddwd", "vpmovmskb")
+SIMD_WIDTHS = (128, 256, 512)
 
 
 class SimdEmitRefused(Exception):
@@ -24,8 +29,11 @@ def _guard(res, n_inputs):
     if res.get("hypotheses"):
         raise SimdEmitRefused("preuve conditionnelle (nsw/nuw/exact) : "
                               "export inconditionnel refusé")
-    if res.get("width", 128) != 128:
-        raise SimdEmitRefused("export SIMD réservé à width=128")
+    width = res.get("width", 128)
+    if width not in SIMD_WIDTHS:
+        raise SimdEmitRefused(f"export SIMD réservé aux largeurs "
+                              f"{SIMD_WIDTHS} (reçu {width})")
+    from ir import simd_width_ok
     prog = res.get("prog")
     if not prog:
         raise SimdEmitRefused("programme absent")
@@ -33,40 +41,72 @@ def _guard(res, n_inputs):
     for k, inst in enumerate(prog):
         if inst[0] not in SIMD_ALLOWED:
             raise SimdEmitRefused(f"op non exportable : {inst[0]!r}")
+        if not simd_width_ok(inst[0], width):
+            raise SimdEmitRefused(f"op {inst[0]!r} invalide à width={width}")
         for r in inst[1:4]:
             if not 0 <= r < n_base + k:
                 raise SimdEmitRefused(f"registre {r} non SSA")
     return n_base
 
 
-_C = {
-    "vadd32": "_mm_add_epi32({a}, {b})",
-    "vsub32": "_mm_sub_epi32({a}, {b})",
-    "vxor128": "_mm_xor_si128({a}, {b})",
-    "vshl32": "_mm_slli_epi32({a}, {s})",
-    "vpshufb": "_mm_shuffle_epi8({a}, {b})",
-    "pmaddwd": "_mm_madd_epi16({a}, {b})",
-}
-_RS = {
-    "vadd32": "_mm_add_epi32({a}, {b})",
-    "vsub32": "_mm_sub_epi32({a}, {b})",
-    "vxor128": "_mm_xor_si128({a}, {b})",
-    "vshl32": "_mm_slli_epi32({a}, {s})",
-    "vpshufb": "_mm_shuffle_epi8({a}, {b})",
-    "pmaddwd": "_mm_madd_epi16({a}, {b})",
-}
+def _intrinsics(width):
+    """Table d'intrinsics (mêmes noms en C <immintrin.h> et Rust std::arch).
+
+    lut3 : _mm*_ternarylogic_epi32 (AVX512VL) ; le C garde un repli #if sur
+    formule and/or/not réelle. Rust émet la cible feature correspondante.
+    """
+    if width == 128:
+        return {"ty": "__m128i", "n64": 2, "feature": "sse2",
+                "add": "_mm_add_epi32", "sub": "_mm_sub_epi32",
+                "xor": "_mm_xor_si128", "and": "_mm_and_si128",
+                "or": "_mm_or_si128", "slli": "_mm_slli_epi32",
+                "ternlog": "_mm_ternarylogic_epi32",
+                "set_epi64x": "_mm_set_epi64x",
+                "zero": "_mm_setzero_si128", "set1": "_mm_set1_epi32"}
+    if width == 256:
+        return {"ty": "__m256i", "n64": 4, "feature": "avx2",
+                "add": "_mm256_add_epi32", "sub": "_mm256_sub_epi32",
+                "xor": "_mm256_xor_si256", "and": "_mm256_and_si256",
+                "or": "_mm256_or_si256", "slli": "_mm256_slli_epi32",
+                "ternlog": "_mm256_ternarylogic_epi32",
+                "set_epi64x": "_mm256_set_epi64x",
+                "zero": "_mm256_setzero_si256", "set1": "_mm256_set1_epi32"}
+    if width == 512:
+        return {"ty": "__m512i", "n64": 8, "feature": "avx512f,avx512vl",
+                "add": "_mm512_add_epi32", "sub": "_mm512_sub_epi32",
+                "xor": "_mm512_xor_si512", "and": "_mm512_and_si512",
+                "or": "_mm512_or_si512", "slli": "_mm512_slli_epi32",
+                "ternlog": "_mm512_ternarylogic_epi32",
+                "set_epi64x": "_mm512_set_epi64",
+                "zero": "_mm512_setzero_si512", "set1": "_mm512_set1_epi32"}
+    raise SimdEmitRefused(f"largeur non supportée : {width}")
 
 
-def _ternlog_c(a, b, c, imm):
-    return (f"#if defined(__AVX512VL__)\n"
-            f"    _mm_ternarylogic_epi32({a}, {b}, {c}, {imm})\n"
-            f"#else\n"
-            f"    _mm_or_si128(_mm_and_si128({a}, {b}), "
-            f"_mm_andnot_si128({a}, {c})) /* imm={imm} : voir formule */\n"
-            f"#endif")
+def _const_decl(width, k, c, I, lang):
+    """Déclaration d'une constante vectorielle (n64×64 bits, hi→lo)."""
+    n64 = I["n64"]
+    words = [(c >> (64 * j)) & ((1 << 64) - 1) for j in range(n64)]
+    if lang == "c":
+        parts = [f"(int64_t)0x{w:016x}ULL" for w in reversed(words)]
+        return (f"    const {I['ty']} c{k} = "
+                f"{I['set_epi64x']}({', '.join(parts)});")
+    parts = [f"0x{w:016x}i64" for w in reversed(words)]
+    return f"    let c{k} = {I['set_epi64x']}({', '.join(parts)});"
 
 
-def _ternlog_formula(a, b, c, imm, or_, and_, not_, ones):
+def _ternlog_formula(a, b, c, imm, I):
+    """Formule and/or/not réelle (repli sans AVX512VL), intrinsics width."""
+    ones, zero = "allones", "zero"
+
+    def or_(p, q):
+        return f"{I['or']}({p}, {q})"
+
+    def and_(p, q):
+        return f"{I['and']}({p}, {q})"
+
+    def not_(p):
+        return f"{I['xor']}({p}, {ones})"
+
     terms = []
     for k in range(8):
         if not (imm >> k) & 1:
@@ -79,7 +119,7 @@ def _ternlog_formula(a, b, c, imm, or_, and_, not_, ones):
             t = and_(t, p)
         terms.append(t)
     if not terms:
-        return ones
+        return zero
     out = terms[0]
     for t in terms[1:]:
         out = or_(out, t)
@@ -88,46 +128,52 @@ def _ternlog_formula(a, b, c, imm, or_, and_, not_, ones):
 
 def emit_simd_c(res, n_inputs, name="aegis_simd"):
     n_base = _guard(res, n_inputs)
+    width = res.get("width", 128)
     prog, consts = res["prog"], res["consts"]
+    I = _intrinsics(width)
     sha = hashlib.sha256((res.get("lean") or "").encode()).hexdigest()
-    lines = ["/* Aegis-bv V21.3 — SIMD prouvé Lean 4 (bv_decide).",
+    arch = {128: "SSE", 256: "AVX2", 512: "AVX-512"}[width]
+    lines = [f"/* Aegis-bv V24 — SIMD prouvé Lean 4 (bv_decide), "
+             f"width={width} ({arch}).",
              f" * SHA-256 certificat : {sha}",
              " * MINIMALITÉ NON ÉTABLIE. */",
              "#include <immintrin.h>",
              "#include <stdint.h>", ""]
-    args = "__m128i x" + (", __m128i y" if n_inputs == 2 else "")
+    args = I["ty"] + " x" + (f", {I['ty']} y" if n_inputs == 2 else "")
     body = []
     names = ["x"] + (["y"] if n_inputs == 2 else [])
     for k, c in enumerate(consts):
-        lo = c & ((1 << 64) - 1); hi = (c >> 64) & ((1 << 64) - 1)
-        body.append(f"    const __m128i c{k} = "
-                    f"_mm_set_epi64x((int64_t)0x{hi:016x}ULL, "
-                    f"(int64_t)0x{lo:016x}ULL);")
+        body.append(_const_decl(width, k, c, I, "c"))
         names.append(f"c{k}")
     for k, inst in enumerate(prog):
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
         a, b = names[r1], names[r2]
         v = f"t{k}"
         if op == "lut3":
-            e = _ternlog_formula(a, b, names[r3], inst[4],
-                                 lambda p, q: f"_mm_or_si128({p}, {q})",
-                                 lambda p, q: f"_mm_and_si128({p}, {q})",
-                                 lambda p: f"_mm_xor_si128({p}, allones)",
-                                 "zero")
-            body.append("    const __m128i allones = "
-                        "_mm_set1_epi32(-1);")
-            body.append("    const __m128i zero = _mm_setzero_si128();")
-            body.append(f"    __m128i {v} = {e};")
+            imm = inst[4] & 0xFF
+            body.append(f"    const {I['ty']} allones = {I['set1']}(-1);")
+            body.append(f"    const {I['ty']} zero = {I['zero']}();")
+            body.append(f"#if defined(__AVX512VL__)")
+            body.append(f"    {I['ty']} {v} = "
+                        f"{I['ternlog']}({a}, {b}, {names[r3]}, {imm});")
+            body.append(f"#else")
+            body.append(f"    {I['ty']} {v} = "
+                        f"{_ternlog_formula(a, b, names[r3], imm, I)};")
+            body.append(f"#endif")
         elif op == "vpmovmskb":
-            body.append(f"    __m128i {v} = "
+            body.append(f"    {I['ty']} {v} = "
                         f"_mm_cvtsi32_si128(_mm_movemask_epi8({a}));")
         else:
-            s = consts[r2 - n_inputs] & 31 if op == "vshl32" else 0
-            body.append(f"    __m128i {v} = "
-                        + _C[op].format(a=a, b=b, s=s) + ";")
+            fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
+                  else I["xor"] if op.startswith("vxor") else I["slli"])
+            if op == "vshl32":
+                s = consts[r2 - n_inputs] & 31
+                body.append(f"    {I['ty']} {v} = {fn}({a}, {s});")
+            else:
+                body.append(f"    {I['ty']} {v} = {fn}({a}, {b});")
         names.append(v)
     body.append(f"    return {names[-1]};")
-    lines.append(f"static inline __m128i {name}({args}) {{")
+    lines.append(f"static inline {I['ty']} {name}({args}) {{")
     lines += body
     lines.append("}")
     return "\n".join(lines) + "\n"
@@ -135,44 +181,47 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
 
 def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     n_base = _guard(res, n_inputs)
+    width = res.get("width", 128)
     prog, consts = res["prog"], res["consts"]
+    I = _intrinsics(width)
     sha = hashlib.sha256((res.get("lean") or "").encode()).hexdigest()
-    lines = ["// Aegis-bv V21.3 — SIMD prouvé Lean 4 (bv_decide).",
-             f"// SHA-256 certificat : {sha}",
+    lines = ["// Aegis-bv V24 — SIMD prouvé Lean 4 (bv_decide), "
+             f"width={width}.",
              "// MINIMALITÉ NON ÉTABLIE.",
              "#[cfg(target_arch = \"x86_64\")]",
              "use std::arch::x86_64::*;", ""]
-    args = "x: __m128i" + (", y: __m128i" if n_inputs == 2 else "")
+    args = f"x: {I['ty']}" + (f", y: {I['ty']}" if n_inputs == 2 else "")
     body = ["    #![allow(unused_variables)]"]
     names = ["x"] + (["y"] if n_inputs == 2 else [])
     for k, c in enumerate(consts):
-        lo = c & ((1 << 64) - 1); hi = (c >> 64) & ((1 << 64) - 1)
-        body.append(f"    let c{k} = _mm_set_epi64x(0x{hi:016x}i64, "
-                    f"0x{lo:016x}i64);")
+        body.append(_const_decl(width, k, c, I, "rust"))
         names.append(f"c{k}")
     for k, inst in enumerate(prog):
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
         a, b = names[r1], names[r2]
         v = f"t{k}"
         if op == "lut3":
-            e = _ternlog_formula(a, b, names[r3], inst[4],
-                                 lambda p, q: f"_mm_or_si128({p}, {q})",
-                                 lambda p, q: f"_mm_and_si128({p}, {q})",
-                                 lambda p: f"_mm_xor_si128({p}, allones)",
-                                 "zero")
-            body.append("    let allones = _mm_set1_epi32(-1);")
-            body.append("    let zero = _mm_setzero_si128();")
-            body.append(f"    let {v} = {e};")
+            imm = inst[4] & 0xFF
+            body.append(f"    let allones = {I['set1']}(-1);")
+            body.append(f"    let zero = {I['zero']}();")
+            body.append(f"    let {v} = "
+                        f"{I['ternlog']}({a}, {b}, {names[r3]}, {imm});")
         elif op == "vpmovmskb":
             body.append(f"    let {v} = "
                         f"_mm_cvtsi32_si128(_mm_movemask_epi8({a}));")
         else:
-            s = consts[r2 - n_inputs] & 31 if op == "vshl32" else 0
-            body.append(f"    let {v} = " + _RS[op].format(a=a, b=b, s=s) + ";")
+            fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
+                  else I["xor"] if op.startswith("vxor") else I["slli"])
+            if op == "vshl32":
+                s = consts[r2 - n_inputs] & 31
+                body.append(f"    let {v} = {fn}({a}, {s});")
+            else:
+                body.append(f"    let {v} = {fn}({a}, {b});")
         names.append(v)
     body.append(f"    {names[-1]}")
-    lines.append("#[target_feature(enable = \"sse2\")]")
-    lines.append(f"pub unsafe fn {name}({args}) -> __m128i {{")
+    feats = ",".join(I["feature"].split(","))
+    lines.append(f"#[target_feature(enable = \"{feats}\")]")
+    lines.append(f"pub unsafe fn {name}({args}) -> {I['ty']} {{")
     lines += body
     lines.append("}")
     return "\n".join(lines) + "\n"
