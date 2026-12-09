@@ -309,10 +309,15 @@ def certify_kernel(op, timeout=180):
 
 
 def _render_group(group, fresh):
-    """Émet le remplacement LLVM vectoriel du groupe (lignes)."""
+    """Émet le remplacement LLVM vectoriel du groupe (lignes).
+
+    V24.1 — SSA : les deux `load <4 x i32>` (base %a et seconde base %b)
+    reçoivent des noms STRICTEMENT distincts (%{fresh}va / %{fresh}vb) ;
+    l'ancien nommage réutilisait %{fresh}vptr pour les deux charges,
+    invalide en LLVM SSA (défini deux fois)."""
     base, op = group["base"], group["op"]
     out = []
-    out.append(f"  %{fresh}vptr = load <4 x i32>, ptr {base}, align 16")
+    out.append(f"  %{fresh}va = load <4 x i32>, ptr {base}, align 16")
     if group["second"][0] == "splat":
         val = group["second"][1]
         fv = fresh
@@ -323,9 +328,9 @@ def _render_group(group, fresh):
     else:
         qb = group["second"][1]
         fq = fresh
-        out.append(f"  %{fq}vptr = load <4 x i32>, ptr {qb}, align 16")
-        rhs = f"%{fq}vptr"
-    out.append(f"  %{fresh}vr = {op} <4 x i32> %{fresh}vptr, {rhs}")
+        out.append(f"  %{fq}vb = load <4 x i32>, ptr {qb}, align 16")
+        rhs = f"%{fq}vb"
+    out.append(f"  %{fresh}vr = {op} <4 x i32> %{fresh}va, {rhs}")
     out.append(f"  store <4 x i32> %{fresh}vr, ptr {base}, align 16")
     return out
 
@@ -354,7 +359,7 @@ def vectorize_mem(text, certify=True, verbose=False):
             n += 1
             fresh = f"mv{n}"
             if all(f"{fresh}{s}" not in used for s in
-                   ("vptr", "s0", "vs", "vr")):
+                   ("va", "vb", "s0", "vs", "vr")):
                 break
         repl = _render_group(g, fresh)
         used.add(fresh)

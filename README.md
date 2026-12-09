@@ -75,6 +75,23 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
+- v24.1.0 (Solid Gold Edition): Colab-benchmark critical fixes — shared-DAG
+  Lean 4 proofs now emit `let`-bindings instead of exponentially duplicated
+  substitutions (`mul_315` `bv_decide` time collapses from ~71s to seconds),
+  SSA register-name collision fixed when SLP-fuses two distinct pointers
+  (`--vectorize-mem` now rewrites full `.ll` files, `define void` included),
+  and the fast `logic` proof path is extended from 128 to 256/512 bits
+  (differential check then direct Lean `bv_decide`, bypassing slow Bitwuzla
+  at wide widths). RAM/CPU unlock: `SEEN_BITS_MAX` raised 22→30 in the Rust
+  engine (`AtomicSeenTable` up to 1 billion slots ≈ 8 GB), seen-table size
+  now bounded by the node budget, and `--retry-noseen` allowed at high node
+  budgets. New hardware power profiles: `--profile {eco,balanced,max,extreme}`
+  with `--max-ram-mb/--node-budget/--smt-budget` overrides (dependency-free
+  hardware detection, translated telemetry). Optional Lean 4 formal goldmine:
+  `--lean-db` (strictly opt-in, default off) proposes canonical BitVec
+  identities from the Lean 4 stdlib / `lean-mlir` / *Hacker's Delight* —
+  candidates are never trusted, only re-verified by the full oracle chain;
+  `--sync-lean-db` imports external JSON packs on demand.
 - v24.0.0 (current): real hardware cost ranking via `llvm-mca`
   (`--mca-cpu`, fail-soft), vector widths 256 (AVX2) and 512 (AVX-512)
   proved by Lean 4 `BitVec 256/512` before any intrinsic is emitted
@@ -123,6 +140,10 @@ aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem
 aegis-bv --expr "(x * 73)" --consts 0,1,73 --mca-cpu native
 aegis-bv --expr "(x * 45)" --consts 0,1,45 --prove-all-widths --threads 4
+aegis-bv --expr "(x * 315)" --consts 0,1,315 --profile extreme
+aegis-bv --expr "(x + x) & 0xFF" --width 512 --profile max --max-ram-mb 2048
+aegis-bv --expr "(x ^ y) & 1" --consts 0,1 --lean-db
+aegis-bv --sync-lean-db lean_bitvec_db.json
 ```
 
 **Fast mode is the default**: the CLI runs `--fast` unless `--exhaustive` is
@@ -131,6 +152,25 @@ given. Fast mode stops Rust/SMT as soon as a strict gain is found at stage 0
 `--exhaustive` to force the complete search (Rust ∥ Bitwuzla even after a
 stage-0 gain). `--fast` is still accepted for backward compatibility and is
 mutually exclusive with `--exhaustive`.
+
+**Hardware power profiles (v24.1.0)**: `--profile {eco,balanced,max,extreme}`
+(default `balanced`) sizes threads, RAM cap, node budget, SMT budget and the
+Rust seen-table from dependency-free hardware detection
+(`os.cpu_count()` + `/proc/meminfo`). `extreme` additionally enables
+`AEGIS_KB`, `AEGIS_ENGINE_MULTIWIDTH` and `AEGIS_SIMD_SYNTH`. Fine-tune any
+profile with `--max-ram-mb <MB>` (node budget is re-scaled proportionally),
+`--node-budget` and `--smt-budget`; a translated hardware-telemetry line is
+printed before every optimization run.
+
+**Optional Lean 4 goldmine (`--lean-db`, v24.1.0)**: strictly opt-in (default
+off, or `AEGIS_LEAN_DB=1`). It only *proposes* canonical BitVec identities
+(avg_floor/avg_ceil, byte swaps, signed/unsigned min/max, abs, De Morgan,
+smears, mask/shift reductions — from Lean 4 stdlib, `lean-mlir` and
+*Hacker's Delight*) matched by O(1) canonical fingerprints, and only when the
+spec costs at least 4. A proposal is never trusted: it goes through the full
+fail-closed chain (differential check + Bitwuzla + Lean 4 `bv_decide` +
+`#print axioms`). Extend the catalog with `--sync-lean-db <pack.json>`
+(imports into `~/.cache/aegis-bv/`, or `AEGIS_LEAN_DB_PATH`).
 
 Useful flags: `--consts` (constant pool), `--free-consts K` (allow K SMT
 free constants — helps magic-number specs), `--sketch` (lock the e-graph

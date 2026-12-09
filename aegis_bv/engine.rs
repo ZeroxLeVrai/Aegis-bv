@@ -52,7 +52,11 @@ const MAX_DEPTH: usize = 10;
 const MAX_REG: usize = 96;
 const SIGN: u64 = 0x8000000000000000;
 const SEEN_BITS_MIN: usize = 10;
-const SEEN_BITS_MAX: usize = 22;
+// V24.1 : plafond relevé de 22 à 30 — AtomicSeenTable jusqu'à 1 milliard de
+// slots (8 Go de RAM) pour les profils max/extreme. La garde `need` ci-dessous
+// borne l'allocation à 2× le budget de nœuds : un petit budget n'alloue
+// JAMAIS la table complète.
+const SEEN_BITS_MAX: usize = 30;
 const MAX_PROBES: u32 = 64;
 const MAX_COST_CAP: usize = 250;
 const EMPTY: u64 = u64::MAX;
@@ -202,7 +206,10 @@ fn masked_eq16(a: &[u64; N_BASE_TESTS], b: &Vec64, demanded: u64) -> bool {
 
 fn seen_bits_for(budget: u64, override_bits: usize) -> usize {
     if override_bits > 0 { return override_bits.clamp(SEEN_BITS_MIN, SEEN_BITS_MAX); }
-    let need = budget.saturating_mul(2).max(1024);
+    // V24.1 : besoin = 2× le budget de nœuds — la table ne dépasse JAMAIS
+    // cette borne, donc une recherche à petit budget n'alloue pas des
+    // gigaoctets même avec SEEN_BITS_MAX = 30.
+    let need = budget.saturating_mul(2);
     let mut bits = SEEN_BITS_MIN;
     while bits < SEEN_BITS_MAX && ((1u64 << bits) < need) { bits += 1; }
     bits
@@ -1312,8 +1319,14 @@ fn main() {
 
     // Repli sans dédup : chemin exact, 15 opérateurs, sans tablebase ni orbites.
     // Ne consomme que le reliquat du budget global (jamais de budget frais).
+    // V24.1 : autorisé aussi à max_cost 5-6 quand le budget est élevé
+    // (>= 200M nœuds) — le plafond de coût seul ne protège plus rien face à
+    // un budget gigantesque, et le passage exact reste borné par gb.
     let mut exhaustive_pass_done = false;
-    if found.is_none() && (retry_noseen || dedup_prove) && max_cost <= 4 && !any_budget_hit {
+    if found.is_none() && (retry_noseen || dedup_prove)
+        && (max_cost <= 4
+            || (max_cost <= 6 && node_budget >= 200_000_000))
+        && !any_budget_hit {
         exhaustive_pass_done = true;
         let cfg_exact = Cfg { orbit: false, use_seen: false, ..cfg };
         let (f2, _hit2, d2) = run_levels(max_cost, &cfg_exact, &base_regs, &base_kz, &base_ko,

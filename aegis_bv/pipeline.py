@@ -65,7 +65,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
-             fast=False, mca_cpu=None):
+             fast=False, mca_cpu=None, use_lean_db=False):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -163,8 +163,25 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         log(f"étage constmul : coût {cost3}")
         candidates.append(("constmul", p3, c3, cost3))
 
+    # ── V24.1 : mine d'or formelle Lean 4 (STRICTEMENT opt-in) ──
+    # Propose UNIQUEMENT un candidat à l'étage "lean_db" ; il est ensuite
+    # intégralement re-vérifié par les oracles habituels (diff_check +
+    # Bitwuzla + Lean 4 bv_decide + #print axioms). Jamais de PROVED direct.
+    if use_lean_db and spec_cost >= 4:
+        try:
+            from lean_library import propose_lean_db
+            ldb = propose_lean_db(spec_prog, consts, n_inputs, width=width,
+                                  use_lean_db=True)
+            if ldb is not None and ldb[2] < spec_cost:
+                log(f"étage lean_db : coût {ldb[2]}")
+                candidates.append(("lean_db", ldb[0], ldb[1], ldb[2]))
+        except Exception:
+            pass  # étage optionnel : jamais d'impact sur les autres étages
+
     # V21.3 chantiers 10/11 : découverte lut3/SWAR opt-in (AEGIS_SIMD_SYNTH=1).
-    if os.environ.get("AEGIS_SIMD_SYNTH") == "1" and width == 128:
+    # V24.1 : chemin rapide SIMD étendu — garde `logic` valable en 128/256/512
+    # (diff_check puis preuve directe Lean 4 bv_decide, cf. boucle d'oracles).
+    if os.environ.get("AEGIS_SIMD_SYNTH") == "1" and width in (128, 256, 512):
         try:
             from lut3_synth import propose_lut3, propose_swar
             for _propose in (propose_lut3, propose_swar):
@@ -211,17 +228,27 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         log(f"esquisse SMT : {len(sketch)} instr. verrouillées (e-graph)")
 
     def rust_job():
+        # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
+        # même à max_cost 5-6 — le moteur Rust borne son passage exact au
+        # reliquat du budget global (jamais de dépassement).
         return engine.run_engine(
             spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
-            node_budget=node_budget, retry_noseen=(max_cost <= 4),
+            node_budget=node_budget,
+            retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
             timeout=engine_timeout, demanded=dem, threads=engine_threads,
             width=width)
 
     def smt_job(cap, budget):
-        return synthesize_with_consts(
-            spec_prog, consts, n_inputs, max_instrs=cap, time_budget=budget,
-            cost_cap=best_known, verbose=verbose, free_consts=free_consts,
-            width=width, sketch_prefix=sketch, demanded=dem)
+        # V24.1 : fail-soft — Bitwuzla absent (module non installé) n'est pas
+        # une erreur du pipeline : l'étage est simplement indisponible. Aucun
+        # candidat n'en sort, aucune preuve n'est affaiblie.
+        try:
+            return synthesize_with_consts(
+                spec_prog, consts, n_inputs, max_instrs=cap, time_budget=budget,
+                cost_cap=best_known, verbose=verbose, free_consts=free_consts,
+                width=width, sketch_prefix=sketch, demanded=dem)
+        except ImportError:
+            return (None, None, 0, "NO_SMT")
 
     def take_rust(res):
         prog_r, cost_r, rust_status = res

@@ -364,15 +364,36 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
     """Émission Lean d'un programme IR — chaîne d'expressions nommées.
     width=64 : sortie BYTE-IDENTIQUE à la V13 (compatibilité lean_sha du cache,
     vérifiée sur 9000 programmes aléatoires × 3 configs).
-    SIMD 128 : décomposition par tranches `BitVec.extractLsb'` + `++`."""
+    SIMD 128 : décomposition par tranches `BitVec.extractLsb'` + `++`.
+
+    V24.1 — DAG partagé : dès que len(prog) >= 3 et qu'un registre temporaire
+    est lu plus d'une fois, la substitution textuelle récursive duplique
+    exponentiellement les sous-expressions (bv_decide > 60 s sur mul_315).
+    On émet alors `let t0 := …; let t1 := …; <final>` : bv_decide déplie les
+    `let` locaux en linéaire, sans duplication. Les programmes SANS partage
+    gardent une sortie inchangée (compatibilité lean_sha des caches/tests).
+    """
     cfg = cfg or DEFAULT_LEAN_CONFIG
     mask = mask_for(width)
     sign_lit = f"({sign_for(width)} : BitVec {width})"
+    n_base = 1 + (1 if n_inputs == 2 else 0) + len(consts)
+    reads = [0] * (n_base + len(prog))
+    for inst in prog:
+        op = inst[0]
+        deps = [inst[1], inst[2]]
+        if op == SELECT or (op in EXT_ARITY and EXT_ARITY[op] == 3):
+            deps.append(inst[3])
+        for d in deps:
+            if d >= n_base:
+                reads[d] += 1
+    shared = (len(prog) >= 3
+              and any(reads[n_base + i] > 1 for i in range(len(prog))))
     names = ["x"]
     if n_inputs == 2:
         names.append("y")
     for c in consts:
         names.append(f"({c & mask} : BitVec {width})")
+    exprs = []
     for inst in prog:
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
         a, b = names[r1], names[r2]
@@ -439,8 +460,16 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
             sym = {"add": "+", "sub": "-", "mul": "*", "xor": "^^^",
                    "and": "&&&", "or": "|||"}[op]
             e = f"({a} {sym} {b})"
-        names.append(e)
-    return names[-1]
+        if shared:
+            names.append(f"t{len(exprs)}")
+        else:
+            names.append(e)
+        exprs.append(e)
+    if not shared:
+        return names[-1]
+    lets = " ".join(f"let {names[n_base + i]} := {exprs[i]};"
+                    for i in range(len(exprs) - 1))
+    return f"{lets} {exprs[-1]}" if lets else exprs[-1]
 
 
 # ── Known-Bits (style souper) : propagation à travers un programme ──
