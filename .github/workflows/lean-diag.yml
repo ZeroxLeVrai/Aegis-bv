@@ -59,10 +59,10 @@ jobs:
           L.append(lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n")
           L.append(defs("t7", [("udiv", 0, 1, 0, 0)], [7]))
           L.append(thm("hT1_7", "%s <= x.toNat" % c))
-          L.append(thm("hst2_7", "(%d - %s + x.toNat) %% %d = x.toNat - %s" % (W, c, W, c))
-          L.append(thm("hT2_7", "%s + ((x.toNat - %s) / 2) < %d" % (c, c, W))
-          L.append(thm("hst3_7", "(%s + ((x.toNat - %s) / 2)) %% %d = %s + ((x.toNat - %s) / 2)" % (c, c, W, c, c))
-          L.append(thm("hQ7", "(%s + ((x.toNat - %s) / 2)) / 4 = x.toNat / 7" % (c, c))
+          L.append(thm("hst2_7", "(%d - %s + x.toNat) %% %d = x.toNat - %s" % (W, c, W, c)))
+          L.append(thm("hT2_7", "%s + ((x.toNat - %s) / 2) < %d" % (c, c, W)))
+          L.append(thm("hst3_7", "(%s + ((x.toNat - %s) / 2)) %% %d = %s + ((x.toNat - %s) / 2)" % (c, c, W, c, c)))
+          L.append(thm("hQ7", "(%s + ((x.toNat - %s) / 2)) / 4 = x.toNat / 7" % (c, c)))
           tac = ["theorem t7 (x : BitVec 64) : t7_cand x = t7_targ x := by",
                 "  apply BitVec.eq_of_toNat_eq",
                 "  simp only [t7_cand, t7_targ, %s]" % SIMP,
