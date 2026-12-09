@@ -32,10 +32,10 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 11 — 8 cas réels (strips rw sur le but)
+      - name: Passe 12 — 8 cas réels (strips rw sur le but)
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag11
+          mkdir -p /tmp/diag12
           python3 - <<'PYEOF'
           import os, sys
           sys.path.insert(0, "aegis_bv")
@@ -60,20 +60,20 @@ jobs:
               facts = const_div.lean_nat_facts(spec, consts, 1, 64)
               code = lj.build_lean(name, targ, cand, 1, width=64,
                                    nat_facts=facts)
-              with open(f"/tmp/diag11/{name}.lean", "w") as f:
+              with open(f"/tmp/diag12/{name}.lean", "w") as f:
                   f.write(code)
           PYEOF
           fail=0
-          for f in /tmp/diag11/*.lean; do
+          for f in /tmp/diag12/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag11/$(basename $f).out 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag12/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
               fail=1
               echo "---- erreurs ----"
-              grep -E "error" -A 14 /tmp/diag11/$(basename $f).out | head -80
+              grep -E "error" -A 14 /tmp/diag12/$(basename $f).out | head -80
             fi
           done
           exit $fail

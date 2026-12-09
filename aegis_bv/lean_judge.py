@@ -131,16 +131,21 @@ def _auto_strips(cand_nat):
 
 
 def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts):
+    block = [f"  have hlt : x.toNat < 2 ^ {width} := x.isLt"]
+    if arity == 2:
+        block.append(f"  have hlt2 : y.toNat < 2 ^ {width} := y.isLt")
+    block.extend(_auto_strips(cand_nat))
+    block.extend("  " + ln for fact in (nat_facts or [])
+                 for ln in fact.splitlines())
+    block.append("  try omega")
     lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
              "  apply BitVec.eq_of_toNat_eq",
              f"  simp only [{name}_cand, {name}_targ, {_NAT_SIMP}]",
-             f"  have hlt : x.toNat < 2 ^ {width} := x.isLt"]
-    if arity == 2:
-        lines.append(f"  have hlt2 : y.toNat < 2 ^ {width} := y.isLt")
-    lines.extend(_auto_strips(cand_nat))
-    lines.extend("  " + ln for fact in (nat_facts or [])
-                 for ln in fact.splitlines())
-    lines.append("  try omega")
+             # all_goals : simp peut clore le but seul (x/8 → x >>> 3) — un
+             # `have` hors but leverait « No goals » (diag passe 11, div8).
+             "  all_goals"]
+    lines.extend("  " + ln if i == 0 else "  " + ln
+                 for i, ln in enumerate(block))
     return "\n".join(lines) + "\n"
 
 
@@ -160,6 +165,9 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                        nat_facts)
+        return (LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n"
+                + d_targ + "\n" + d_cand + "\n" + thm
+                + f"\n#print axioms {name}\n")
     else:
         d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
@@ -214,7 +222,8 @@ def build_suite(entries, width=64, boost=False):
             targ_n, cand_n = _natize(targ), _natize(cand)
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                            facts)
-            out.append(f"\n-- {name}  [{comment}]\n"
+            out.append(f"\nset_option maxRecDepth 200000\n"
+                       f"-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"
                        + thm +
