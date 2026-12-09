@@ -18,7 +18,10 @@ def add_location_constraints(ctx, m, n_base, K, op_sels, r1_sels, r2_sels,
     """
     if m <= 1:
         return []
-    bits = max(1, (m - 1).bit_length())
+    # V22.2 : m.bit_length() (et non (m-1).bit_length()) — avec m == 2,
+    # l'ancien encodage produisait des valeurs L sur 1 bit et Bitwuzla
+    # rejetait `value '2' does not fit into a bit-vector of size '1'`.
+    bits = max(1, m.bit_length())
     L = [ctx.tm.mk_const(ctx.tm.mk_bv_sort(bits), f"L_{i}") for i in range(m)]
 
     def lt(a, b):

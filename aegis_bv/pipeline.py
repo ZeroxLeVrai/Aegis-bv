@@ -79,6 +79,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     spec_latency = prog_latency(spec_prog, consts, n_inputs, width)
     fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
 
+    # V22.2 : suivi des étages pour le diagnostiqueur d'échec (diagnose.py).
+    # Aucun effet sur la recherche : simple observation, consommée par
+    # diagnose_failure() dans fail() — le statut FAILED reste FAILED.
+    stage_stats = {"rust_status": None, "smt_status": None,
+                   "fast_skipped": False, "sketch": bool(use_sketch),
+                   "max_cost": max_cost, "node_budget": node_budget,
+                   "engine_timeout": engine_timeout,
+                   "smt_time_budget": smt_time_budget}
+
     def log(msg):
         if verbose:
             print(f"    {msg}")
@@ -86,11 +95,20 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     def fail(reason=None):
         if reason:
             log(reason)
-        return {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
-                "stage": None, "prog": None, "consts": None, "lean": None,
-                "lean_s": 0.0, "latency": None, "spec_latency": spec_latency,
-                "width": width,
-                "seconds": round(time.time() - t0, 1)}
+        res = {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
+               "stage": None, "prog": None, "consts": None, "lean": None,
+               "lean_s": 0.0, "latency": None, "spec_latency": spec_latency,
+               "width": width,
+               "seconds": round(time.time() - t0, 1)}
+        # V22.2 : diagnostic actionnable (ne change JAMAIS le statut).
+        try:
+            from diagnose import diagnose_failure
+            res["diagnosis"] = diagnose_failure(
+                spec_prog, consts, n_inputs, width, max_cost, free_consts,
+                stage_stats)
+        except Exception:
+            pass
+        return res
 
     if width not in (8, 16, 32, 64, 128):
         return fail(f"largeur non supportée : {width}")
@@ -144,7 +162,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     # V21.3 chantiers 10/11 : découverte lut3/SWAR opt-in (AEGIS_SIMD_SYNTH=1).
     if os.environ.get("AEGIS_SIMD_SYNTH") == "1" and width == 128:
-        import os as _osl
         try:
             from lut3_synth import propose_lut3, propose_swar
             for _propose in (propose_lut3, propose_swar):
@@ -168,6 +185,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         log("mode --fast : gain strict à l'étage 0 — Rust/SMT sautés")
         rust_cap = 0
         smt_cap = 0
+        stage_stats["fast_skipped"] = True
     # V21.2b : chemin Rust multi-largeur opt-in (64 bits reste sur V20).
     import os as _osw
     _mw = _osw.environ.get("AEGIS_ENGINE_MULTIWIDTH") == "1"
@@ -204,6 +222,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     def take_rust(res):
         prog_r, cost_r, rust_status = res
+        stage_stats["rust_status"] = rust_status
         if prog_r is not None:
             log(f"étage rust : coût {cost_r}")
             candidates.append(("rust", prog_r, list(consts), cost_r))
@@ -212,6 +231,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     def take_smt(res):
         prog_s, consts_s, cost_s, smt_status = res
+        stage_stats["smt_status"] = smt_status
         if prog_s is not None and cost_s < spec_cost:
             log(f"étage bitwuzla : coût {cost_s}")
             candidates.append(("bitwuzla", prog_s, consts_s, cost_s))

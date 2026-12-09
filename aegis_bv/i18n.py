@@ -146,7 +146,11 @@ def set_lang(lang, persist=False):
 
 
 def select_language_interactive():
-    """Sélection de langue au démarrage (voir la docstring du module)."""
+    """Sélection de langue au démarrage (voir la docstring du module).
+
+    Encadré interactif : 62 caractères intérieurs, padding appliqué AVANT
+    toute couleur ANSI (aucune couleur ici — le box reste aligné partout).
+    """
     env = os.environ.get("AEGIS_LANG", "").strip().lower()
     if env in SUPPORTED_LANGS:
         return set_lang(env)
@@ -163,11 +167,19 @@ def select_language_interactive():
     except Exception:
         tty = False
     if tty:
-        print("Select language / Choisissez votre langue :")
-        print("  1) English (default)")
-        print("  2) Français")
+        _W = 62
+
+        def _row(s):
+            return "║" + (" " + s).ljust(_W) + "║"
+
+        print("╔" + "═" * _W + "╗")
+        print(_row("Aegis-bv — Language Selection / Choix de la langue"))
+        print("╠" + "═" * _W + "╣")
+        print(_row("[1]  English  (default)"))
+        print(_row("[2]  Français"))
+        print("╚" + "═" * _W + "╝")
         try:
-            choice = input("Choice [1/2]: ").strip().lower()
+            choice = input("  Choice / Choix [1/2] : ").strip().lower()
         except (EOFError, OSError):
             choice = ""
         lang = "fr" if choice == "2" else "en"

@@ -282,10 +282,13 @@ def main(argv=None):
     ap.add_argument("--sketch", action="store_true",
                     help="B3 : verrouiller le candidat e-graph comme esquisse SMT")
     ap.add_argument("--fast", action="store_true",
-                    help="V21.1 : sauter Rust/SMT dès qu'un gain strict est "
-                         "trouvé à l'étage 0 (preuve inchangée)")
+                    help="V22.2 : mode rapide (DÉFAUT, accepté pour "
+                         "rétrocompatibilité) — sauter Rust/SMT dès qu'un "
+                         "gain strict est trouvé à l'étage 0 (preuve "
+                         "inchangée)")
     ap.add_argument("--exhaustive", action="store_true",
-                    help="forcer la recherche complète (défaut ; exclusif de --fast)")
+                    help="forcer la recherche complète (Rust ∥ Bitwuzla "
+                         "même après un gain d'étage 0 ; exclusif de --fast)")
     ap.add_argument("--emit-simd-c", default=None, metavar="CHEMIN")
     ap.add_argument("--emit-simd-rust", default=None, metavar="CHEMIN")
     ap.add_argument("--prove-optimal", action="store_true",
@@ -378,7 +381,8 @@ def main(argv=None):
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
-                   race=not args.no_race, use_sketch=args.sketch, fast=args.fast)
+                   race=not args.no_race, use_sketch=args.sketch,
+                   fast=(not args.exhaustive))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
@@ -389,6 +393,13 @@ def main(argv=None):
     elif res["status"] == "FAILED":
         print(tr("cli.failed_note1"))
         print(tr("cli.failed_note2"))
+        # V22.2 : diagnostic actionnable (n'affaiblit jamais le statut).
+        diag = res.get("diagnosis") or {}
+        if diag.get("code"):
+            print(tr("diagnose.header", code=diag["code"]))
+            print(tr(diag["hint_key"], **diag.get("params", {})))
+            if diag.get("suggestion"):
+                print(tr("diagnose.suggestion_cmd", cmd=diag["suggestion"]))
     print(tr("cli.time_line", s=res["seconds"]))
     if res["status"] not in ("PROVED", "CACHED", "CANDIDATE") or res["prog"] is None:
         print(tr("cli.no_artifact", status=res["status"]))

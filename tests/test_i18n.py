@@ -178,6 +178,59 @@ class TestDownload(I18nCase):
         self.assertIn("Aegis-bv", i18n.tr("boot.banner"))
 
 
+class TestLanguageBoxFormat(I18nCase):
+    """V22.2 : encadré de sélection exactement aligné — 62 caractères
+    intérieurs (64 avec les bordures), padding AVANT toute couleur ANSI."""
+
+    def test_box_exact_alignment(self):
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf), \
+                mock.patch.object(sys, "stdin", FakeTty("1\n")):
+            i18n.select_language_interactive()
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 7)  # 6 lignes d'encadré + prompt
+        box = lines[:6]
+        self.assertEqual(box[0][0], "╔")
+        self.assertEqual(box[0][-1], "╗")
+        self.assertEqual(box[2][0], "╠")
+        self.assertEqual(box[2][-1], "╣")
+        self.assertEqual(box[5][0], "╚")
+        self.assertEqual(box[5][-1], "╝")
+        # 62 caractères intérieurs sur les séparateurs, 64 sur le total
+        for row in (box[0], box[2], box[5]):
+            self.assertEqual(len(row), 64)
+            self.assertEqual(set(row[1:-1]), {"═"})
+        for row in (box[1], box[3], box[4]):
+            self.assertEqual(len(row), 64)
+            self.assertTrue(row.startswith("║ "))
+            self.assertTrue(row.endswith(" ║"))
+        self.assertIn("Aegis-bv — Language Selection / Choix de la langue",
+                      box[1])
+        self.assertIn("[1]  English  (default)", box[3])
+        self.assertIn("[2]  Français", box[4])
+        self.assertEqual(lines[6], "  Choice / Choix [1/2] : ")
+
+    def test_boot_box_identical(self):
+        """Le mini-i18n de boot.py embarque le MÊME encadré (62 intérieur)."""
+        import boot
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf), \
+                mock.patch.object(sys, "stdin", FakeTty("1\n")), \
+                mock.patch.dict(os.environ, {"AEGIS_LANG": ""}), \
+                mock.patch.object(os.path, "expanduser",
+                                  return_value=os.path.join(self.tmp, "home")):
+            lang = boot._mini_select()
+        self.assertEqual(lang, "en")
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 7)  # 6 lignes d'encadré + prompt
+        for row in lines[:6]:
+            self.assertEqual(len(row), 64)
+        self.assertEqual(lines[6], "  Choice / Choix [1/2] : ")
+        self.assertIn("Language Selection / Choix de la langue", lines[1])
+        self.assertIn("[1]  English  (default)", lines[3])
+        self.assertIn("[2]  Français", lines[4])
+
+
 class TestHotToggle(I18nCase):
     def test_toggle_switches_texts_and_persists(self):
         i18n.set_lang("en")

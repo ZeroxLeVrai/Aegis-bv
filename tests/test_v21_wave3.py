@@ -188,5 +188,44 @@ class TestLlvmFlags(unittest.TestCase):
         self.assertEqual(n, 0)
 
 
+class TestLut3MultiStatementTree(unittest.TestCase):
+    """V22.2 — propose_lut3 compresse les arbres multi-instructions : les
+    registres TEMPORAIRES (r >= n_base) ne comptent plus comme feuilles."""
+
+    def _pts(self, n=32, seed=42):
+        rng = random.Random(seed)
+        return [(rng.getrandbits(128), rng.getrandbits(128),
+                 rng.getrandbits(128)) for _ in range(n)]
+
+    def test_tree_with_temporary_compresses_to_lut3(self):
+        from lut3_synth import propose_lut3
+        consts = [0, 1]
+        n_base = 3 + len(consts)
+        # (x & y) ^ z : deux instructions, feuilles de base {0, 1, 2} et un
+        # temporaire (ancien code : 4 feuilles -> rejet ; nouveau : cost 1).
+        spec = [("and", 0, 1, 0, 0), ("xor", n_base, 2, 0, 0)]
+        res = propose_lut3(spec, consts, 3, width=128)
+        self.assertIsNotNone(res)
+        prog, c2, cost = res
+        self.assertEqual(cost, 1)
+        self.assertEqual(len(prog), 1)
+        self.assertEqual(prog, [("lut3", 0, 1, 2, 106)])  # (x&y)^z
+        pts = self._pts()
+        self.assertEqual(prog_on_tests(prog, c2, 3, pts, 128),
+                         prog_on_tests(spec, consts, 3, pts, 128))
+
+    def test_two_leaf_tree_still_rejected(self):
+        from lut3_synth import propose_lut3
+        spec = [("and", 0, 1, 0, 0)]
+        self.assertIsNone(propose_lut3(spec, [0, 1], 2, width=128))
+
+    def test_four_leaf_tree_still_rejected(self):
+        from lut3_synth import propose_lut3
+        n_base = 4 + 2
+        spec = [("and", 0, 1, 0, 0), ("or", 2, 3, 0, 0),
+                ("xor", n_base, n_base + 1, 0, 0)]
+        self.assertIsNone(propose_lut3(spec, [0, 1], 4, width=128))
+
+
 if __name__ == "__main__":
     unittest.main()

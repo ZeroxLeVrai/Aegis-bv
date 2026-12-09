@@ -40,14 +40,19 @@ _BITWISE = ("and", "or", "xor")
 
 
 def propose_lut3(spec_prog, consts, n_inputs, width=128):
-    """Compresse un arbre bit-à-bit à ≤3 feuilles de BASE en une lut3."""
+    """Compresse un arbre bit-à-bit à ≤3 feuilles de BASE en une lut3.
+
+    V22.2 : les registres TEMPORAIRES (r ≥ n_base) ne comptent plus comme
+    feuilles — un arbre multi-instructions (x&y)^c, etc. est compressé en
+    une seule lut3 de coût 1 au lieu d'être rejeté.
+    """
     if width != 128 or not spec_prog:
         return None
     if any(p[0] not in _BITWISE for p in spec_prog):
         return None
     n_base = n_inputs + len(consts)
-    leaves = sorted({r for p in spec_prog for r in _operands(p)})
-    if len(leaves) != 3 or any(r >= n_base for r in leaves):
+    leaves = sorted({r for p in spec_prog for r in _operands(p) if r < n_base})
+    if len(leaves) != 3:
         return None
     m = (1 << width) - 1
     pat = [0, 0, 0]

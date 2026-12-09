@@ -6,43 +6,83 @@ English | [Français](README.fr.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
 
-Aegis-bv is a superoptimizer for bitvector programs, in the spirit of
-[Souper](https://github.com/google/souper),
+Aegis-bv is a multi-width bitvector superoptimizer (8/16/32/64/128 bits) in
+the spirit of [Souper](https://github.com/google/souper),
 [Minotaur](https://github.com/minotaur-toolkit/minotaur) and
 [Alive2](https://github.com/AliveToolkit/alive2). Given a specification, it
-discovers a cheaper equivalent program from scratch and certifies the
+discovers a cheaper equivalent program from scratch (CEGIS) and certifies the
 equivalence with Lean 4 `bv_decide`, followed by a `#print axioms` audit on a
 strict whitelist. No Mathlib, no `sorry`.
 
-Widths: 8, 16, 32, 64 and 128 bits.
+## Architecture
 
-## What is proved — and what is not
-
-1. **Candidate found** — bounded search. *Nothing is proved at this stage.*
-2. **Equivalence proved** — Bitwuzla (UNSAT) then Lean 4 `bv_decide`, for
-   ALL inputs of the chosen width. `--demanded` never weakens the proof
-   (sound known-bits guard on both sides).
-3. **Minimality** — NOT established in general (budgets/timeouts).
-   `--prove-optimal` reports optimality **scoped to the explored space**
-   (`PROVED_OPTIMAL_IN_SPACE`), never an absolute claim.
-
-Cost model: `Mul=5`, everything else `1` — an ABSTRACT model, not CPU cycles.
-
-## Pipeline
-
+- **Frontend**: CLI expressions, LLVM IR (`--ll`), WAT (`--wat`); supported
+  widths 8, 16, 32, 64 and 128 bits.
 - **E-graph** (egg-style): sound Hacker's Delight identities, learned rules,
-  known-bits analysis; extraction with DAG-cost sharing.
-- **Rust engine** (`-O3 + LTO fat + panic=abort`): 16-lane L1 evaluation
-  first, dead-register cuts, canonical ordering, sound neutral/absorbing
-  rewrites, extended cancels, lock-free shared dedup table, multi-width
-  word engines (8/16/32/128), native const-mul chains.
+  known-bits analysis; extraction with DAG-cost sharing (each child e-class
+  counted once).
+- **Rust engine** (`-O3 + LTO fat + panic=abort`, no Cargo): 16-lane L1
+  evaluation first, dead-register cuts, canonical ordering, sound
+  neutral/absorbing rewrites, extended cancels, lock-free shared dedup
+  table, multi-width word engines (8/16/32/128), native const-mul chains.
 - **SMT**: Bitwuzla QF_BV symbolic equivalence, strict free-magic-constant
-  ordering, watchdog with persistent worker.
+  ordering, watchdog with persistent worker, optional location encoding
+  (`AEGIS_SMT_LOC=1`).
+- **Discovery stages**: e-graph candidates, Rust enumeration ∥ Bitwuzla
+  CEGIS (race, disable with `--no-race`), const-mul chains, `lut3` and
+  SWAR→SIMD proposals.
 - **Lean 4 judge**: `bv_decide` theorems, batch proving with bisectional
   portable fallback, conditional theorems (`nsw`/`nuw`/`exact`, "diamonds")
   under `--ll-flags`.
+- **Failure diagnosician** (`diagnose.py`): every `FAILED` run reports an
+  actionable machine code (`TRIVIAL_COST`, `PROVED_UNSAT_IN_SPACE`,
+  `MISSING_MAGIC_CONST`, `BUDGET_OR_TIMEOUT` or none) plus a suggested CLI
+  fix — it never changes the status and never claims optimality.
+- **Exports**: fail-closed C99 / Rust / SIMD (`vadd32`-style) emit, refused
+  unless the result is fully proved.
 
-## Install
+## Comparison
+
+Feature comparison only; benchmarks with identical inputs/budgets are a
+separate protocol, and no superiority claim is made here.
+
+| Aspect            | Aegis-bv                         | Minotaur                          | Souper                    |
+|-------------------|----------------------------------|-----------------------------------|---------------------------|
+| Domain            | BitVec (exprs / LLVM IR / WAT)   | LLVM IR                           | LLVM IR (instcombine)     |
+| Widths            | 8/16/32/64/128                   | via LLVM types                    | iN words                  |
+| Search            | E-graph + Rust ∥ SMT CEGIS       | E-graph + enumerative             | SMT-based enumeration     |
+| Solver            | Bitwuzla (QF_BV)                 | Z3                                | SMT (Z3)                  |
+| Final certificate | Lean 4 `bv_decide` + axioms audit | Alive2 fixpoint checks           | none (per-inst checks)    |
+| SIMD-specific ops | `vadd32`, `lut3`, SWAR proposals | —                                 | —                         |
+| Conditional flags | `nsw`/`nuw`/`exact` hypotheses   | via Alive2                        | nsw/nuw                   |
+| Interface         | CLI + interactive menu (EN/FR)   | pass + toolkit                    | pass + tool               |
+
+## Key Advantages
+
+- **End-to-end certificate**: a candidate is only reported after Lean 4
+  `bv_decide` proves equivalence for ALL inputs of the width, with an
+  explicit `#print axioms` whitelist audit (no Mathlib, no `sorry`).
+- **Honest statuses**: `PROVED`, `CANDIDATE`, `FAILED`,
+  `PROVED_OPTIMAL_IN_SPACE`, … — minimality is never claimed in general;
+  `--prove-optimal` scopes optimality to the explored space only.
+- **Multi-width by construction**: the same pipeline runs on 8-bit through
+  128-bit words, including SIMD-width 128 operations.
+- **Actionable failures**: every `FAILED` run comes with a diagnosis code
+  and a concrete next command instead of a bare error.
+- **Bilingual UI**: English/French selection at boot (`--lang`, menu option
+  `L`, on-demand download of a single `locales/<lang>/strings.json`); machine
+  statuses, JSON keys and Lean code are never translated.
+
+## Roadmap
+
+- v22.2.0 (current): benchmark-driven critical fixes (`lut3` multi-statement
+  trees, SMT location encoding at `m=2`), `--fast` by default in the UI,
+  actionable failure diagnosician, polished bilingual language box.
+- Next: comparative benchmark protocol with identical inputs/budgets vs
+  Souper/Minotaur, adaptive CEGIS with counterexample bank growth, LRAT
+  certificate checker integration, SIMD lifting coverage.
+
+## Installation
 
 ```bash
 pip install -e .            # aegis_bv package + entry points
@@ -56,19 +96,58 @@ only downloads the selected `locales/<lang>/strings.json` file on demand.
 Machine statuses (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`,
 `BUDGET_EXHAUSTED`, …), JSON keys and emitted Lean code are never translated.
 
+## Usage
+
+```bash
+aegis-bv --expr "(x ^ y) & 1" --consts 0,1
+aegis-bv --spec spec.txt --width 32 --max-cost 5
+aegis-bv --ll input.ll --ll-flags
+aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
+aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
+```
+
+**Fast mode is the default**: the CLI runs `--fast` unless `--exhaustive` is
+given. Fast mode stops Rust/SMT as soon as a strict gain is found at stage 0
+(the proof chain is unchanged — the gain is still fully re-proved). Pass
+`--exhaustive` to force the complete search (Rust ∥ Bitwuzla even after a
+stage-0 gain). `--fast` is still accepted for backward compatibility and is
+mutually exclusive with `--exhaustive`.
+
+Useful flags: `--consts` (constant pool), `--free-consts K` (allow K SMT
+free constants — helps magic-number specs), `--sketch` (lock the e-graph
+candidate as SMT sketch), `--demanded` (known-bits demand, never weakens
+the proof), `--emit-c/--emit-rust/--emit-simd-c/--emit-simd-rust`
+(fail-closed exports), `--json` (machine-readable output, includes the
+`diagnosis` dict on failure), `--lang {en,fr}`.
+
 ## One-command try (Colab)
 
 ```python
 !curl -fsSL -o /tmp/boot.py https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/boot.py && python /tmp/boot.py
 ```
 
-## Oracles
+## Exit Codes
 
-1. Differential testing (base + random + counterexamples).
-2. Bitwuzla QF_BV symbolic equivalence — UNSAT = proof.
-3. Lean 4 `bv_decide` — theorem + `#print axioms` audit.
+| Code | Meaning                                                          |
+|------|------------------------------------------------------------------|
+| 0    | artifact written and re-verified                                 |
+| 2    | failure — does NOT prove optimality; a `diagnosis` dict is reported |
+| 3    | cost mismatch                                                    |
+| 4    | Lean re-verification failed                                      |
 
-CLI return codes: `0` artifact written and re-verified; `2` failure (does NOT
-prove optimality); `3` cost mismatch; `4` Lean re-verification failed.
+## References
+
+- [google/souper](https://github.com/google/souper) — superoptimizer for
+  LLVM IR.
+- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
+  e-graph based superoptimizer.
+- [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — automatic
+  translation validation for LLVM.
+- [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — SMT solver for
+  fixed-size bit-vectors.
+- [egg-tng/egg](https://github.com/egg-tng/egg) — e-graphs / equality
+  saturation.
+- [lean-lang/lean4](https://github.com/lean-lang/lean4) — Lean 4 theorem
+  prover (`bv_decide`).
 
 See [`aegis_bv/README.md`](aegis_bv/README.md) for the full architecture.

@@ -187,5 +187,12 @@
   "cli.scan_fallback_ok": "portable fallback",
   "cli.scan_how_batch": "batch",
   "cli.scan_how_batch_fallback": "batch + fallback",
-  "menu.about_text": "\nThe project is a SUPEROPTIMIZER: you give it a function, it finds the\ncheapest bit-level program that computes exactly the same result.\n\nCertification chain — a candidate is NEVER taken on trust:\n  1. Differential testing : 256 random inputs + edge cases.\n  2. Bitwuzla (SMT QF_BV) : SYMBOLIC equivalence — unsat = proof.\n  3. Lean 4 bv_decide     : theorem checked by the Lean kernel, with a\n     `#print axioms` audit (strict whitelist, zero Mathlib, zero sorry).\n\nStages: e-graph (egg) + learned rules; Rust -O3+LTO engine (known-bits,\nexact cuts, lock-free dedup table); Bitwuzla SMT (magic constants).\n\nReferences: google/souper, egraphs-good/egg, AliveToolkit/alive2,\nbitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.\n"
+  "menu.about_text": "\nThe project is a SUPEROPTIMIZER: you give it a function, it finds the\ncheapest bit-level program that computes exactly the same result.\n\nCertification chain — a candidate is NEVER taken on trust:\n  1. Differential testing : 256 random inputs + edge cases.\n  2. Bitwuzla (SMT QF_BV) : SYMBOLIC equivalence — unsat = proof.\n  3. Lean 4 bv_decide     : theorem checked by the Lean kernel, with a\n     `#print axioms` audit (strict whitelist, zero Mathlib, zero sorry).\n\nStages: e-graph (egg) + learned rules; Rust -O3+LTO engine (known-bits,\nexact cuts, lock-free dedup table); Bitwuzla SMT (magic constants).\n\nReferences: google/souper, egraphs-good/egg, AliveToolkit/alive2,\nbitwuzla/bitwuzla, bytecodealliance/wasmtime, leanprover/lean4.\n",
+  "menu.mode1_fast_note": "  Fast mode by default (--fast): Rust/SMT skipped as soon as a strict gain is found at stage 0 (proof unchanged). Full search: --exhaustive on the CLI.",
+  "diagnose.header": "\n  ⚑ diagnosis ({code}):",
+  "diagnose.trivial_cost": "  the spec already costs ≤ 1 (a single unit-cost instruction) — minimal cost reached, nothing cheaper can exist.",
+  "diagnose.proved_unsat_in_space": "  the whole space < spec cost was EXHAUSTED (Rust/Bitwuzla, no timeout): mathematically impossible with the current constants and operators — a different constant set may still work.",
+  "diagnose.missing_magic_const": "  the spec depends on a non-trivial constant and --free-consts = 0: SMT synthesis cannot invent the required magic constant.",
+  "diagnose.budget_or_timeout": "  node budget or timeout reached — search INCOMPLETE (this is NOT a proof of impossibility). Raising --max-cost or the budget may suffice.",
+  "diagnose.suggestion_cmd": "  ↳ try: {cmd}"
 }
