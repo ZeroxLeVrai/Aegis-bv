@@ -32,18 +32,20 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 22 - pont hin + hcl (urem simple), 8 cas + sondes"
+      - name: "Passe 23 - toNat_mul tueur ? have explicite + sondes"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag22
-          cat > /tmp/diag22/gen.py <<'PYEOF'
+          mkdir -p /tmp/diag23
+          cat > /tmp/diag23/gen.py <<'PYEOF'
           
           import sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
           
+          M = 14757395258967641293
           W = 18446744073709551616
+          C = W - 10
           head = "\n".join([
               "import Std.Tactic.BVDecide",
               "set_option maxHeartbeats 4000000",
@@ -51,40 +53,80 @@ jobs:
               "set_option linter.unusedVariables false",
               "",
           ])
+          Q = "(BitVec.ofNat 64 (x.toNat * (BitVec.ofNat 64 %d).toNat / %d)) >>> 3" % (M, W)
           
-          # p1a : urem10, facts=None (verdict terme simp + strips auto)
           spec = [("urem", 0, 1, 0, 0)]
           res = const_div.synthesize(spec, [10], 1, width=64)
           targ = prog_to_lean(spec, [10], 1, None, 64)
           cand = prog_to_lean(res[0], res[1], 1, None, 64)
-          code = lj.build_lean("p1a", targ, cand, 1, width=64, nat_facts=None)
-          code = code.replace("theorem p1a ", "theorem p1a_nofacts ")
-          code = code.replace("#print axioms p1a", "#print axioms p1a_nofacts")
-          open("/tmp/diag22/p1a_nofacts.lean", "w").write(code)
           
-          # p5 : hcl standalone
+          # p8a : add seul (sans mul) — verdict congruence toNat_add
+          cand_add = "(x + %s)" % Q
+          code = lj.build_lean("p8a", targ, cand_add, 1, width=64, nat_facts=None)
+          code = code.replace("theorem p8a ", "theorem p8a_addonly ")
+          code = code.replace("#print axioms p8a", "#print axioms p8a_addonly")
+          open("/tmp/diag23/p8a_addonly.lean", "w").write(code)
+          
+          # p8b : mul seul (sans add) — verdict congruence toNat_mul
+          cand_mul = "(%s * (BitVec.ofNat 64 %d))" % (Q, C)
+          code = lj.build_lean("p8b", targ, cand_mul, 1, width=64, nat_facts=None)
+          code = code.replace("theorem p8b ", "theorem p8b_mulonly ")
+          code = code.replace("#print axioms p8b", "#print axioms p8b_mulonly")
+          open("/tmp/diag23/p8b_mulonly.lean", "w").write(code)
+          
+          # p9 : contournement — toNat_mul exclu du simp, have explicite
+          L = []
+          L.append("def p9_cand (x : BitVec 64) : BitVec 64 := (x + %s * (BitVec.ofNat 64 %d))" % (Q, C))
+          L.append("def p9_targ (x : BitVec 64) : BitVec 64 := (x % (BitVec.ofNat 64 10))")
+          L.append("theorem p9 (x : BitVec 64) : p9_cand x = p9_targ x := by")
+          L.append("  apply BitVec.eq_of_toNat_eq")
+          L.append("  simp only [p9_cand, p9_targ, BitVec.toNat_add, BitVec.toNat_umod,"
+                   " BitVec.toNat_udiv, BitVec.toNat_sub, BitVec.toNat_or,"
+                   " BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat,"
+                   " Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, Nat.or_self]")
+          L.append("  have hmul : ((%s) * (BitVec.ofNat 64 %d)).toNat" % (Q, C))
+          L.append("      = ((x.toNat * %d / %d %% %d) / 8 * %d) %% %d :=" % (M, W, W, C, W))
+          L.append("    BitVec.toNat_mul _ _")
+          L.append("  rw [hmul]")
+          L.append("  all_goals")
+          L.append("    have hlt : x.toNat < 2 ^ 64 := x.isLt")
+          L.append("    have hst1 : (x.toNat * %d / %d) %% %d"
+                   " = (x.toNat * %d / %d) := by omega" % (M, W, W, M, W))
+          L.append("    try rw [hst1]")
+          L.append("    have hQ10 : (x.toNat * %d / %d) / 8 = x.toNat / 10 := by omega" % (M, W))
+          L.append("    try rw [hQ10]")
+          L.append("    have hin10 : x.toNat / 10 * %d %% %d"
+                   " = (%d - 10 * (x.toNat / 10)) %% %d := by omega" % (C, W, W, W))
+          L.append("    try rw [hin10]")
+          L.append("    have hcl10 : (x.toNat + (%d - 10 * (x.toNat / 10)) %% %d) %% %d"
+                   " = (x.toNat %% 10) %% %d := by omega" % (W, W, W, W))
+          L.append("    try rw [hcl10]")
+          L.append("    try omega")
+          L.append("")
+          L.append("#print axioms p9")
+          L.append("")
+          open("/tmp/diag23/p9_expl_mul.lean", "w").write("\n".join(L))
+          
+          # p5/p6 corriges (%% typo)
           p5 = head + "\n".join([
               "theorem p5 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    (x.toNat + (18446744073709551616 - 10 * (x.toNat / 10)) %%"
-              " 18446744073709551616) %% 18446744073709551616",
-              "      = (x.toNat %% 10) %% 18446744073709551616 := by",
+              "    (x.toNat + (%d - 10 * (x.toNat / 10)) %% %d) %% %d" % (W, W, W),
+              "      = (x.toNat %% 10) %% %d := by" % W,
               "  omega",
               "",
           ])
-          open("/tmp/diag22/p5_hcl.lean", "w").write(p5)
+          open("/tmp/diag23/p5_hcl.lean", "w").write(p5)
           
-          # p6 : hin standalone
           p6 = head + "\n".join([
               "theorem p6 (x : BitVec 64) (hlt : x.toNat < 2^64) :",
-              "    x.toNat / 10 * 18446744073709551606 %% 18446744073709551616",
-              "      = (18446744073709551616 - 10 * (x.toNat / 10))"
-              " %% 18446744073709551616 := by",
+              "    x.toNat / 10 * %d %% %d" % (C, W),
+              "      = (%d - 10 * (x.toNat / 10)) %% %d := by" % (W, W),
               "  omega",
               "",
           ])
-          open("/tmp/diag22/p6_hin.lean", "w").write(p6)
+          open("/tmp/diag23/p6_hin.lean", "w").write(p6)
           
-          # 8 cas reels
+          # 8 cas reels (informationnel)
           cases = [("x_div1", "udiv", 1), ("x_div3", "udiv", 3), ("x_div7", "udiv", 7),
                    ("x_div8", "udiv", 8), ("x_div255", "udiv", 255),
                    ("x_urem7", "urem", 7), ("x_urem8", "urem", 8), ("x_urem10", "urem", 10)]
@@ -95,14 +137,14 @@ jobs:
               cand = prog_to_lean(res[0], res[1], 1, None, 64)
               facts = const_div.lean_nat_facts(spec, [d], 1, 64)
               code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
-              open("/tmp/diag22/%s.lean" % name, "w").write(code)
+              open("/tmp/diag23/%s.lean" % name, "w").write(code)
           print("GEN done")
           PYEOF
-          python3 /tmp/diag22/gen.py
-          for f in /tmp/diag22/*.lean; do
+          python3 /tmp/diag23/gen.py
+          for f in /tmp/diag23/*.lean; do
             echo "=== $f ==="
-            timeout 300 lean "$f" > /tmp/diag22/$(basename $f).out 2>&1 || true
-            echo "RESULT: $(grep -c "error" /tmp/diag22/$(basename $f).out || true) erreurs"
-            grep -E "error|depends on axioms" /tmp/diag22/$(basename $f).out | head -6 || true
+            timeout 300 lean "$f" > /tmp/diag23/$(basename $f).out 2>&1 || true
+            echo "RESULT: $(grep -c "error" /tmp/diag23/$(basename $f).out || true) erreurs"
+            grep -E "error|depends on axioms" /tmp/diag23/$(basename $f).out | head -6 || true
           done
           exit 0
