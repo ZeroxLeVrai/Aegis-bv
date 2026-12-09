@@ -137,6 +137,107 @@ class TestV2411BoostRetry(unittest.TestCase):
         self.assertIn("config :=", build_suite([entry], 64, boost=True))
 
 
+class TestV25Wiring(unittest.TestCase):
+    """v25 : câblage app.py / CLI / pipeline — consts préfixés 0,1,
+    indices de registres des presets, seen_bits transmis au moteur,
+    re-vérification finale boostée directement quand le pipeline a
+    déjà prouvé avec la config renforcée (fail-closed conservé)."""
+
+    @staticmethod
+    def _prefix_consts(raw, width=64):
+        mask = (1 << width) - 1
+        consts = [int(c, 0) & mask for c in str(raw).split(",") if c.strip()]
+        if 0 not in consts:
+            consts = [0] + consts
+        if 1 not in consts:
+            consts = [consts[0], 1] + consts[1:]
+        return consts
+
+    def test_presets_register_indices_prefixed_consts(self):
+        import app
+        mask = (1 << 64) - 1
+        xs = [0, 1, 7, 123456789, 1 << 63, (1 << 64) - 1]
+        ys = [3, 1, 99, 1 << 62, (1 << 64) - 2, 42]
+        by_id = {p["id"]: p for p in app.PRESETS}
+        for pid, tests, want in (
+            ("souper", [(x,) for x in xs],
+             [x * 315 & mask for x in xs]),
+            ("minotaur", [(x, y) for x, y in zip(xs, ys)],
+             [x & mask for x in xs]),
+            ("granlund", [(x,) for x in xs],
+             [x // 3 & mask for x in xs]),
+            ("compose", [(x, y) for x, y in zip(xs, ys)],
+             [(x * 45 + y * 73) & mask
+              for x, y in zip(xs, ys)]),
+        ):
+            p = by_id[pid]
+            consts = self._prefix_consts(p["consts"])
+            prog = parse_spec_ir(p["spec"])
+            got = prog_on_tests(prog, consts, p["n_inputs"], tests,
+                                p["width"])
+            self.assertEqual(got, want,
+                             f"preset {pid} : indices de registres incohérents")
+
+    def test_app_optimize_consts_prefix_and_budgets(self):
+        import app
+        import pipeline as pipeline_mod
+        captured = {}
+
+        def fake_optimize(spec_prog, consts, n_inputs, **kw):
+            captured["consts"] = consts
+            captured["max_cost"] = kw.get("max_cost")
+            captured["smt_time_budget"] = kw.get("smt_time_budget")
+            return {"status": "PROVED", "prog": None, "consts": None,
+                    "lean": "", "lean_s": 0.0, "stage": "mock", "cost": None}
+
+        with mock.patch.object(pipeline_mod, "optimize",
+                               side_effect=fake_optimize), \
+                redirect_stdout(io.StringIO()):
+            app._optimize({"spec": "mul:0,3", "consts": "315",
+                           "n_inputs": 1, "width": 64, "profile": "eco"})
+        self.assertEqual(captured["consts"], [0, 1, 315])
+        self.assertEqual(captured["max_cost"], 6)
+        self.assertIsNotNone(captured["smt_time_budget"])
+        self.assertLessEqual(captured["smt_time_budget"], 30)
+
+    def test_pipeline_seen_bits_passthrough(self):
+        import engine
+        import pipeline as pipeline_mod
+        spec = parse_spec_ir("mul:0,3")
+        consts = [0, 1, 315]
+        calls = {}
+
+        def fake_run_engine(spec_prog, c, n, mc, **kw):
+            calls["seen_bits"] = kw.get("seen_bits")
+            return (None, None, "EXHAUSTED_NO_CANDIDATE")
+
+        with mock.patch.object(engine, "run_engine",
+                               side_effect=fake_run_engine), \
+                mock.patch.object(engine, "compile_engine",
+                                  return_value="mock-bin"), \
+                redirect_stdout(io.StringIO()):
+            pipeline_mod.optimize(spec, consts, 1, name="t_seen",
+                                  max_cost=6, smt_instrs=0, use_cache=False,
+                                  race=False, lean="defer",
+                                  node_budget=1_000_000, seen_bits=17)
+        self.assertEqual(calls.get("seen_bits"), 17,
+                         "seen_bits non transmis à engine.run_engine")
+
+    def test_cli_direct_boost_when_lean_already_boosted(self):
+        from lean_judge import build_lean
+        targ = prog_to_lean(parse_spec_ir("xor:0,1"), [0, 1], 1, None, 64)
+        cand = prog_to_lean(parse_spec_ir("xor:0,1;xor:0,1"), [0, 1], 1,
+                            None, 64)
+        boosted = build_lean("t_dirboost", targ, cand, 1, width=64,
+                             boost=True)
+        plain = build_lean("t_dirboost", targ, cand, 1, width=64)
+        res_boosted = {"lean": boosted}
+        res_plain = {"lean": plain}
+        self.assertTrue("BV_BOOST_CFG" in str(res_boosted.get("lean") or "")
+                        or "acNf := true" in str(res_boosted.get("lean") or ""))
+        self.assertFalse("acNf := true" in str(res_plain.get("lean") or ""))
+
+
 class TestSmtWatchdogKill(unittest.TestCase):
     def test_kill_closes_stdin_then_terminates(self):
         from smt_synth import SmtWatchdog
@@ -557,7 +658,7 @@ class TestPlaygroundApi(unittest.TestCase):
             self.assertIn(needle, html)
 
     def test_api_optimize_schema(self):
-        d = self._post({"spec": "mul:0,1", "consts": "315", "n_inputs": 1,
+        d = self._post({"spec": "mul:0,3", "consts": "315", "n_inputs": 1,
                         "width": 64, "profile": "eco", "lean_db": False})
         for key in ("status", "spec_cost", "cost", "gain_pct", "stage",
                     "lean_target", "lean_cand"):
@@ -568,7 +669,7 @@ class TestPlaygroundApi(unittest.TestCase):
         self.assertIn("(x", d["lean_target"])
 
     def test_api_optimize_xor_cancel(self):
-        d = self._post({"spec": "xor:0,1;xor:2,1", "consts": "",
+        d = self._post({"spec": "xor:0,1;xor:4,1", "consts": "",
                         "n_inputs": 2, "width": 64, "profile": "eco",
                         "lean_db": False})
         self.assertIn(d["status"], ("PROVED", "CACHED", "CANDIDATE",
