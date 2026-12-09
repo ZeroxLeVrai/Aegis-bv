@@ -32,61 +32,48 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 10 — faits imbriqués via rw du strip
+      - name: Passe 11 — 8 cas réels (strips rw sur le but)
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag10
+          mkdir -p /tmp/diag11
           python3 - <<'PYEOF'
           import os, sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
 
-          W = 2 ** 64
-          def gen(name, spec, consts, facts):
+          cases = [
+              ("x_div3",   [("udiv", 0, 1, 0, 0)], [3]),
+              ("x_urem10", [("urem", 0, 1, 0, 0)], [10]),
+              ("x_div7",   [("udiv", 0, 1, 0, 0)], [7]),
+              ("x_div8",   [("udiv", 0, 1, 0, 0)], [8]),
+              ("x_urem8",  [("urem", 0, 1, 0, 0)], [8]),
+              ("x_div1",   [("udiv", 0, 1, 0, 0)], [1]),
+              ("x_urem7",  [("urem", 0, 1, 0, 0)], [7]),
+              ("x_div255", [("udiv", 0, 1, 0, 0)], [255]),
+          ]
+          for name, spec, consts in cases:
               res = const_div.synthesize(spec, consts, 1, width=64)
               assert res is not None, name
               targ = prog_to_lean(spec, consts, 1, None, 64)
               cand = prog_to_lean(res[0], res[1], 1, None, 64)
+              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
               code = lj.build_lean(name, targ, cand, 1, width=64,
                                    nat_facts=facts)
-              with open(f"/tmp/diag10/{name}.lean", "w") as f:
+              with open(f"/tmp/diag11/{name}.lean", "w") as f:
                   f.write(code)
-
-          # urem10 — v3 : hQ imbriqué prouvé par rw [hst1] puis omega
-          M10 = 14757395258967641293
-          t = f"(x.toNat * {M10} / {W})"
-          gen("w_urem10_v3", [("urem", 0, 1, 0, 0)], [10],
-              [f"have hQ10 : ({t} % {W}) / 8 = x.toNat / 10 := by rw [hst1]; omega"])
-
-          # urem10 — v4 : v3 + identité du mod sur le produit*10
-          gen("w_urem10_v4", [("urem", 0, 1, 0, 0)], [10],
-              [f"have hQ10 : ({t} % {W}) / 8 = x.toNat / 10 := by rw [hst1]; omega",
-               f"have hs10 : (10 * (({t} % {W}) / 8)) % {W} = 10 * (({t} % {W}) / 8) := by omega"])
-
-          # urem7 (increment) — v4 : hT1/hT2/cœur, tous rw-bridgés
-          mp = 2635249153387078803
-          tt = f"(x.toNat * {mp} / {W})"
-          gen("w_urem7_v4", [("urem", 0, 1, 0, 0)], [7],
-              [f"have hT17 : ({tt} % {W}) <= x.toNat := by rw [hst1]; omega",
-               f"have hT27 : ({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2) < {W} := by rw [hst1]; omega",
-               f"have hQ7 : (({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2)) / 4 = x.toNat / 7 := by rw [hst1]; omega"])
-
-          # urem8 (pow2) — nouveau fait hmask sous forme have
-          gen("w_urem8", [("urem", 0, 1, 0, 0)], [8],
-              const_div.lean_nat_facts([("urem", 0, 1, 0, 0)], [8], 1, 64))
           PYEOF
           fail=0
-          for f in /tmp/diag10/*.lean; do
+          for f in /tmp/diag11/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag10/$(basename $f).out 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag11/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
               fail=1
               echo "---- erreurs ----"
-              grep -E "error" -A 12 /tmp/diag10/$(basename $f).out | head -70
+              grep -E "error" -A 14 /tmp/diag11/$(basename $f).out | head -80
             fi
           done
           exit $fail

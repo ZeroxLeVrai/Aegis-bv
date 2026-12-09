@@ -91,7 +91,12 @@ _NAT_SIMP = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
              "Nat.or_self")
 
 _LIT_BV_RE = re.compile(r"\((\d+) : BitVec (\d+)\)")
-_STRIP_RE = re.compile(r"(\w+)\.toNat \* (\d+) / (\d+)")
+# multiplicateur du mulhu : littéral OU `(BitVec.ofNat w M).toNat` (forme
+# émise pour les candidats urem, où le magic est référencé par registre)
+_STRIP_RES = (
+    re.compile(r"(\w+)\.toNat \* (\d+) / (\d+)"),
+    re.compile(r"(\w+)\.toNat \* \(BitVec\.ofNat \d+ (\d+)\)\.toNat / (\d+)"),
+)
 
 
 def _natize(lean):
@@ -106,17 +111,22 @@ def _needs_nat_proof(targ, cand):
 
 
 def _auto_strips(cand_nat):
-    """`(x.toNat * M / W) % W = x.toNat * M / W` — le `ofNat` déplié réintro-
-    duit un `% W` que omega consomme via cette égalité (sondes W2/W3 PASS)."""
+    """Strips `% W` des termes mulhu (a.toNat * M / W) — émis en `have` +
+    `try rw` : omega n'utilise JAMAIS une égalité de strip restée en
+    hypothèse (sondes passe 8), il faut la RÉÉCRIRE sur le but. `try` :
+    pattern absent du but (déjà réduit par simp) → sans effet."""
     lines, seen = [], set()
-    for m in _STRIP_RE.finditer(cand_nat):
-        key = m.groups()
-        if key in seen:
-            continue
-        seen.add(key)
-        var, mul, div = key
-        t = f"({var}.toNat * {mul} / {div})"
-        lines.append(f"  have hst{len(seen)} : {t} % {div} = {t} := by omega")
+    for rx in _STRIP_RES:
+        for m in rx.finditer(cand_nat):
+            var, mul, div = m.group(1), m.group(2), m.group(3)
+            key = (var, mul, div)
+            if key in seen:
+                continue
+            seen.add(key)
+            t = f"({var}.toNat * {mul} / {div})"
+            i = len(seen)
+            lines.append(f"  have hst{i} : {t} % {div} = {t} := by omega")
+            lines.append(f"  try rw [hst{i}]")
     return lines
 
 
@@ -130,7 +140,7 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts):
     lines.extend(_auto_strips(cand_nat))
     lines.extend("  " + ln for fact in (nat_facts or [])
                  for ln in fact.splitlines())
-    lines.append("  omega")
+    lines.append("  try omega")
     return "\n".join(lines) + "\n"
 
 

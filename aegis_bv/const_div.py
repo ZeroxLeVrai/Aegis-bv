@@ -155,22 +155,23 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
 
 
 def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
-    """Lemmes `have … := by omega` du chemin nat du juge Lean (constdiv).
+    """Lemmes et strips `have … := by omega` / `try rw` du chemin nat du
+    juge Lean (constdiv).
 
     Déduit, pour chaque udiv/urem à diviseur constant de la spec, les faits
-    arithmétiques que `omega` ne peut pas retrouver seul — à partir des
-    MÊMES conditions que `synthesize` (magic_udiv + condition de Granlund
-    re-checkée), donc jamais en contradiction avec le plan émis. Les formes
-    sont exactement celles des sondes Lean 4.28 validées (passes P1/W2/W3/W4,
-    y4-y9 du workflow diag) :
-    - udiv simple   : aucun fait (omega clos le cœur seul, sonde y4/P1) ;
-    - urem non-pow2 : hQ (sonde y5) ;
-    - increment     : hT1 + hT2 (sondes y6/W4) ;
-    - urem pow2     : hmask + rw (sonde y8) ;
+    arithmétiques du schéma émis — à partir des MÊMES conditions que
+    `synthesize` (magic_udiv + condition de Granlund re-checkée). Les formes
+    sont celles des sondes Lean 4.28 validées (passes P1/W2/W3/W4, diag 8-11) :
+    - udiv simple    : strip auto seul (but `(a*M/W)/2^s = a/d`, omega P1) ;
+    - udiv increment : hT1, strip du sub (hst2), hT2, strip de l'add (hst3) —
+      le but stripé devient `(c + (a-c)/2)/2^(s-1) = a/d` (cœur W4) ;
+    - urem non-pow2  : hQ (cœur P1 sur le quotient) ;
+    - urem increment : hT1/hst2/hT2/hst3 + hQ (cœur W4) ;
+    - urem pow2      : hmask (have, `Nat.and_two_pow_sub_one_eq_mod`) ;
     - udiv pow2, d=1 : aucun fait (sondes y7/y9).
-    Retourne la liste des lignes de tactique, ou None si le chemin ne
-    s'applique pas (n_inputs != 1, largeur hors POW2_WIDTHS, aucun udiv/urem
-    constant, ou magic indisponible → le juge échouera honnêtement).
+    Les strips sont réécrits sur le but (`try rw`) — omega ignore une
+    égalité laissée en hypothèse (diag passe 8). Retourne la liste des
+    lignes de tactique, ou None si le chemin ne s'applique pas.
     """
     if n_inputs != 1 or width not in POW2_WIDTHS:
         return None
@@ -204,18 +205,30 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if not magic_condition_ok(d, width, m, s):
                 return None
             W = 1 << width
-            t = f"({var}.toNat * {m} / {W})"
+            c = f"({var}.toNat * {m} / {W})"
             if mode == "simple":
                 if op == "udiv":
                     continue
-                line = (f"have hQ{d} : {t} / {2 ** s} = {var}.toNat / {d}"
+                line = (f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                         f" := by omega")
             else:
                 mp = m - W
-                tt = f"({var}.toNat * {mp} / {W})"
-                line = (f"have hT1{d} : {tt} <= {var}.toNat := by omega\n"
-                        f"have hT2{d} : {tt} + (({var}.toNat - {tt}) / 2)"
-                        f" < {W} := by omega")
+                cc = f"({var}.toNat * {mp} / {W})"
+                half = f"(({var}.toNat - {cc}) / 2)"
+                line = "\n".join([
+                    f"have hT1{d} : {cc} <= {var}.toNat := by omega",
+                    f"have hst2{d} : ({W} - {cc} + {var}.toNat) % {W}"
+                    f" = {var}.toNat - {cc} := by omega",
+                    f"try rw [hst2{d}]",
+                    f"have hT2{d} : {cc} + {half} < {W} := by omega",
+                    f"have hst3{d} : ({cc} + {half}) % {W} = {cc} + {half}"
+                    f" := by omega",
+                    f"try rw [hst3{d}]",
+                ])
+                if op == "urem":
+                    line += "\n" + (
+                        f"have hQ{d} : ({cc} + {half}) / {2 ** (s - 1)}"
+                        f" = {var}.toNat / {d} := by omega")
         if line not in seen:
             seen.add(line)
             facts.append(line)
