@@ -32,53 +32,68 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 8 — fichiers .lean générés par le code réel (build_lean + lean_nat_facts)
+      - name: Passe 9 — variantes de faits imbriqués (urem)
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag8
+          mkdir -p /tmp/diag9
           python3 - <<'PYEOF'
           import os, sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
 
-          cases = [
-              ("g_div3",   [("udiv", 0, 1, 0, 0)], [3]),
-              ("g_urem10", [("urem", 0, 1, 0, 0)], [10]),
-              ("g_div7",   [("udiv", 0, 1, 0, 0)], [7]),
-              ("g_div8",   [("udiv", 0, 1, 0, 0)], [8]),
-              ("g_urem8",  [("urem", 0, 1, 0, 0)], [8]),
-              ("g_div1",   [("udiv", 0, 1, 0, 0)], [1]),
-              ("g_urem7",  [("urem", 0, 1, 0, 0)], [7]),
-              ("g_div255", [("udiv", 0, 1, 0, 0)], [255]),
-          ]
-          for name, spec, consts in cases:
+          W = 2 ** 64
+          def gen(name, spec, consts, facts):
               res = const_div.synthesize(spec, consts, 1, width=64)
               assert res is not None, name
               targ = prog_to_lean(spec, consts, 1, None, 64)
               cand = prog_to_lean(res[0], res[1], 1, None, 64)
-              facts = const_div.lean_nat_facts(spec, consts, 1, 64)
               code = lj.build_lean(name, targ, cand, 1, width=64,
                                    nat_facts=facts)
-              with open(f"/tmp/diag8/{name}.lean", "w") as f:
+              with open(f"/tmp/diag9/{name}.lean", "w") as f:
                   f.write(code)
-              print("GEN", name, "facts:", bool(facts))
+
+          # urem10 — v1 : hQ en forme IMBRIQUÉE (% W) comme dans le but
+          M10 = 14757395258967641293
+          t = f"(x.toNat * {M10} / {W})"
+          gen("u_urem10_v1", [("urem", 0, 1, 0, 0)], [10],
+              [f"have hQ10 : ({t} % {W}) / 8 = x.toNat / 10 := by omega"])
+
+          # urem7 (increment) — v1 : hT1/hT2 imbriqués
+          mp = 2635249153387078803
+          tt = f"(x.toNat * {mp} / {W})"
+          gen("u_urem7_v1", [("urem", 0, 1, 0, 0)], [7],
+              [f"have hT17 : ({tt} % {W}) <= x.toNat := by omega",
+               f"have hT27 : ({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2) < {W} := by omega"])
+          # urem7 — v2 : v1 + cœur hQ7 imbriqué
+          gen("u_urem7_v2", [("urem", 0, 1, 0, 0)], [7],
+              [f"have hT17 : ({tt} % {W}) <= x.toNat := by omega",
+               f"have hT27 : ({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2) < {W} := by omega",
+               f"have hQ7 : (({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2)) / 4 = x.toNat / 7 := by omega"])
+          # urem7 — v3 : imbriqués + non-imbriqués ensemble
+          gen("u_urem7_v3", [("urem", 0, 1, 0, 0)], [7],
+              [f"have hT17a : ({tt}) <= x.toNat := by omega",
+               f"have hT27a : ({tt}) + ((x.toNat - ({tt})) / 2) < {W} := by omega",
+               f"have hT17 : ({tt} % {W}) <= x.toNat := by omega",
+               f"have hT27 : ({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2) < {W} := by omega",
+               f"have hQ7 : (({tt} % {W}) + ((x.toNat - ({tt} % {W})) / 2)) / 4 = x.toNat / 7 := by omega"])
+
+          # urem10 — v2 : v1 + inégalité wraparound
+          gen("u_urem10_v2", [("urem", 0, 1, 0, 0)], [10],
+              [f"have hQ10 : ({t} % {W}) / 8 = x.toNat / 10 := by omega",
+               "have hd10 : 10 * (x.toNat / 10) <= x.toNat := by omega"])
           PYEOF
           fail=0
-          for f in /tmp/diag8/*.lean; do
+          for f in /tmp/diag9/*.lean; do
             echo "=== $f ==="
             start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag8/$(basename $f).out 2>&1; then
+            if timeout 300 lean "$f" > /tmp/diag9/$(basename $f).out 2>&1; then
               echo "RESULT: PASS ($((SECONDS-start))s)"
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
               fail=1
-            fi
-            if [ $fail -eq 1 ]; then
               echo "---- FULL OUTPUT ----"
-              cat /tmp/diag8/$(basename $f).out
-            else
-              tail -c 600 /tmp/diag8/$(basename $f).out
+              grep -E "error" -A 8 /tmp/diag9/$(basename $f).out | head -60
             fi
           done
           exit $fail
