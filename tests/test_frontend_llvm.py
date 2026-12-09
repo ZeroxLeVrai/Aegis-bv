@@ -127,7 +127,10 @@ class TestLLVMRejected(unittest.TestCase):
         self.reject(ll("  %a = add i64 %x, 1"))
 
     def test_unknown_instruction_rejected(self):
-        self.reject(ll("  %a = udiv i64 %x, 2\n  ret i64 %a"))
+        # V25 : udiv/urem NON signés sont DÉSORMAIS dans le sous-ensemble ;
+        # la division SIGNÉE (sdiv) reste hors domaine (sémantique non
+        # modélisée par l'IR BitVec).
+        self.reject(ll("  %a = sdiv i64 %x, 2\n  ret i64 %a"))
 
 
 if __name__ == "__main__":

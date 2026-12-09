@@ -41,12 +41,16 @@ SIGN = 1 << 63
 SIGN_LIT = f"({SIGN} : BitVec 64)"
 
 BINOPS = ("add", "sub", "mul", "xor", "and", "or")
+# V25 : division/modulo non signés par constante + produit haut non signé.
+# Convention div-by-zero (alignée sur Std.BitVec.udiv/umod, i.e. division
+# Nature) : x / 0 = 0, x % 0 = x — x - (x/0)*d = x reste cohérent.
+UDIV_OPS = ("udiv", "urem", "mulhu")
 SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
 SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
             "vxor256", "vxor512")
-SCALAR_OPS = BINOPS + SHIFTS + ICMPS + (SELECT,)
+SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V21.3 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
 from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: E402
@@ -54,14 +58,18 @@ from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: 
 SYNTH_OPS = OPS
 SIMD_OPS = SIMD_OPS + EXT_OPS
 OPS = OPS + EXT_OPS
-COMMUTATIVE = ("add", "mul", "xor", "and", "or")
+COMMUTATIVE = ("add", "mul", "xor", "and", "or", "mulhu")
 COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512")
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
+            "udiv", "urem", "mulhu",
             "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb",
             "vxor256", "vxor512")
-OP_COST = {op: (5 if op == "mul" else 1) for op in OPS}
+# V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
+# coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
+OP_COST = {op: (5 if op in ("mul", "mulhu") else
+                (20 if op in ("udiv", "urem") else 1)) for op in OPS}
 OP_ARITY = {op: (3 if op == SELECT else 2) for op in OPS}
 OP_ARITY.update(EXT_ARITY)
 
@@ -247,6 +255,12 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
         return (a - b) & m
     if op == "mul":
         return (a * b) & m
+    if op == "udiv":
+        return (a // b) & m if b else 0
+    if op == "urem":
+        return (a % b) & m if b else a & m
+    if op == "mulhu":
+        return ((a * b) >> width) & m
     if op == "xor":
         return (a ^ b) & m
     if op == "and":
@@ -429,6 +443,20 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
             else:
                 e = (f"(if ({a} ^^^ {sign_lit}) < ({b} ^^^ {sign_lit}) "
                      f"then (1 : BitVec {width}) else (0 : BitVec {width}))")
+        elif op == "udiv":
+            # V25.1 : notation `/` (= BitVec.udiv via l'instance Div) — le
+            # lemme BitVec.toNat_udiv matche directement cette forme pour la
+            # preuve nat (transfert toNat + omega) du chemin constdiv.
+            e = f"({a} / {b})"
+        elif op == "urem":
+            e = f"({a} % {b})"
+        elif op == "mulhu":
+            # V25.1 : forme « nat-friendly » — produit haut = division
+            # entière du produit plein (a*b < 2^(2w), aucun wraparound) ;
+            # le transfert toNat + omega du juge constdiv la consomme
+            # directement, là où extractLsb'/zeroExtend le bloquent.
+            e = (f"(BitVec.ofNat {width} "
+                 f"({a}.toNat * {b}.toNat / {2 ** width}))")
         elif op in ("vxor128", "vxor256", "vxor512"):
             e = f"({a} ^^^ {b})"
         elif op in ("vadd32", "vsub32"):

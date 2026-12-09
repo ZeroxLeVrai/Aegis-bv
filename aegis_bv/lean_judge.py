@@ -77,17 +77,102 @@ def _tactic(boost):
     return f"bv_decide (config := {BV_BOOST_CFG})" if boost else "bv_decide"
 
 
-def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False):
+# V25.1 — chemin de preuve « nat » (constdiv) : bv_decide NE PEUT PAS prouver
+# mulhu-vs-udiv (le produit 2w bits fait exploser le bit-blasting SAT, même à
+# 120 s). Preuve validée par sondes Lean réelles : transfert `toNat` + arithmé-
+# tique linéaire `omega` (Presburger), qui traite udiv/urem/mulhu exactement.
+# Fail-closed : ce chemin ne se déclenche QUE sur une spec contenant udiv/urem
+# (ou un candidat mulhu) ; toute autre spec garde le code bv_decide octet par
+# octet (compatibilité lean_sha des caches V13-V24).
+_NAT_SIMP = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
+             "BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or, "
+             "BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, "
+             "Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, "
+             "Nat.or_self")
+
+_LIT_BV_RE = re.compile(r"\((\d+) : BitVec (\d+)\)")
+# multiplicateur du mulhu : littéral OU `(BitVec.ofNat w M).toNat` (forme
+# émise pour les candidats urem, où le magic est référencé par registre)
+_STRIP_RES = (
+    re.compile(r"(\w+)\.toNat \* (\d+) / (\d+)"),
+    re.compile(r"(\w+)\.toNat \* \(BitVec\.ofNat \d+ (\d+)\)\.toNat / (\d+)"),
+)
+
+
+def _natize(lean):
+    """`(LIT : BitVec w)` → `(BitVec.ofNat w LIT)` : le littéral `OfNat`
+    (instance) ne se réduit PAS via `BitVec.toNat_ofNat` (sondé sur Lean
+    4.28) ; la forme `ofNat` explicite, elle, se réduit par simp."""
+    return _LIT_BV_RE.sub(r"(BitVec.ofNat \2 \1)", lean)
+
+
+def _needs_nat_proof(targ, cand):
+    return "/" in targ or "%" in targ or ".toNat *" in cand
+
+
+def _auto_strips(cand_nat):
+    """Strips `% W` des termes mulhu (a.toNat * M / W) — émis en `have` +
+    `try rw` : omega n'utilise JAMAIS une égalité de strip restée en
+    hypothèse (sondes passe 8), il faut la RÉÉCRIRE sur le but. `try` :
+    pattern absent du but (déjà réduit par simp) → sans effet."""
+    lines, seen = [], set()
+    for rx in _STRIP_RES:
+        for m in rx.finditer(cand_nat):
+            var, mul, div = m.group(1), m.group(2), m.group(3)
+            key = (var, mul, div)
+            if key in seen:
+                continue
+            seen.add(key)
+            t = f"({var}.toNat * {mul} / {div})"
+            i = len(seen)
+            lines.append(f"  have hst{i} : {t} % {div} = {t} := by omega")
+            lines.append(f"  try rw [hst{i}]")
+    return lines
+
+
+def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts):
+    block = [f"  have hlt : x.toNat < 2 ^ {width} := x.isLt"]
+    if arity == 2:
+        block.append(f"  have hlt2 : y.toNat < 2 ^ {width} := y.isLt")
+    block.extend(_auto_strips(cand_nat))
+    block.extend("  " + ln for fact in (nat_facts or [])
+                 for ln in fact.splitlines())
+    block.append("  try omega")
+    lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+             "  apply BitVec.eq_of_toNat_eq",
+             f"  simp only [{name}_cand, {name}_targ, {_NAT_SIMP}]",
+             # all_goals : simp peut clore le but seul (x/8 → x >>> 3) — un
+             # `have` hors but leverait « No goals » (diag passe 11, div8).
+             "  all_goals"]
+    lines.extend("  " + ln if i == 0 else "  " + ln
+                 for i, ln in enumerate(block))
+    return "\n".join(lines) + "\n"
+
+
+def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
+               nat_facts=None):
     """Théorème d'équivalence candidat == spec, prouvé par bv_decide.
-    boost=True : config SAT étendue + acNf (escalade V24, mul105/mul315)."""
+    boost=True : config SAT étendue + acNf (escalade V24, mul105/mul315).
+    nat_facts : lemmes `have … := by omega` du chemin nat (constdiv) —
+    prioritaire dès que la spec/candidat contient udiv/urem/mulhu."""
     _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
     call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
     call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
-    d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
-    d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
-    thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-           f"simp only [{name}_cand, {name}_targ] <;> {_tactic(boost)}\n")
+    if nat_facts or _needs_nat_proof(target_lean, cand_lean):
+        targ_n, cand_n = _natize(target_lean), _natize(cand_lean)
+        d_targ = f"def {name}_targ {sig} : BitVec {width} := {targ_n}"
+        d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
+        thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
+                       nat_facts)
+        return (LEAN_HEADER + "\nset_option maxRecDepth 1000000\n\n"
+                + d_targ + "\n" + d_cand + "\n" + thm
+                + f"\n#print axioms {name}\n")
+    else:
+        d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
+        d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
+        thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
+               f"simp only [{name}_cand, {name}_targ] <;> {_tactic(boost)}\n")
     return (LEAN_HEADER + "\n" + d_targ + "\n" + d_cand + "\n" + thm
             + f"\n#print axioms {name}\n")
 
@@ -113,23 +198,42 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity):
             + f"\n#print axioms {name}\n")
 
 
-def build_suite(entries, width=64):
-    """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)]."""
+def build_suite(entries, width=64, boost=False):
+    """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)].
+
+    boost=True : tactique renforcée (config SAT étendue + acNf, cf.
+    build_lean) — relance de re-vérification finale quand la preuve
+    standard a échoué par épuisement du solveur SAT interne."""
     names = [entry[0] for entry in entries]
     for name in names:
         _validate_name(name)
     if len(names) != len(set(names)):
         raise ValueError("noms de théorèmes dupliqués dans build_suite")
     out = [LEAN_HEADER]
+    tactic = _tactic(boost)
     for name, targ, cand, arity, meta in entries:
+        facts = meta.get("nat_facts") if isinstance(meta, dict) else None
+        comment = meta if isinstance(meta, str) else \
+            str(meta.get("comment", "batch"))
         sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
         call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
         call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
-        out.append(f"\n-- {name}  [{meta}]\n"
+        if facts is not None or _needs_nat_proof(targ, cand):
+            targ_n, cand_n = _natize(targ), _natize(cand)
+            thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
+                           facts)
+            out.append(f"\nset_option maxRecDepth 1000000\n"
+                       f"-- {name}  [{comment}]\n"
+                       f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
+                       f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"
+                       + thm +
+                       f"#print axioms {name}\n")
+            continue
+        out.append(f"\n-- {name}  [{comment}]\n"
                    f"def {name}_targ {sig} : BitVec {width} := {targ}\n"
                    f"def {name}_cand {sig} : BitVec {width} := {cand}\n"
                    f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-                   f"simp only [{name}_cand, {name}_targ] <;> bv_decide\n"
+                   f"simp only [{name}_cand, {name}_targ] <;> {tactic}\n"
                    f"#print axioms {name}\n")
     return "\n".join(out)
 
@@ -202,19 +306,24 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     return ("OK", out, dt)
 
 
-def certify(name, target_lean, cand_lean, arity, path=None, timeout=300, width=64):
+def certify(name, target_lean, cand_lean, arity, path=None, timeout=300,
+            width=64, nat_facts=None):
     """Un seul théorème : (status, info, dt).
 
     V24 : escalade honnête — si la preuve standard échoue par épuisement du
     solveur SAT interne (timeout SAT ou heartbeats), on RETENTE une fois
     avec la config renforcée (timeout 120s + acNf). Jamais de statut OK
-    sans preuve bv_decide complète."""
+    sans preuve bv_decide complète. V25.1 : chemin nat (constdiv, omega) —
+    pas d'escalade boost sur ce chemin (omega ne dépend pas du SAT)."""
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
+    nat = _needs_nat_proof(target_lean, cand_lean)
     st, info, dt = run_lean(
-        build_lean(name, target_lean, cand_lean, arity, width),
+        build_lean(name, target_lean, cand_lean, arity, width,
+                   nat_facts=nat_facts),
         path, arity, timeout=timeout)
-    if st in ("TIMEOUT", "FAIL") and _is_solver_exhaustion(info):
+    if (not nat and st in ("TIMEOUT", "FAIL")
+            and _is_solver_exhaustion(info)):
         st2, info2, dt2 = run_lean(
             build_lean(name, target_lean, cand_lean, arity, width, boost=True),
             path, arity, timeout=max(timeout, 180))

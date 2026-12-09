@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cache as cache_mod
+import const_div
 import const_mul
 import engine
 from egraph import optimize_ir, record_rule
@@ -162,6 +163,17 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         p3, c3, cost3 = cm
         log(f"étage constmul : coût {cost3}")
         candidates.append(("constmul", p3, c3, cost3))
+
+    # ── V25 : division/modulo par constante (Granlund-Montgomery, HD
+    # ch. 10-9) — udiv/urem à diviseur constant → mulhu + shifts/adds.
+    # Générateur comme constmul : les oracles revalident intégralement. ──
+    try:
+        cd = const_div.synthesize(spec_prog, consts, n_inputs, width=width)
+    except Exception:
+        cd = None
+    if cd is not None and cd[2] < spec_cost:
+        log(f"étage constdiv : coût {cd[2]}")
+        candidates.append(("constdiv", cd[0], cd[1], cd[2]))
 
     # ── V24.1 : mine d'or formelle Lean 4 (STRICTEMENT opt-in) ──
     # Propose UNIQUEMENT un candidat à l'étage "lean_db" ; il est ensuite
@@ -331,6 +343,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
         cur_cexs = list(cexs)
         ok = False
+        nfacts = None
         # V23 : preuve rapide 128-bit pour l'étage "logic" (lut3/SWAR).
         # Sur 128 bits, Bitwuzla bit-blasté est très lent alors que Lean 4
         # bv_decide (CaDiCaL) tranche en ~1-2 s. On garde diff_check (272
@@ -346,6 +359,32 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = True
+        elif stage == "constdiv":
+            # V25.1 : oracle exact dédié — l'équivalence bit-blastée
+            # mulhu-vs-udiv est intractable pour Bitwuzla ET bv_decide dès
+            # 32 bits (instances produit 2w bits + diviseur, timeouts
+            # mesurés en CI). La chaîne reste fail-closed : diff_check,
+            # puis preuve arithmétique EXACTE de chaque réécriture pour
+            # tout x < 2^w (condition de Granlund-Montgomery re-checkée +
+            # balayage exhaustif ≤ 2^20), puis re-preuve Lean intégrale du
+            # théorème (transfert toNat + omega) — Bitwuzla reste un
+            # oracle supplémentaire là où il tranche (w ≤ 16).
+            cex = diff_check(cand, cconsts, spec_prog, consts,
+                             n_inputs, cur_cexs, width)
+            if cex is not None:
+                if cex not in cur_cexs:
+                    log(f"↻ CEX x=0x{cex[0]:016x}")
+                continue
+            ok = const_div.verify_rewrites_exact(
+                spec_prog, consts, cand, cconsts, n_inputs, width)
+            if ok:
+                nfacts = const_div.lean_nat_facts(
+                    spec_prog, consts, n_inputs, width)
+            if ok and width <= 16:
+                bz_ok, _cex2 = symbolic_equiv_ir(
+                    cand, spec_prog, cconsts, n_inputs,
+                    spec_consts=consts, width=width)
+                ok = bz_ok
         else:
             for _ in range(MAX_CEX_ITER):
                 ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,
@@ -364,10 +403,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if lean == "defer":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width), "lean_s": 0.0}
+                                       width=width, nat_facts=nfacts),
+                    "lean_s": 0.0}
             break
         status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
-                                    path=f"aegis_{name}.lean", width=width)
+                                    path=f"aegis_{name}.lean", width=width,
+                                    nat_facts=nfacts)
         if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
             # V24 : remontée CEX Lean → banque persistante (côté smt_synth).
             # Fail-soft : la banque est une optimisation, jamais une obligation.
@@ -380,7 +421,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             cfg = LeanConfig(use_slt=False, use_sshr=False)
             cand_lean = prog_to_lean(cand, cconsts, n_inputs, cfg, width)
             targ_lean = prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
-            code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width)
+            code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width,
+                              nat_facts=nfacts)
             status, info, ldt2 = run_lean(code, f"aegis_{name}.lean", n_inputs)
             ldt += ldt2
             if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
@@ -392,7 +434,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if status == "OK":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width), "lean_s": round(ldt, 1)}
+                                       width=width, nat_facts=nfacts),
+                    "lean_s": round(ldt, 1)}
             break
         log(f"✗ Lean {status} : {str(info)[:200]}")
 

@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from i18n import tr  # noqa: E402
 from ir import MASK, mask_for, prog_cost, prog_to_lean  # noqa: E402
-from lean_judge import build_suite, run_lean, certify_batch  # noqa: E402
+from lean_judge import build_suite, run_lean, certify_batch, \
+    _is_solver_exhaustion  # noqa: E402
 from pipeline import optimize  # noqa: E402
 from resources import (resolve_resource_plan, apply_resource_plan,  # noqa: E402
                        telemetry)
@@ -155,8 +156,33 @@ def _run_scan(args):
     if getattr(args, "vectorize_mem", False) and getattr(args, "rewrite_ir", None):
         try:
             from mem_vec import vectorize_file
-            vec_fused, _fused2 = vectorize_file(args.scan_file, certify=True,
-                                                verbose=True)
+            # V24.1.1 : quand --rewrite-ir désigne un AUTRE chemin que
+            # --scan-file, le fichier source n'est JAMAIS modifié : on
+            # copie d'abord scan_file → rewrite_ir, puis on vectorise la
+            # copie. Chemins identiques : vectorisation in-place comme
+            # avant (écriture atomique de mem_vec).
+            target = args.rewrite_ir
+            if os.path.abspath(target) != os.path.abspath(args.scan_file):
+                tdir = os.path.dirname(os.path.abspath(target))
+                os.makedirs(tdir, exist_ok=True)
+                cfd, ctmp = tempfile.mkstemp(prefix="aegis_vec_",
+                                             dir=tdir)
+                try:
+                    with open(args.scan_file, "r", encoding="utf-8") as f:
+                        src = f.read()
+                    with os.fdopen(cfd, "w", encoding="utf-8") as f:
+                        f.write(src)
+                    os.replace(ctmp, target)
+                    ctmp = None
+                finally:
+                    if ctmp and os.path.exists(ctmp):
+                        os.unlink(ctmp)
+                vec_fused, _fused2 = vectorize_file(target, certify=True,
+                                                    verbose=True)
+            else:
+                vec_fused, _fused2 = vectorize_file(args.scan_file,
+                                                    certify=True,
+                                                    verbose=True)
         except (OSError, ValueError) as e:
             print(tr("cli.vectorize_error", e=e))
             vec_fused = []
@@ -280,6 +306,15 @@ def _run_scan(args):
                                 for (n, t, c, a) in proved], 64)
             st, info, dt2 = run_lean(code, tmp, 1, keep=True, timeout=900)
             dt += dt2
+            if st != "OK" and _is_solver_exhaustion(info):
+                # V24.1.1 : épuisement du solveur SAT interne — une seule
+                # relance avec la config renforcée. Jamais de statut OK
+                # sans preuve bv_decide complète.
+                code = build_suite([(n, t, c, a, "scan-repli-boost")
+                                    for (n, t, c, a) in proved], 64,
+                                   boost=True)
+                st, info, dt2 = run_lean(code, tmp, 1, keep=True, timeout=900)
+                dt += dt2
             if st != "OK":
                 print(tr("cli.scan_recomposed_refused", status=st,
                          info=str(info)[:300]))
@@ -398,6 +433,11 @@ def main(argv=None):
                          "réel via llvm-mca -mcpu=CPU (ex. x86-64, native ; "
                          "fail-soft : repli sur le coût abstrait si llvm-mca "
                          "est absent)")
+    ap.add_argument("--bench-vs-llvm", action="store_true",
+                    help="V25 : mesure llvm-mca (cycles CPU, débit "
+                         "Block RThroughput) du programme AVANT et APRÈS "
+                         "optimisation et affiche le gain matériel exact "
+                         "(fail-soft : silencieux si llvm-mca est absent)")
     ap.add_argument("--prove-all-widths", action="store_true",
                     help="V24 : (scalaire) après une preuve OK, prouve la "
                          "règle sur les largeurs 8/16/32/64 et n'enregistre "
@@ -559,6 +599,26 @@ def main(argv=None):
                  gain=f"{gain:.0f}", stage=res["stage"]))
         print(tr("cli.proof_line", lean_s=res["lean_s"]))
         print(tr("cli.minimality_note"))
+        if getattr(args, "bench_vs_llvm", False):
+            # V25 : gain matériel exact avant/après via llvm-mca (fail-soft).
+            try:
+                from mca_cost import bench_before_after
+                bench = bench_before_after(spec_prog, consts, res["prog"],
+                                           res["consts"], n_inputs,
+                                           args.width,
+                                           cpu=getattr(args, "mca_cpu", None))
+            except Exception:
+                bench = None
+            if bench is None:
+                print(tr("cli.bench_none"))
+            else:
+                print(tr("cli.bench_before", rt=bench["before"][0],
+                         cycles=bench["before"][1], cpu=bench["cpu"]))
+                print(tr("cli.bench_after", rt=bench["after"][0],
+                         cycles=bench["after"][1]))
+                print(tr("cli.bench_gain", rt=bench["gain_rthroughput"],
+                         cycles=bench["gain_cycles"],
+                         uops=bench["gain_uops"]))
     elif res["status"] == "FAILED":
         print(tr("cli.failed_note1"))
         print(tr("cli.failed_note2"))
@@ -612,6 +672,14 @@ def main(argv=None):
     os.close(fd)
     try:
         status, info, _ = run_lean(code, tmp_path, n_inputs, keep=True)
+        if status != "OK" and _is_solver_exhaustion(info):
+            # V24.1.1 : épuisement du solveur SAT interne (timeout SAT /
+            # maxheartbeats) — une seule relance avec la config renforcée
+            # (bv_decide boost + acNf). C'est cette relance qui garantit
+            # qu'un mul_315 légitime écrit son .lean et retourne 0. Le
+            # statut reste honnête : jamais de OK sans preuve complète.
+            code = build_suite(entries, args.width, boost=True)
+            status, info, _ = run_lean(code, tmp_path, n_inputs, keep=True)
         if status != "OK":
             print(tr("cli.artifact_refused", status=status, info=str(info)[:300]))
             _write_json(args, name, spec_cost, res, status, False)

@@ -1,0 +1,92 @@
+name: 'Aegis-bv Verified Superoptimizer'
+description: >
+  Certifiably-optimized scalar IR (Lean 4 bv_decide + #print axioms) for
+  your LLVM IR / WAT / expression files. Aegis-bv v25 — fail-closed:
+  nothing is rewritten without a complete machine-checked proof.
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  files:
+    description: 'Multiline list of .ll files to scan and optimize (required)'
+    required: true
+  profile:
+    description: 'Power profile: eco | balanced | max | extreme'
+    required: false
+    default: 'balanced'
+  max-cost:
+    description: 'Max IR cost for the optimizer search'
+    required: false
+    default: '6'
+  lean-db:
+    description: "Enable the optional Lean 4 identity gold mine ('true'/'false', default off)"
+    required: false
+    default: 'false'
+  vectorize-mem:
+    description: "Also run whole-file memory vectorization ('true'/'false', default off)"
+    required: false
+    default: 'false'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Cache elan (Lean toolchain)
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.elan
+          ~/.cargo
+        key: ${{ runner.os }}-aegis-lean-4.28.0
+
+    - name: Install Lean 4.28.0 (elan)
+      shell: bash
+      run: |
+        if ! command -v elan >/dev/null 2>&1; then
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+        fi
+        export PATH="$HOME/.elan/bin:$PATH"
+        elan toolchain install leanprover/lean4:v4.28.0 2>/dev/null || \
+          elan toolchain install leanprover/lean4:stable
+        lean --version
+
+    - name: Install Bitwuzla (best effort, fail-soft)
+      shell: bash
+      run: |
+        pip install bitwuzla 2>/dev/null || echo "bitwuzla unavailable — pipeline falls back to Rust engine + Lean 4 only"
+
+    - name: Install Aegis-bv
+      shell: bash
+      run: |
+        export PATH="$HOME/.elan/bin:$PATH"
+        python3 -m pip install --upgrade pip
+        python3 -m pip install .
+
+    - name: Scan and certify
+      shell: bash
+      env:
+        AEGIS_PROFILE: ${{ inputs.profile }}
+      run: |
+        export PATH="$HOME/.elan/bin:$PATH"
+        extra=""
+        if [ "${{ inputs.lean-db }}" = "true" ]; then
+          extra="$extra --lean-db"
+        fi
+        if [ "${{ inputs.vectorize-mem }}" = "true" ]; then
+          extra="$extra --vectorize-mem"
+        fi
+        rc_total=0
+        while IFS= read -r f; do
+          [ -z "$f" ] && continue
+          echo "::group::aegis-bv --scan-file $f"
+          # shellcheck disable=SC2086
+          aegis-bv --scan-file "$f" \
+            --profile "${{ inputs.profile }}" \
+            --max-cost "${{ inputs.max-cost }}" \
+            $extra \
+            || rc_total=1
+          echo "::endgroup::"
+        done <<EOF
+        ${{ inputs.files }}
+        EOF
+        exit $rc_total
