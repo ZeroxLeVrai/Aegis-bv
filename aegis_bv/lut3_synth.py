@@ -1,13 +1,21 @@
-"""V21.3 — découverte algorithmique de lut3 et de motifs SWAR→SIMD.
+"""V23 — découverte algorithmique de lut3 et de motifs SWAR→SIMD.
 
 lut3 : on évalue la spec avec A/B/C = motifs 0xF0/0xCC/0xAA répliqués.
 Chaque position de bit j couvre la combinaison (j&7) ; l'octet résultat
 EST l'imm8. Aucune table pré-calculée, aucun nom de cible (règle 1).
+V23 : les feuilles CONSTANTES gardent leur vraie valeur (ex. MASK128
+dans `~x = x ^ MASK128`) au lieu d'être rejetées ; une garde
+extensionnelle déterministe filtre les rares combinaisons constantes
+pour lesquelles l'encodage par minterms ne se projette pas — générateur
+uniquement : les oracles du pipeline re-prouvent tout candidat.
 
 SWAR→SIMD : on teste l'égalité extensionnelle de la spec avec vadd32 /
 vsub32 / vxor128 sur les voies, puis on PROPOSE le candidat. Les oracles
 du pipeline re-vérifient tout (règle 2).
 """
+import random
+from itertools import combinations
+
 from ir import ir_eval, prog_cost, SELECT, SHIFTS
 from ops_ext import EXT_ARITY
 
@@ -40,11 +48,19 @@ _BITWISE = ("and", "or", "xor")
 
 
 def propose_lut3(spec_prog, consts, n_inputs, width=128):
-    """Compresse un arbre bit-à-bit à ≤3 feuilles de BASE en une lut3.
+    """Compresse un arbre bit-à-bit en une seule lut3 de coût 1.
 
     V22.2 : les registres TEMPORAIRES (r ≥ n_base) ne comptent plus comme
-    feuilles — un arbre multi-instructions (x&y)^c, etc. est compressé en
-    une seule lut3 de coût 1 au lieu d'être rejeté.
+    feuilles — un arbre multi-instructions est compressé au lieu d'être
+    rejeté.
+    V23 : les feuilles CONSTANTES gardent leur vraie valeur (ex. MASK128
+    dans `(x&y) | (~x & MASK128)`) au lieu d'être rejetées quand elles ne
+    coïncident pas avec un motif. Le trio d'opérandes est CHOISI par
+    cohérence de minterms sur toutes les combinaisons de 3 feuilles : une
+    constante redondante (absorbée dans l'imm, ex. `& 1`) peut ainsi être
+    écartée au profit d'une constante porteuse (ex. le masque). Générateur
+    uniquement : une garde extensionnelle déterministe filtre les candidats
+    non projetables, et les oracles du pipeline re-prouvent tout.
     """
     if width != 128 or not spec_prog:
         return None
@@ -52,42 +68,71 @@ def propose_lut3(spec_prog, consts, n_inputs, width=128):
         return None
     n_base = n_inputs + len(consts)
     leaves = sorted({r for p in spec_prog for r in _operands(p) if r < n_base})
-    if len(leaves) != 3:
+    if len(leaves) < 3:
         return None
     m = (1 << width) - 1
-    pat = [0, 0, 0]
-    for k in range(8):
-        for i in range(3):
-            if (k >> (2 - i)) & 1:
-                pat[i] |= 1 << k
-    rep = lambda b: int.from_bytes(bytes([b]) * (width // 8), "little") & m
-    vals = [0] * n_inputs
-    for i, r in enumerate(leaves):
-        v = rep(pat[i])
-        if r < n_inputs:
-            vals[r] = v
-        else:
-            if consts[r - n_inputs] & m != v:
-                return None      # la feuille constante n'est pas le motif
-    # On substitue les motifs : évaluation symbolique par minterms.
-    sub = list(spec_prog)
-    imm = 0
-    probe = [rep(pat[0]), rep(pat[1]), rep(pat[2])]
-    regs = {}
-    for i, r in enumerate(leaves):
-        regs[r] = probe[i]
-    for inst in sub:
-        op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
-        a = regs[r1]; b = regs[r2]
-        out = ir_eval(op, a, b, 0, width)
-        regs[n_base + sub.index(inst)] = out
-    out = regs[n_base + len(sub) - 1]
-    for k in range(8):
-        if (out >> k) & 1:
-            imm |= 1 << k
-    # pool de constantes : inchangé (les 3 feuilles sont des regs de base)
-    prog = [("lut3", leaves[0], leaves[1], leaves[2], imm)]
-    return prog, list(consts), prog_cost(prog)
+    # Choix du trio d'opérandes, combo par combo. La spec est bit-à-bit :
+    # le bit k de la sortie ne dépend QUE des bits de position k des regs
+    # de base. Pour chaque combinaison (a, b, c) de 3 feuilles et chaque
+    # minterm j ∈ [0,8), on sonde directement : les entrées du trio sont
+    # placées bit à bit (bit k* = bits de j), les CONSTANTES restent à
+    # leur vraie valeur (fix V23 — ex. MASK128), et l'imm[j] est lu sur la
+    # sortie. Double sonde (remplissage 0 puis tout-uns) : un écart prouve
+    # une dépendance à un registre hors trio → combinaison rejetée. Une
+    # combinaison j dont les bits de constante ne sont atteignables à
+    # aucune position est non définissable → trio rejeté (couverture).
+    for combo in combinations(leaves, 3):
+        const_pos = [p for p, r in enumerate(combo) if r >= n_inputs]
+        pos_for = {}
+        reachable = True
+        for j in range(8):
+            want = tuple((j >> (2 - p)) & 1 for p in const_pos)
+            ks = [k for k in range(8)
+                  if tuple((consts[combo[p] - n_inputs] >> k) & 1
+                           for p in const_pos) == want]
+            if not ks:
+                reachable = False
+                break
+            pos_for[j] = ks[0]
+        if not reachable:
+            continue
+        imm = 0
+        coherent = True
+        for j in range(8):
+            k = pos_for[j]
+            outs = []
+            for filler in (0, m):
+                ivals = [filler] * n_inputs
+                for p, r in enumerate(combo):
+                    if r < n_inputs:
+                        bit = (j >> (2 - p)) & 1
+                        ivals[r] = (m ^ (1 << k)) & filler | (bit << k)
+                outs.append(_eval_at(spec_prog, consts, n_inputs, ivals,
+                                     width) & (1 << k))
+            if outs[0] != outs[1]:
+                coherent = False
+                break
+            if outs[0]:
+                imm |= 1 << j
+        if not coherent:
+            continue
+        prog = [("lut3", combo[0], combo[1], combo[2], imm)]
+        # Garde extensionnelle déterministe (générateur, jamais un juge) :
+        # écarte sans coût oracle les rares candidats dont la projection
+        # par minterms ne se transporte pas aux entrées réelles.
+        rng = random.Random(0x5EED)
+        pts = [tuple(rng.getrandbits(width) for _ in range(n_inputs))
+               for _ in range(24)]
+        edges = (0, 1, m)
+        if n_inputs == 1:
+            pts.extend((e,) for e in edges)
+        elif n_inputs == 2:
+            pts.extend((a, b) for a in edges for b in edges)
+        if all(_eval_at(prog, consts, n_inputs, v, width)
+               == _eval_at(spec_prog, consts, n_inputs, v, width)
+               for v in pts):
+            return prog, list(consts), prog_cost(prog)
+    return None
 
 
 def propose_swar(spec_prog, consts, n_inputs, width=128):

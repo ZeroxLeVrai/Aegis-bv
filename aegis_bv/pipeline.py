@@ -285,16 +285,32 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
         cur_cexs = list(cexs)
         ok = False
-        for _ in range(MAX_CEX_ITER):
-            ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,
-                                       n_inputs, cur_cexs, width)
-            if ok:
-                break
-            if cex is None or cex in cur_cexs:
-                ok = False
-                break
-            cur_cexs.append(cex)
-            log(f"↻ CEX x=0x{cex[0]:016x}")
+        # V23 : preuve rapide 128-bit pour l'étage "logic" (lut3/SWAR).
+        # Sur 128 bits, Bitwuzla bit-blasté est très lent alors que Lean 4
+        # bv_decide (CaDiCaL) tranche en ~1-2 s. On garde diff_check (272
+        # points) comme oracle 1, puis on passe DIRECTEMENT au juge Lean,
+        # juge final complet — la chaîne d'oracles n'est pas affaiblie pour
+        # autant : tout statut OK reste une preuve Lean intégrale, et les
+        # autres étages/largeurs conservent Bitwuzla.
+        if width == 128 and stage == "logic":
+            cex = diff_check(cand, cconsts, spec_prog, consts,
+                             n_inputs, cur_cexs, width)
+            if cex is not None:
+                if cex not in cur_cexs:
+                    log(f"↻ CEX x=0x{cex[0]:016x}")
+                continue
+            ok = True
+        else:
+            for _ in range(MAX_CEX_ITER):
+                ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,
+                                           n_inputs, cur_cexs, width)
+                if ok:
+                    break
+                if cex is None or cex in cur_cexs:
+                    ok = False
+                    break
+                cur_cexs.append(cex)
+                log(f"↻ CEX x=0x{cex[0]:016x}")
         if not ok or cost >= spec_cost:
             continue
         cand_lean = prog_to_lean(cand, cconsts, n_inputs, None, width)

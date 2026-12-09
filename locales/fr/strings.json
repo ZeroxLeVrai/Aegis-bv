@@ -139,10 +139,10 @@
   "menu.consts_not_found": "\n⚠ {n} constantes sans candidat dans le budget (recherche incomplète ou domaine épuisé) — optimalité NON établie",
   "menu.consts_rejected": "  ⚠ {n} constantes avec candidat rejeté par Bitwuzla",
   "menu.consts_cheap": "\n★ {cheap}/{n} constantes avec candidat prouvé en ≤ 2 instructions",
-  "menu.consts_cheap_note": "    (powers of 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)",
+  "menu.consts_cheap_note": "    (puissances de 2 → 1 shift ; k = 2^m ± 1 → shift+add/sub)",
   "menu.cost_note1": "\nNote : « coût candidat » signifie programme trouvé et équivalent,",
   "menu.cost_note2": "  PAS minimal — la recherche est bornée par les budgets.",
-  "menu.mode4_banner": "MODE 4 — DÉMO ********ÉE (4 fonctions inédites)",
+  "menu.mode4_banner": "MODE 4 — DÉMO CERTIFIÉE (4 fonctions inédites)",
   "menu.mode4_desc": "Pipeline complet : e-graph → Rust -O3 → SMT Bitwuzla → juge Lean 4.\n",
   "menu.demo_error": "  ✗ {name} : {etype} : {e}",
   "menu.demo_result": "\n★ {ok}/{n} démos réussies — livrables Optimized_*.lean",
@@ -194,5 +194,9 @@
   "diagnose.proved_unsat_in_space": "  tout l'espace < coût spec a été ÉPUISÉ (Rust/Bitwuzla, sans timeout) : mathématiquement impossible avec les constantes et opérateurs actuels — un autre jeu de constantes peut rester possible.",
   "diagnose.missing_magic_const": "  la spec dépend d'une constante non triviale et --free-consts = 0 : la synthèse SMT ne peut pas inventer la constante magique nécessaire.",
   "diagnose.budget_or_timeout": "  budget de nœuds ou temps atteint — recherche INCOMPLÈTE (ce n'est PAS une preuve d'impossibilité). Augmenter --max-cost ou le budget peut suffire.",
-  "diagnose.suggestion_cmd": "  ↳ essayer : {cmd}"
+  "diagnose.suggestion_cmd": "  ↳ essayer : {cmd}",
+  "cli.rewrite_requires_scan": "  ✗ --rewrite-ir requiert --scan-file (et un fichier .ll).",
+  "cli.rewrite_done": "  rewrite   : {path} → OK — {n} bloc(s) réécrit(s) (Lean OK uniquement)",
+  "cli.rewrite_none": "  rewrite   : aucun bloc réécrit (aucun bloc prouvé éligible — fail-closed)",
+  "cli.rewrite_error": "  ⚠ réécriture ignorée : {e}"
 }
