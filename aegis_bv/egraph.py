@@ -621,11 +621,13 @@ def extract_dag_exact(g, root, max_states=4096):
     décide classe par classe, enfants d'abord (Branch-and-Bound avec borne
     inférieure précalculée : l'élagage converge en quelques états sur les
     graphes réels). Chaque e-classe choisit son représentant de coût
-    minimal ; le partage est ensuite matérialisé par tree_to_prog
-    (mémoïsation par valeur). Garde anti-cycle : un nœud dont une classe
-    enfant n'est pas encore décidée est écarté. Si `max_states` est
-    atteint (graphes pathologiques), repli automatique sur l'extracteur
-    glouton `extract` — jamais de promesse non tenue.
+    minimal ; le total final ne somme QUE les e-classes réellement
+    atteintes depuis la racine avec les choix courants (une branche morte
+    plus chère ne gonfle jamais le coût extrait) ; le partage est ensuite
+    matérialisé par tree_to_prog (mémoïsation par valeur). Garde anti-cycle :
+    un nœud dont une classe enfant n'est pas encore décidée est écarté.
+    Si `max_states` est atteint (graphes pathologiques), repli automatique
+    sur l'extracteur glouton `extract` — jamais de promesse non tenue.
     """
     root = g.find(root)
 
@@ -694,7 +696,29 @@ def extract_dag_exact(g, root, max_states=4096):
             if cost + suffix_lb[i] >= best_cost[0]:
                 return
             if i == len(order):
-                best_cost[0] = cost
+                # Coût DAG RÉEL : seules les e-classes atteintes depuis la
+                # racine avec les choix courants sont payées — une classe
+                # dont aucun représentant choisi ne référence le sous-arbre
+                # est une branche morte qui ne doit PAS gonfler le total.
+                # (suffix_lb, elle, reste une borne inférieure sûre : elle
+                # SUR-estime les classes atteignables, donc n'élide jamais
+                # l'optimum.)
+                seen = set()
+                real_cost = 0
+                st = [root]
+                while st:
+                    cid = st.pop()
+                    if cid in seen:
+                        continue
+                    seen.add(cid)
+                    c_cost, c_node = chosen[cid]
+                    real_cost += c_cost
+                    if c_node[0] not in ("var", "const"):
+                        st.extend(g.find(k) for k in c_node[1:])
+                if real_cost >= best_cost[0]:
+                    return
+                best_cost[0] = real_cost
+                best_choice.clear()
                 best_choice.update(chosen)
                 return
             states[0] += 1
