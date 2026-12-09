@@ -32,7 +32,7 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 14 — isolation récursion noyau (théorèmes autonomes)
+      - name: "Passe 14 - isolation recursion noyau (theoremes autonomes)"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           mkdir -p /tmp/diag14
@@ -41,77 +41,78 @@ jobs:
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
-
           W = 2 ** 64
           mp = 2635249153387078803
           M10 = 14757395258967641293
           SIMP = lj._NAT_SIMP
-
           def defs(name, spec, consts):
               res = const_div.synthesize(spec, consts, 1, width=64)
               targ = lj._natize(prog_to_lean(spec, consts, 1, None, 64))
               cand = lj._natize(prog_to_lean(res[0], res[1], 1, None, 64))
-              return (f"def {name}_targ (x : BitVec 64) : BitVec 64 := {targ}\n"
-                      f"def {name}_cand (x : BitVec 64) : BitVec 64 := {cand}\n")
-
-          # div7_sa : faits en théorèmes autonomes
-          c = f"(x.toNat * {mp} / {W})"
-          body = lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n"
-          body += defs("t7", [("udiv", 0, 1, 0, 0)], [7])
-          body += f"theorem hT1_7 (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : {c} <= x.toNat := by omega\n"
-          body += f"theorem hst2_7 (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : ({W} - {c} + x.toNat) % {W} = x.toNat - {c} := by omega\n"
-          body += f"theorem hT2_7 (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : {c} + ((x.toNat - {c}) / 2) < {W} := by omega\n"
-          body += f"theorem hst3_7 (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : ({c} + ((x.toNat - {c}) / 2)) % {W} = {c} + ((x.toNat - {c}) / 2) := by omega\n"
-          body += f"theorem hQ7 (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : ({c} + ((x.toNat - {c}) / 2)) / 4 = x.toNat / 7 := by omega\n"
-          body += f"""theorem t7 (x : BitVec 64) : t7_cand x = t7_targ x := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [t7_cand, t7_targ, {SIMP}]
-  all_goals
-    have hlt : x.toNat < 2 ^ 64 := x.isLt
-    have hst1 : {c} % {W} = {c} := hT1_7 x hlt
-    try rw [hst1]
-    have g1 := hst2_7 x hlt
-    try rw [g1]
-    have g2 := hT2_7 x hlt
-    have g3 := hst3_7 x hlt
-    try rw [g3]
-    have g4 := hQ7 x hlt
-    try rw [g4]
-    try omega
-#print axioms t7\n"""
-          open("/tmp/diag14/div7_sa.lean", "w").write(body)
-
-          # div7_min : strips seul (les oméga des hst/hQ volent-ils ?)
-          body2 = lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n"
-          body2 += defs("t7m", [("udiv", 0, 1, 0, 0)], [7])
-          body2 += f"""theorem t7m (x : BitVec 64) : t7m_cand x = t7m_targ x := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [t7m_cand, t7m_targ, {SIMP}]
-  all_goals
-    have hlt : x.toNat < 2 ^ 64 := x.isLt
-    have hst1 : {c} % {W} = {c} := by omega
-    try rw [hst1]
-    try omega
-#print axioms t7m\n"""
-          open("/tmp/diag14/div7_min.lean", "w").write(body2)
-
-          # urem10_sa
-          cc = f"(x.toNat * {M10} / {W})"
-          body3 = lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n"
-          body3 += defs("u10", [("urem", 0, 1, 0, 0)], [10])
-          body3 += f"theorem hQ10s (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : {cc} / 8 = x.toNat / 10 := by omega\n"
-          body3 += f"""theorem u10 (x : BitVec 64) : u10_cand x = u10_targ x := by
-  apply BitVec.eq_of_toNat_eq
-  simp only [u10_cand, u10_targ, {SIMP}]
-  all_goals
-    have hlt : x.toNat < 2 ^ 64 := x.isLt
-    have hst1 : {cc} % {W} = {cc} := by omega
-    try rw [hst1]
-    have g1 := hQ10s x hlt
-    try rw [g1]
-    try omega
-#print axioms u10\n"""
-          open("/tmp/diag14/urem10_sa.lean", "w").write(body3)
+              return ("def %s_targ (x : BitVec 64) : BitVec 64 := %s\n"
+                      "def %s_cand (x : BitVec 64) : BitVec 64 := %s\n"
+                      % (name, targ, name, cand))
+          def thm(nm, stmt):
+              return "theorem %s (x : BitVec 64) (hlt : x.toNat < 2 ^ 64) : %s := by omega\n" % (nm, stmt)
+          c = "(x.toNat * %d / %d)" % (mp, W)
+          L = []
+          L.append(lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n")
+          L.append(defs("t7", [("udiv", 0, 1, 0, 0)], [7]))
+          L.append(thm("hT1_7", "%s <= x.toNat" % c))
+          L.append(thm("hst2_7", "(%d - %s + x.toNat) %% %d = x.toNat - %s" % (W, c, W, c))
+          L.append(thm("hT2_7", "%s + ((x.toNat - %s) / 2) < %d" % (c, c, W))
+          L.append(thm("hst3_7", "(%s + ((x.toNat - %s) / 2)) %% %d = %s + ((x.toNat - %s) / 2)" % (c, c, W, c, c))
+          L.append(thm("hQ7", "(%s + ((x.toNat - %s) / 2)) / 4 = x.toNat / 7" % (c, c))
+          tac = ["theorem t7 (x : BitVec 64) : t7_cand x = t7_targ x := by",
+                "  apply BitVec.eq_of_toNat_eq",
+                "  simp only [t7_cand, t7_targ, %s]" % SIMP,
+                "  all_goals",
+                "    have hlt : x.toNat < 2 ^ 64 := x.isLt",
+                "    have hst1 : %s %% %d = %s := hT1_7 x hlt" % (c, W, c),
+                "    try rw [hst1]",
+                "    have g1 := hst2_7 x hlt",
+                "    try rw [g1]",
+                "    have g2 := hT2_7 x hlt",
+                "    have g3 := hst3_7 x hlt",
+                "    try rw [g3]",
+                "    have g4 := hQ7 x hlt",
+                "    try rw [g4]",
+                "    try omega",
+                "#print axioms t7", ""]
+          L.append("\n".join(tac))
+          open("/tmp/diag14/div7_sa.lean", "w").write("".join(L))
+          L2 = []
+          L2.append(lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n")
+          L2.append(defs("t7m", [("udiv", 0, 1, 0, 0)], [7]))
+          tac2 = ["theorem t7m (x : BitVec 64) : t7m_cand x = t7m_targ x := by",
+                  "  apply BitVec.eq_of_toNat_eq",
+                  "  simp only [t7m_cand, t7m_targ, %s]" % SIMP,
+                  "  all_goals",
+                  "    have hlt : x.toNat < 2 ^ 64 := x.isLt",
+                  "    have hst1 : %s %% %d = %s := by omega" % (c, W, c),
+                  "    try rw [hst1]",
+                  "    try omega",
+                  "#print axioms t7m", ""]
+          L2.append("\n".join(tac2))
+          open("/tmp/diag14/div7_min.lean", "w").write("".join(L2))
+          cc = "(x.toNat * %d / %d)" % (M10, W)
+          L3 = []
+          L3.append(lj.LEAN_HEADER + "\nset_option maxRecDepth 200000\n\n")
+          L3.append(defs("u10", [("urem", 0, 1, 0, 0)], [10]))
+          L3.append(thm("hQ10s", "%s / 8 = x.toNat / 10" % cc))
+          tac3 = ["theorem u10 (x : BitVec 64) : u10_cand x = u10_targ x := by",
+                  "  apply BitVec.eq_of_toNat_eq",
+                  "  simp only [u10_cand, u10_targ, %s]" % SIMP,
+                  "  all_goals",
+                  "    have hlt : x.toNat < 2 ^ 64 := x.isLt",
+                  "    have hst1 : %s %% %d = %s := by omega" % (cc, W, cc),
+                  "    try rw [hst1]",
+                  "    have g1 := hQ10s x hlt",
+                  "    try rw [g1]",
+                  "    try omega",
+                  "#print axioms u10", ""]
+          L3.append("\n".join(tac3))
+          open("/tmp/diag14/urem10_sa.lean", "w").write("".join(L3))
           PYEOF
           fail=0
           for f in /tmp/diag14/*.lean; do
