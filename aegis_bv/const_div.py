@@ -190,9 +190,12 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if op != "urem":
                 continue
             k = d.bit_length() - 1
-            line = (f"have hmask{d} : ({d - 1} : Nat) = 2 ^ {k} - 1 "
-                    f":= by decide\nrw [hmask{d}, "
-                    f"Nat.and_two_pow_sub_one_eq_mod]")
+            line = (f"have hmask{d} : {var}.toNat &&& {d - 1} = "
+                    f"{var}.toNat % {d} := by\n"
+                    f"  have hd{d} : ({d - 1} : Nat) = 2 ^ {k} - 1 "
+                    f":= by decide\n"
+                    f"  rw [hd{d}, Nat.and_two_pow_sub_one_eq_mod]\n"
+                    f"  try omega")
         else:
             magic = magic_udiv(d, width)
             if magic is None:
