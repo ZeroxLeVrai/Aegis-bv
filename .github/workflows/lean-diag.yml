@@ -32,46 +32,34 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 16 - 8 cas reels (maxRecDepth 1M)"
+      - name: "Passe 17 - trace_state avant omega final (div7/urem10/urem7)"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag16
+          mkdir -p /tmp/diag17
           python3 - <<'PYEOF'
           import sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
-          cases = [
-              ("x_div3",   [("udiv", 0, 1, 0, 0)], [3]),
-              ("x_urem10", [("urem", 0, 1, 0, 0)], [10]),
-              ("x_div7",   [("udiv", 0, 1, 0, 0)], [7]),
-              ("x_div8",   [("udiv", 0, 1, 0, 0)], [8]),
-              ("x_urem8",  [("urem", 0, 1, 0, 0)], [8]),
-              ("x_div1",   [("udiv", 0, 1, 0, 0)], [1]),
-              ("x_urem7",  [("urem", 0, 1, 0, 0)], [7]),
-              ("x_div255", [("udiv", 0, 1, 0, 0)], [255]),
-          ]
-          for name, spec, consts in cases:
+          _orig = lj._nat_thm
+          def traced(*a, **k):
+              code = _orig(*a, **k)
+              return code.replace("    try omega", "    trace_state\n    try omega")
+          lj._nat_thm = traced
+          for name, spec, consts in [("x_div7", [("udiv", 0, 1, 0, 0)], [7]),
+                                     ("x_urem10", [("urem", 0, 1, 0, 0)], [10]),
+                                     ("x_urem7", [("urem", 0, 1, 0, 0)], [7])]:
               res = const_div.synthesize(spec, consts, 1, width=64)
-              assert res is not None, name
               targ = prog_to_lean(spec, consts, 1, None, 64)
               cand = prog_to_lean(res[0], res[1], 1, None, 64)
               facts = const_div.lean_nat_facts(spec, consts, 1, 64)
-              code = lj.build_lean(name, targ, cand, 1, width=64,
-                                   nat_facts=facts)
-              open("/tmp/diag16/%s.lean" % name, "w").write(code)
+              code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
+              open("/tmp/diag17/%s.lean" % name, "w").write(code)
           PYEOF
-          fail=0
-          for f in /tmp/diag16/*.lean; do
+          for f in /tmp/diag17/*.lean; do
             echo "=== $f ==="
-            start=$SECONDS
-            if timeout 300 lean "$f" > /tmp/diag16/$(basename $f).out 2>&1; then
-              echo "RESULT: PASS ($((SECONDS-start))s)"
-            else
-              echo "RESULT: FAIL ($((SECONDS-start))s)"
-              fail=1
-              echo "---- erreurs ----"
-              grep -E "error" -A 6 /tmp/diag16/$(basename $f).out | head -50
-            fi
+            timeout 300 lean "$f" > /tmp/diag17/$(basename $f).out 2>&1 || true
+            echo "RESULT: $(grep -c "error" /tmp/diag17/$(basename $f).out) erreurs"
+            cat /tmp/diag17/$(basename $f).out
           done
-          exit $fail
+          exit 0
