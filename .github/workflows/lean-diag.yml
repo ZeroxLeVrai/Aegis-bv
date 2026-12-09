@@ -1,0 +1,88 @@
+name: Lean diagnostic (bv_decide udiv/mulhu)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/lean-diag.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-diag-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache elan / Lean 4.28.0
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean4-v4.28.0-${{ runner.os }}
+      - name: Installation Lean 4.28.0 (elan)
+        run: |
+          if ! "$HOME/.elan/bin/lean" --version 2>/dev/null | grep -q "4.28.0"; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          lean --version
+      - name: Sondes bv_decide
+        run: |
+          mkdir -p /tmp/diag
+          python3 - <<'PYEOF'
+          import os
+          M = 12297829382473034411  # 0xAAAAAAAB
+          HDR = """import Std.Tactic.BVDecide
+          set_option maxHeartbeats 4000000
+          set_option maxRecDepth 4096
+          set_option linter.unusedVariables false
+          """
+          probes = {}
+          # P1 : émission ACTUELLE (targ udiv, cand mulhu extractLsb') — reproduit l'échec CI
+          probes["p1_current"] = (f"(BitVec.udiv x (3 : BitVec 64))",
+                                  f"((BitVec.extractLsb' 64 64 (BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64))) >>> 1)")
+          # P2 : identité division BitVec — bv_decide supporte-t-il udiv/umod ?
+          probes["p2_udiv_identity"] = (
+              "((BitVec.udiv x (3 : BitVec 64)) + (BitVec.umod x (3 : BitVec 64)) * (3 : BitVec 64))",
+              "x")
+          # P3 : mulhu seul vs extraction equivalente (sans udiv dans la cible)
+          probes["p3_mulhu_extract"] = (
+              f"(BitVec.extractLsb' 64 64 (BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64)))",
+              f"(BitVec.setWidth 64 ((BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64)) >>> 64))")
+          # P4 : émission actuelle + config boost
+          probes["p4_boost"] = (None, None)  # traité à part
+          for name, (targ, cand) in probes.items():
+              if targ is None:
+                  continue
+              body = HDR + f"\ndef t_targ (x : BitVec 64) : BitVec 64 := {targ}\n"
+              body += f"def t_cand (x : BitVec 64) : BitVec 64 := {cand}\n"
+              body += f"theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\nsimp only [t_cand, t_targ] <;> bv_decide\n#print axioms probe\n"
+              with open(f"/tmp/diag/{name}.lean", "w") as f:
+                  f.write(body)
+          # P4 : boost
+          body = HDR + "\ndef t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
+          body += f"def t_cand (x : BitVec 64) : BitVec 64 := ((BitVec.extractLsb' 64 64 (BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64))) >>> 1)\n"
+          body += "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\nsimp only [t_cand, t_targ] <;> bv_decide (config := { timeout := 120, acNf := true })\n#print axioms probe\n"
+          with open("/tmp/diag/p4_boost.lean", "w") as f:
+              f.write(body)
+          # P5 : simp avec lemmes stdlib sur udiv avant bv_decide
+          body = HDR + "\ndef t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
+          body += f"def t_cand (x : BitVec 64) : BitVec 64 := ((BitVec.extractLsb' 64 64 (BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64))) >>> 1)\n"
+          body += "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\nsimp only [t_cand, t_targ, BitVec.udiv_eq_urem_mul_add] <;> bv_decide\n#print axioms probe\n"
+          with open("/tmp/diag/p5_lemmas.lean", "w") as f:
+              f.write(body)
+          PYEOF
+          for f in /tmp/diag/*.lean; do
+            echo "=== $f ==="
+            if timeout 300 lean "$f" 2>&1; then
+              echo "RESULT: PASS"
+            else
+              echo "RESULT: FAIL"
+            fi
+          done
