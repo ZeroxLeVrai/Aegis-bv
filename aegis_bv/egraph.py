@@ -256,6 +256,58 @@ def _semantic_merge(g, max_pairs=SEMANTIC_MAX_PAIRS):
     return merged
 
 
+
+
+def _union_const_mul_chain(g, root, c, base):
+    """V24 — const_mul récursif : unionne un e-node `mul(base, c)` (c > 1 non
+    puissance de 2) avec le sous-arbre add/sub/shl reconstruit depuis la
+    chaîne const_mul (cache const_mul_cache.json inclus), appliqué à `base`.
+
+    SONORE par construction : la chaîne est une identité d'anneau Z/2^w
+    (chaque étape reconstruit le coefficient exact) Appliquée au multiplicative
+    `base` — le coefficient 1 est mappé sur l'e-node de `base`, JAMAIS sur une
+    constante. Refus silencieux (fail-soft) si la chaîne est absente, trop
+    longue (>= mul), ou incohérente. Largeurs supportées par const_mul
+    uniquement (8/16/32/64).
+    """
+    if g.width not in (8, 16, 32, 64):
+        return
+    c &= g.mask
+    if c <= 1 or (c & (c - 1)) == 0:
+        return
+    try:
+        from const_mul import _chain_for, OP_COST
+        chain = _chain_for(c, g.width)
+    except Exception:
+        return
+    if not chain or len(chain) >= OP_COST["mul"]:
+        return
+    m = g.mask
+    coef = {1 & m: base}  # coefficient 1 == le multiplicande (e-node), pas const 1
+    cur = coef[1 & m]
+    for (kind, vi, vj, a) in chain:
+        try:
+            if kind == "shl":
+                amt = a & (g.width - 1)
+                base = coef[vi]
+                cur = g.add(("shl", base, g.add(("const", amt))))
+                val = (vi << amt) & m
+            elif kind == "add":
+                cur = g.add(("add", coef[vi], coef[vj]))
+                val = (vi + vj) & m
+            elif kind == "sub":
+                cur = g.add(("sub", coef[vi], coef[vj]))
+                val = (vi - vj) & m
+            else:
+                return
+        except KeyError:
+            return
+        coef[val] = cur
+    if coef.get(c) is None or g.find(coef[c]) != g.find(cur):
+        return
+    g.union(root, coef[c])
+
+
 def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
     """Saturation : règles sonores appliquées sur les e-classes."""
     commut = COMMUTATIVE_ALL
@@ -297,6 +349,8 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
                 if op == "mul" and v != 0 and (v & (v - 1)) == 0:
                     g.union(c_root, g.add(("shl", a,
                                            g.add(("const", v.bit_length() - 1)))))
+                if op == "mul" and v > 1 and (v & (v - 1)) != 0:
+                    _union_const_mul_chain(g, c_root, v, a)  # V24 récursif
                 if op in SHIFTS and (v & (g.width - 1)) == 0:
                     g.union(c_root, a)
             for v in const_a:
@@ -307,6 +361,8 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
                 if op == "mul" and v != 0 and (v & (v - 1)) == 0:
                     g.union(c_root, g.add(("shl", b,
                                            g.add(("const", v.bit_length() - 1)))))
+                if op == "mul" and v > 1 and (v & (v - 1)) != 0:
+                    _union_const_mul_chain(g, c_root, v, b)  # V24 récursif
             if a == b:
                 if op in ("sub", "xor", "vxor128"):
                     g.union(c_root, g.add(("const", 0)))

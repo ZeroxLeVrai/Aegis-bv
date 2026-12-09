@@ -25,7 +25,8 @@ import tempfile
 import threading
 import time
 
-from ir import (MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
+from ir import (_simd_lane_consts,
+                MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
                 SYNTH_OPS,
                 COMMUTATIVE_ALL, MASK128, SIMD_L32, SIMD_H32, SIMD_ONES32,
                 mask_for, simd_lane_mask, base_tests, prog_on_tests,
@@ -205,25 +206,30 @@ class Bz:
         return (v.str() if hasattr(v, "str") else str(v)).strip() == "true"
 
 
-def _bz_simd(ctx, op, a, b):
-    """Encodage SIMD 128 sans extracteurs indexés : SWAR + shifts constants."""
-    if op == "vxor128":
+def _bz_simd(ctx, op, a, b, width=128):
+    """Encodage SIMD sans extracteurs indexés : SWAR + shifts constants.
+
+    V24 : paramétré par largeur — voies 32 bits sur 128/256/512.
+    """
+    if op in ("vxor128", "vxor256", "vxor512"):
         return ctx.xor(a, b)
-    if op == "vadd32":
-        low = ctx.and_(ctx.add(ctx.and_(a, ctx.val(SIMD_L32)),
-                               ctx.and_(b, ctx.val(SIMD_L32))), ctx.val(MASK128))
-        return ctx.xor(ctx.xor(low, ctx.and_(a, ctx.val(SIMD_H32))),
-                       ctx.and_(b, ctx.val(SIMD_H32)))
-    if op == "vsub32":
-        nb = ctx.xor(b, ctx.val(MASK128))
-        return _bz_simd(ctx, "vadd32", _bz_simd(ctx, "vadd32", a, nb),
-                        ctx.val(SIMD_ONES32))
+    if op in ("vadd32", "vsub32"):
+        L, H, ones, total = _simd_lane_consts(width)
+        low = ctx.and_(ctx.add(ctx.and_(a, ctx.val(L)),
+                               ctx.and_(b, ctx.val(L))), ctx.val(total))
+        if op == "vadd32":
+            return ctx.xor(ctx.xor(low, ctx.and_(a, ctx.val(H))),
+                           ctx.and_(b, ctx.val(H)))
+        nb = ctx.xor(b, ctx.val(total))
+        return _bz_simd(ctx, "vadd32", _bz_simd(ctx, "vadd32", a, nb, width),
+                        ctx.val(ones), width)
     raise ValueError(f"op SIMD non binaire : {op}")
 
 
-def _bz_vshl32_const(ctx, a, amt):
+def _bz_vshl32_const(ctx, a, amt, width=128):
     k = amt & 31
-    return ctx.and_(ctx.shl(a, ctx.val(k)), ctx.val(simd_lane_mask(k)))
+    return ctx.and_(ctx.shl(a, ctx.val(k)),
+                    ctx.val(simd_lane_mask(k, width // 32)))
 
 
 def _bz_vpshufb_const(ctx, a, idx):
@@ -259,13 +265,14 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
             elif op == "rotl": e = ctx.rotl(a, ctx.val(amt)) if amt else a
             else: e = ctx.rotr(a, ctx.val(amt)) if amt else a
         elif op == "vshl32":
-            e = _bz_vshl32_const(ctx, a, shift_amt(inst, consts, n_inputs, width))
+            e = _bz_vshl32_const(ctx, a, shift_amt(inst, consts, n_inputs, width),
+                                 width)
         elif op == "vpshufb":
             if not (n_inputs <= r2 < n_base):
                 raise ValueError("vpshufb exige un registre constant (masque)")
             e = _bz_vpshufb_const(ctx, a, consts[r2 - n_inputs] & MASK128)
-        elif op in ("vadd32", "vsub32", "vxor128"):
-            e = _bz_simd(ctx, op, a, b)
+        elif op in ("vadd32", "vsub32", "vxor128", "vxor256", "vxor512"):
+            e = _bz_simd(ctx, op, a, b, width)
         elif op in EXT_OPS:
             e = ext_bz_equiv(ctx, op, a, b, regs[r3], inst[4], width)
         elif op == SELECT:

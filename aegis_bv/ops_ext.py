@@ -54,10 +54,14 @@ def vpmovmskb_eval(a, width=128):
 
 
 def ext_eval(op, a, b, c=0, imm=0, width=128):
+    # V24 : lut3 est générique bit-à-bit → 128/256/512 ; pmaddwd et vpmovmskb
+    # restent 128 SEULEMENT (nombre de voies figé dans leur sémantique).
+    if op == "lut3":
+        if width not in (128, 256, 512):
+            raise ValueError(f"lut3 exige width ∈ (128,256,512) (reçu {width})")
+        return lut3_eval(a, b, c, imm, width)
     if width != 128:
         raise ValueError(f"{op} exige width=128 (reçu {width})")
-    if op == "lut3":
-        return lut3_eval(a, b, c, imm, width)
     if op == "pmaddwd":
         return pmaddwd_eval(a, b, width)
     if op == "vpmovmskb":

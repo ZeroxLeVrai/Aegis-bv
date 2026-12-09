@@ -11,8 +11,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, "aegis_bv")
-V13 = os.path.join(ROOT, "v13")
-for _p in (V13, PKG, ROOT):
+for _p in (PKG, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

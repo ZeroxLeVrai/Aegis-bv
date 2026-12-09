@@ -80,7 +80,17 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
-- v23.0.0 (actuelle) : réécriture IR in-place certifiée (`--rewrite-ir`),
+- v24.0.0 (actuelle) : classement par coût matériel réel via `llvm-mca`
+  (`--mca-cpu`, fail-soft), largeurs vectorielles 256 (AVX2) et 512
+  (AVX-512) prouvées par Lean 4 `BitVec 256/512` avant toute émission
+  d'intrinsics (fail-closed), coalescing mémoire SLP scalaire→`<4 x i32>`
+  (`--vectorize-mem`, noyau certifié Lean 4), `const_mul` récursif dans la
+  saturation de l'e-graph (expressions composées comme `(x*45)+(y*73)`),
+  moteur Rust multi-thread (`--threads`), banque de contre-exemples Lean
+  (`cex_bank.json`), preuve multi-largeur en lot (`--prove-all-widths`),
+  redirection dynamique de compatibilité `v13.*` (22 shims statiques
+  supprimés).
+- v23.0.0 : réécriture IR in-place certifiée (`--rewrite-ir`),
   cache persistant des chaînes `const_mul`, preuve rapide 128-bit `logic`
   (contrôle différentiel puis Lean `bv_decide` directement), prune rapide
   du moteur Rust multi-largeur, gestion corrigée des feuilles constantes
@@ -116,6 +126,11 @@ aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
+aegis-bv --expr "(x * 45) + (y * 73)" --consts 0,1,45,73 --width 64
+aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
+aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem
+aegis-bv --expr "(x * 73)" --consts 0,1,73 --mca-cpu native
+aegis-bv --expr "(x * 45)" --consts 0,1,45 --prove-all-widths --threads 4
 ```
 
 **Le mode rapide est le défaut** : la CLI lance `--fast` sauf si
@@ -148,6 +163,52 @@ mémorisées dans `const_mul_cache.json` dans le dossier de cache Aegis
 (respecte `AEGIS_CACHE`). Les constantes déjà vues (45, 73, 105, 315, ...)
 se résolvent en moins de 0,1 ms aux exécutions suivantes au lieu de relancer
 le BFS. Le cache est un pur accélérateur : chaque chaîne rejouée reste
+intégralement re-vérifiée par les oracles Bitwuzla + Lean 4.
+
+**`const_mul` récursif dans l'e-graph** : pendant la saturation, tout
+e-nœud `mul(x, c)` avec une constante `c > 1` non puissance de deux est
+unionné avec la chaîne shift/add/sub correspondante (étapes indexées par
+valeur, cache persistant), ce qui permet de réduire dès l'étage 0 des
+expressions composées comme `(x * 45) + (y * 73)`. Les chaînes rejouées
+suivent la chaîne d'oracles standard ; rien n'est unionné sans construction
+rejouable.
+
+**Classement par coût matériel réel (`--mca-cpu CPU`)** : l'IR candidat est
+compilé en LLVM IR minimal et mesuré avec `llvm-mca -mcpu=<cpu>`
+(`native` supporté via `llc`/`uname`, timeout 5 s) ; la clé de classement
+est `(block_rthroughput, total_cycles, coût abstrait)`. Fail-soft : si
+`llvm-mca` est absent ou erreur, le modèle de coût abstrait est utilisé et
+rien d'autre ne change. La chaîne d'oracles (Bitwuzla + Lean 4) reste
+intacte.
+
+**SIMD large 256/512 (fail-closed)** : les largeurs 256 et 512 sont
+supportées de bout en bout (E-graph, synthèse `lut3`, Bitwuzla, Lean 4
+`BitVec 256/512`, émission d'intrinsics AVX2/AVX-512). Les intrinsics ne
+sont émis qu'après succès de la preuve Lean 4 à cette largeur exacte.
+
+**Coalescing mémoire SLP (`--vectorize-mem`, avec
+`--scan-file`/`--rewrite-ir`)** : quatre opérations scalaires `i32`
+contiguës sur un même pointeur de base sont fusionnées en une opération
+vectorielle `<4 x i32>` (`add`/`sub`/`xor`), le noyau packé étant certifié
+par un théorème Lean 4 dédié. Fail-closed : tout doute non prouvable sur
+l'aliasing, l'ordre ou l'alignement refuse la fusion.
+
+**Moteur Rust multi-thread (`--threads N`, env `AEGIS_ENGINE_THREADS`)** :
+partition parallèle lock-free de la profondeur 0 avec table de dédup
+partagée `AtomicSeenTable` pour les moteurs u8/u16/u32/u128 (défaut :
+jusqu'à 8 workers, plafonné à 16). Seule la recherche de candidats est
+parallélisée — chaque candidat reste intégralement re-prouvé par la chaîne
+d'oracles Python.
+
+**Banque de contre-exemples Lean** : quand le juge Lean rend `CEX`, le
+contre-exemple est enregistré dans `cex_bank.json` et réutilisé par les
+recherches SMT ultérieures (persistant, FIFO borné, fail-soft).
+
+**Preuve multi-largeur en lot (`--prove-all-widths`)** : après une
+optimisation scalaire prouvée, la règle est en plus prouvée aux largeurs
+8/16/32/64 et enregistrée dans `learned_rules.json` avec les seules
+largeurs réellement prouvées OK (fail-closed — aucune revendication
+d'universalité).
 intégralement re-vérifiée par les oracles Bitwuzla + Lean 4.
 
 ## Test rapide — UNE commande (Colab)

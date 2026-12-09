@@ -58,14 +58,28 @@ LEAN_HEADER = """-- ════════════════════
 -- Audit `#print axioms` : liste blanche stricte.
 -- ═══════════════════════════════════════════════════════════════════
 import Std.Tactic.BVDecide
-set_option maxHeartbeats 1000000
+-- V24 : 4M heartbeats — les chaînes const_mul à soustractions modulaires
+-- (mul105, mul315) dépassaient 1M en mode inline ; aucune preuve affaiblie :
+-- bv_decide reste le juge complet, seul le budget de calcul Lean augmente.
+set_option maxHeartbeats 4000000
 set_option maxRecDepth 4096
 set_option linter.unusedVariables false
 """
 
+# V24 : config bv_decide RENFORCÉE (escalade uniquement). Preuve standard
+# d'abord (byte-compatible V13) ; en cas d'échec SAT/heartbeats, reprise
+# avec timeout SAT étendu + normalisation AC (mul105/mul315). Le juge reste
+# bv_decide intégral — on ne fait qu'augmenter ses budgets.
+BV_BOOST_CFG = "{ timeout := 120, acNf := true }"
 
-def build_lean(name, target_lean, cand_lean, arity, width=64):
-    """Théorème d'équivalence candidat == spec, prouvé par bv_decide."""
+
+def _tactic(boost):
+    return f"bv_decide (config := {BV_BOOST_CFG})" if boost else "bv_decide"
+
+
+def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False):
+    """Théorème d'équivalence candidat == spec, prouvé par bv_decide.
+    boost=True : config SAT étendue + acNf (escalade V24, mul105/mul315)."""
     _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
     call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
@@ -73,7 +87,7 @@ def build_lean(name, target_lean, cand_lean, arity, width=64):
     d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
     d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
     thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-           f"simp only [{name}_cand, {name}_targ] <;> bv_decide\n")
+           f"simp only [{name}_cand, {name}_targ] <;> {_tactic(boost)}\n")
     return (LEAN_HEADER + "\n" + d_targ + "\n" + d_cand + "\n" + thm
             + f"\n#print axioms {name}\n")
 
@@ -189,11 +203,34 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
 
 
 def certify(name, target_lean, cand_lean, arity, path=None, timeout=300, width=64):
-    """Un seul théorème : (status, info, dt)."""
+    """Un seul théorème : (status, info, dt).
+
+    V24 : escalade honnête — si la preuve standard échoue par épuisement du
+    solveur SAT interne (timeout SAT ou heartbeats), on RETENTE une fois
+    avec la config renforcée (timeout 120s + acNf). Jamais de statut OK
+    sans preuve bv_decide complète."""
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
-    return run_lean(build_lean(name, target_lean, cand_lean, arity, width),
-                    path, arity, timeout=timeout)
+    st, info, dt = run_lean(
+        build_lean(name, target_lean, cand_lean, arity, width),
+        path, arity, timeout=timeout)
+    if st in ("TIMEOUT", "FAIL") and _is_solver_exhaustion(info):
+        st2, info2, dt2 = run_lean(
+            build_lean(name, target_lean, cand_lean, arity, width, boost=True),
+            path, arity, timeout=max(timeout, 180))
+        return st2, info2, dt + dt2
+    return st, info, dt
+
+
+def _is_solver_exhaustion(info):
+    """True si l'échec provient d'un épuisement du solveur SAT/heartbeats
+    (et non d'une erreur de preuve) — condition stricte d'escalade."""
+    if not isinstance(info, str):
+        return False
+    low = info.lower()
+    return ("sat solver timed out" in low
+            or "maxheartbeats" in low
+            or "deterministic timeout" in low)
 
 
 def certify_polymorphic(name, target_lean, cand_lean, arity, path=None, timeout=180):

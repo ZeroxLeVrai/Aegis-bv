@@ -15,9 +15,8 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-V13 = os.path.join(ROOT, "v13")
 AEGIS = os.path.join(ROOT, "aegis_bv")
-for _p in (V13, AEGIS, ROOT):
+for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

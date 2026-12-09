@@ -62,7 +62,7 @@ def propose_lut3(spec_prog, consts, n_inputs, width=128):
     uniquement : une garde extensionnelle déterministe filtre les candidats
     non projetables, et les oracles du pipeline re-prouvent tout.
     """
-    if width != 128 or not spec_prog:
+    if width not in (128, 256, 512) or not spec_prog:
         return None
     if any(p[0] not in _BITWISE for p in spec_prog):
         return None

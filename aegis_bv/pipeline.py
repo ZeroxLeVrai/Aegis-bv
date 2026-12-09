@@ -19,6 +19,7 @@ import const_mul
 import engine
 from egraph import optimize_ir, record_rule
 from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
+                simd_width_ok,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits, prog_latency)
 from lean_judge import certify, run_lean, build_lean
@@ -64,7 +65,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
-             fast=False):
+             fast=False, mca_cpu=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -110,10 +111,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             pass
         return res
 
-    if width not in (8, 16, 32, 64, 128):
+    if width not in (8, 16, 32, 64, 128, 256, 512):
         return fail(f"largeur non supportée : {width}")
-    if width != 128 and any(p[0] in SIMD_OPS for p in spec_prog):
-        return fail("opérations SIMD réservées à width=128")
+    # V24 : validité SIMD par (op, largeur) — fail-closed (simd_width_ok).
+    for p in spec_prog:
+        if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
+            return fail(f"opération {p[0]} invalide à width={width}")
 
     def lean_verify(code, path, arity):
         return run_lean(code, path, arity)
@@ -275,8 +278,24 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # V20 (opt-in AEGIS_LATENCY_TIEBREAK=1) : à COÛT ÉGAL, préférer le DAG au
     # chemin critique le plus court (ILP). Le coût reste la clé PRIMAIRE :
     # aucun candidat plus cher ne passe devant, aucune preuve affaiblie.
+    # V24 (--mca-cpu) : modèle de coût matériel RÉEL via llvm-mca en clé de
+    # classement prioritaire des candidats valides (block RThroughput puis
+    # Total Cycles). Les oracles Bitwuzla + Lean 4 restent les juges finaux
+    # à l'identique — ceci ne change QUE l'ordre de présentation. Sans
+    # métrique (llvm-mca absent/erreur), repli fail-soft sur le coût abstrait.
     import os as _os
-    if _os.environ.get("AEGIS_LATENCY_TIEBREAK") == "1":
+    if mca_cpu:
+        try:
+            from mca_cost import rank_key_fn
+            _mca_key = rank_key_fn(mca_cpu, n_inputs, width)
+        except Exception:
+            _mca_key = None
+    else:
+        _mca_key = None
+    if _mca_key is not None:
+        def cand_key(x):
+            return _mca_key(x)
+    elif _os.environ.get("AEGIS_LATENCY_TIEBREAK") == "1":
         def cand_key(x):
             return (x[3], prog_latency(x[1], x[2], n_inputs, width))
     else:
@@ -292,7 +311,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # juge final complet — la chaîne d'oracles n'est pas affaiblie pour
         # autant : tout statut OK reste une preuve Lean intégrale, et les
         # autres étages/largeurs conservent Bitwuzla.
-        if width == 128 and stage == "logic":
+        if width in (128, 256, 512) and stage == "logic":
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
@@ -322,6 +341,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             break
         status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
                                     path=f"aegis_{name}.lean", width=width)
+        if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
+            # V24 : remontée CEX Lean → banque persistante (côté smt_synth).
+            # Fail-soft : la banque est une optimisation, jamais une obligation.
+            try:
+                from smt_synth import remember_cex
+                remember_cex(width, n_inputs, info)
+            except Exception:
+                pass
         if status == "FAIL":
             cfg = LeanConfig(use_slt=False, use_sshr=False)
             cand_lean = prog_to_lean(cand, cconsts, n_inputs, cfg, width)
@@ -329,6 +356,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width)
             status, info, ldt2 = run_lean(code, f"aegis_{name}.lean", n_inputs)
             ldt += ldt2
+            if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
+                try:
+                    from smt_synth import remember_cex
+                    remember_cex(width, n_inputs, info)
+                except Exception:
+                    pass
         if status == "OK":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,

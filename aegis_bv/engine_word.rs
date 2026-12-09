@@ -3,7 +3,7 @@
 // calculé avec LE MÊME kb ⇒ égalité plus stricte, garde plus facile :
 // aucun faux négatif introduit. Protocole de sortie identique à V20.
 
-trait Word: Copy + Eq {
+trait Word: Copy + Eq + Send + Sync {
     const BITS: u32;
     fn from_u128(v: u128) -> Self;
     fn to_u128(self) -> u128;
@@ -109,7 +109,19 @@ fn w_kb<W: Word>(op: Op, kz: &[W], ko: &[W], r1: usize, r2: usize, r3: usize,
         Op::Select => (z2.band(kz[r3]), o2.band(ko[r3])),
         Op::IcmpEq | Op::IcmpUlt | Op::IcmpSlt => (W::m().bxor(W::o()), W::z()),
         Op::Mul => {
-            let t = (z1.tz() + z2.tz()).min(W::BITS);
+            // V24 : correctif — kz est un masque de bits CONNUS-ZÉRO ; le nombre
+            // de bits bas garantis zéro est trailing-ONES(kz), pas trailing-
+            // ZEROS(kz). L'ancien code (z.tz()) avait deux défauts : tz(0) = BITS
+            // alors que kz = 0 signifie "rien de connu" (⇒ skz = m pour tout mul
+            // avec une variable ⇒ dem = 0 ⇒ accepts() devenait vacuo et le
+            // moteur émettait le premier programme DFS sans filtre réel), et
+            // trailing-zeros d'un masque sous-comptait/mésumait les bits garantis
+            // (ex. constante impaire c : ~c a tz = 1 alors que c·x peut être
+            // impair). (!z).tz() = trailing-ones(z) corrige les deux (et tz(m)=0
+            // traite kz=0 comme 0 bit garanti).
+            let t1 = z1.bxor(W::m()).tz();
+            let t2 = z2.bxor(W::m()).tz();
+            let t = t1.saturating_add(t2).min(W::BITS);
             if t >= W::BITS { (W::m(), W::z()) }
             else { (W::from_u128((1u128 << t) - 1), W::z()) }
         }
@@ -185,10 +197,17 @@ impl<W: Word> WSearch<W> {
     }
 
     fn dfs(&mut self, d: usize, cost: usize, cap: usize, lh: u64,
-           gb: &GlobalBudget) -> Option<(usize, usize)> {
+           gb: &GlobalBudget, seen: &AtomicSeenTable, stop: &AtomicBool)
+           -> Option<(usize, usize)> {
+        // V24 : arrêt coopératif dès qu'un autre thread a trouvé une solution.
+        if stop.load(Ordering::Acquire) { return None; }
         if d > 0 && self.accepts(d, lh) { return Some((cost, d)); }
         if d >= MAX_DEPTH || cost >= cap { return None; }
         if !gb.try_consume(1) { return None; }
+        // V24 : dédup inter-threads lock-free (heuristique du GÉNÉRATEUR —
+        // tout candidat reste re-prouvé par les oracles Python : un skip ne
+        // peut jamais produire un candidat faux, seulement en rater un).
+        if d > 0 && seen.check_insert(lh ^ mix64(d as u64), cost) { return None; }
         let cur = self.n_base + d;
         if cur >= MAX_REG { return None; }
         for &op in ORDER_FULL.iter() {
@@ -201,7 +220,7 @@ impl<W: Word> WSearch<W> {
                         if let Some(h) = self.step(d, i) {
                             if nc == cap {
                                 if self.accepts(d + 1, h) { return Some((nc, d + 1)); }
-                            } else if let Some(r) = self.dfs(d + 1, nc, cap, h, gb) {
+                            } else if let Some(r) = self.dfs(d + 1, nc, cap, h, gb, seen, stop) {
                                 return Some(r);
                             }
                             self.pop();
@@ -217,7 +236,7 @@ impl<W: Word> WSearch<W> {
                         if let Some(h) = self.step(d, i) {
                             if nc == cap {
                                 if self.accepts(d + 1, h) { return Some((nc, d + 1)); }
-                            } else if let Some(r) = self.dfs(d + 1, nc, cap, h, gb) {
+                            } else if let Some(r) = self.dfs(d + 1, nc, cap, h, gb, seen, stop) {
                                 return Some(r);
                             }
                             self.pop();
@@ -230,8 +249,29 @@ impl<W: Word> WSearch<W> {
     }
 }
 
-fn word_run<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize, cap: usize,
-                     budget: u64, cexs: &[(u64, u64)]) -> (Option<(usize, usize, Vec<Inst>)>, bool) {
+// V24 : mixing 64 bits (finaliseur splitmix64) pour les clés de dédup.
+fn mix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
+    x ^ (x >> 31)
+}
+
+// V24 : nombre de threads pour word_run (1 = chemin séquentiel d'origine).
+fn word_threads(threads_arg: Option<usize>) -> usize {
+    let t = threads_arg
+        .or_else(|| env::var("AEGIS_ENGINE_THREADS").ok()
+            .and_then(|s| s.parse::<usize>().ok()))
+        .unwrap_or(0);
+    let avail = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    if t == 0 { avail.min(8) } else { t.min(16) }
+}
+
+#[allow(clippy::type_complexity)]
+fn word_prepare<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize,
+                         cexs: &[(u64, u64)])
+                         -> (Vec<Vec<W>>, Vec<W>, Vec<W>, Vec<u64>, Vec<W>,
+                             W, W, W, u64, usize, Vec<W>) {
     let mut tests: Vec<(u128, u128)> = Vec::new();
     let b1: [u64; N_BASE_TESTS] = [0, 1, 2, 3, 7, 15, 31, 63,
         0x5555555555555555, 0xAAAAAAAAAAAAAAAA, 0x7FFFFFFFFFFFFFFF,
@@ -258,15 +298,15 @@ fn word_run<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize, cap: usize,
     for &c in cw.iter() {
         regs.push(vec![c; n]); kz.push(W::m().bxor(c)); ko.push(c);
     }
-    let eval_prog = |regs: &mut Vec<Vec<W>>, prog: &[Inst]| -> Vec<W> {
-        for inst in prog {
-            let v: Vec<W> = (0..n).map(|t| w_eval(inst.op, regs[inst.r1][t],
-                regs[inst.r2][t], regs[inst.r3][t])).collect();
-            regs.push(v);
+    let target: Vec<W> = {
+        let mut r2 = regs.clone();
+        for inst in spec {
+            let v: Vec<W> = (0..n).map(|t| w_eval(inst.op, r2[inst.r1][t],
+                r2[inst.r2][t], r2[inst.r3][t])).collect();
+            r2.push(v);
         }
-        regs[regs.len() - 1].clone()
+        r2[r2.len() - 1].clone()
     };
-    let target = eval_prog(&mut regs.clone(), spec);
     let mut skz = kz.clone(); let mut sko = ko.clone();
     for inst in spec {
         let (z, o) = w_kb(inst.op, &skz, &sko, inst.r1, inst.r2, inst.r3, &cw, n_inputs);
@@ -278,11 +318,135 @@ fn word_run<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize, cap: usize,
     let tz = tzf.band(dem); let to = tof.band(dem);
     let thash = w_hash(&target, dem);
     let rh: Vec<u64> = regs.iter().map(|r| w_hash(r, W::m())).collect();
+    (regs, kz, ko, rh, target, dem, tz, to, thash, n_base, cw)
+}
+
+fn word_first_moves<W: Word>(s: &WSearch<W>, cap: usize) -> Vec<Inst> {
+    // Énumération déterministe des mouvements de profondeur 0 (coût ≤ cap),
+    // même ordre que dfs → partition équitable et reproductible.
+    let mut moves = Vec::new();
+    let cur = s.n_base;
+    for &op in ORDER_FULL.iter() {
+        if op.cost() > cap { continue; }
+        for r1 in 0..cur {
+            if op.is_shift() {
+                for r2 in s.n_inputs..s.n_base {
+                    moves.push(Inst { op, r1, r2, r3: 0 });
+                }
+                continue;
+            }
+            let lo = if op.is_comm() { r1 } else { 0 };
+            for r2 in lo..cur {
+                let hi3 = if op.arity() == 3 { cur } else { 1 };
+                for r3 in 0..hi3 {
+                    moves.push(Inst { op, r1, r2, r3 });
+                }
+            }
+        }
+    }
+    moves
+}
+
+fn word_run_parallel<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize,
+                              cap: usize, budget: u64, cexs: &[(u64, u64)],
+                              nthreads: usize)
+                              -> (Option<(usize, usize, Vec<Inst>)>, bool) {
+    let (init_regs, init_kz, init_ko, init_rh, target, dem, tz, to, thash,
+         n_base, cw) = word_prepare::<W>(spec, consts, n_inputs, cexs);
+    let n_inputs2 = n_inputs;
+    let gb = Arc::new(GlobalBudget::new(budget));
+    let seen = Arc::new(AtomicSeenTable::new(seen_bits_for(budget, 0)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let probe = WSearch {
+        regs: init_regs.clone(), kz: init_kz.clone(), ko: init_ko.clone(),
+        rh: init_rh.clone(),
+        prog: [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH],
+        n_base, n_inputs: n_inputs2, consts: cw.clone(), dem, tz, to,
+        target: target.clone(), thash };
+    let moves = word_first_moves(&probe, cap);
+    if moves.is_empty() {
+        let mut s = probe;
+        let gb2 = GlobalBudget::new(budget);
+        let found = s.dfs(0, 0, cap, 0, &gb2, &seen, &stop)
+            .map(|(c, l)| (c, l, s.prog[..l].to_vec()));
+        return (found, gb2.exhausted());
+    }
+    let nthreads = nthreads.max(1).min(moves.len());
+    let chunk = (moves.len() + nthreads - 1) / nthreads;
+    let best: Arc<std::sync::Mutex<Option<(usize, usize, Vec<Inst>)>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let hit = Arc::new(AtomicBool::new(false));
+    thread::scope(|scope| {
+        for part in moves.chunks(chunk) {
+            let gb = gb.clone();
+            let seen = seen.clone();
+            let stop = stop.clone();
+            let best = best.clone();
+            let hit = hit.clone();
+            let regs = init_regs.clone();
+            let kz = init_kz.clone();
+            let ko = init_ko.clone();
+            let rh = init_rh.clone();
+            let target = target.clone();
+            let cw = cw.clone();
+            scope.spawn(move || {
+                let mut s = WSearch {
+                    regs, kz, ko, rh,
+                    prog: [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH],
+                    n_base, n_inputs: n_inputs2, consts: cw, dem, tz, to,
+                    target, thash };
+                for &mv in part {
+                    if stop.load(Ordering::Acquire) { break; }
+                    if let Some(h) = s.step(0, mv) {
+                        let nc = mv.op.cost();
+                        if nc == cap {
+                            if s.accepts(1, h) {
+                                let mut b = best.lock().unwrap();
+                                if b.as_ref().map_or(true, |(c, _, _)| nc < *c) {
+                                    *b = Some((nc, 1, s.prog[..1].to_vec()));
+                                }
+                                stop.store(true, Ordering::Release);
+                                break;
+                            }
+                        } else if let Some(r) =
+                            s.dfs(1, nc, cap, h, &gb, &seen, &stop) {
+                            let mut b = best.lock().unwrap();
+                            if b.as_ref().map_or(true, |(c, _, _)| r.0 < *c) {
+                                *b = Some((r.0, r.1, s.prog[..r.1].to_vec()));
+                            }
+                            stop.store(true, Ordering::Release);
+                            break;
+                        }
+                        s.pop();
+                    }
+                }
+                if gb.exhausted() { hit.store(true, Ordering::Release); }
+            });
+        }
+    });
+    let found = best.lock().unwrap().take();
+    let hit_flag = found.is_none();
+    (found, hit.load(Ordering::Acquire) && hit_flag)
+}
+
+fn word_run<W: Word>(spec: &[Inst], consts: &[u64], n_inputs: usize, cap: usize,
+                     budget: u64, cexs: &[(u64, u64)],
+                     threads: Option<usize>) -> (Option<(usize, usize, Vec<Inst>)>, bool) {
+    let nt = word_threads(threads);
+    if nt > 1 {
+        return word_run_parallel::<W>(spec, consts, n_inputs, cap, budget,
+                                      cexs, nt);
+    }
+    let (regs, kz, ko, rh, target, dem, tz, to, thash, n_base, cw) =
+        word_prepare::<W>(spec, consts, n_inputs, cexs);
     let gb = GlobalBudget::new(budget);
+    let seen = AtomicSeenTable::new(seen_bits_for(budget, 0));
+    let stop = AtomicBool::new(false);
     let mut s = WSearch { regs, kz, ko, rh,
         prog: [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH],
         n_base, n_inputs, consts: cw, dem, tz, to, target, thash };
-    let found = s.dfs(0, 0, cap, 0, &gb).map(|(c, l)| (c, l, s.prog[..l].to_vec()));
+    let found = s.dfs(0, 0, cap, 0, &gb, &seen, &stop)
+        .map(|(c, l)| (c, l, s.prog[..l].to_vec()));
     (found, gb.exhausted())
 }
 
@@ -291,6 +455,7 @@ fn word_main(args: &[String]) {
     let mut n_inputs = 1usize; let mut consts: Vec<u64> = Vec::new();
     let mut cap = 4usize; let mut budget = 40_000_000u64; let mut width = 64u32;
     let mut cexs: Vec<(u64, u64)> = Vec::new();
+    let mut threads: Option<usize> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -303,6 +468,10 @@ fn word_main(args: &[String]) {
                 for c in args.get(i + 1).map(|s| s.split(',')).into_iter().flatten() {
                     let c = c.trim(); if !c.is_empty() { consts.push(parse_u64(c)); }
                 }
+                i += 2;
+            }
+            "--threads" => {
+                threads = args.get(i + 1).and_then(|s| s.parse().ok());
                 i += 2;
             }
             "--cex" => {
@@ -339,11 +508,11 @@ fn word_main(args: &[String]) {
         std::process::exit(1);
     }
     let (found, hit) = match width {
-        8 => word_run::<u8>(&spec, &consts, n_inputs, cap, budget, &cexs),
-        16 => word_run::<u16>(&spec, &consts, n_inputs, cap, budget, &cexs),
-        32 => word_run::<u32>(&spec, &consts, n_inputs, cap, budget, &cexs),
-        128 => word_run::<u128>(&spec, &consts, n_inputs, cap, budget, &cexs),
-        _ => word_run::<u64>(&spec, &consts, n_inputs, cap, budget, &cexs),
+        8 => word_run::<u8>(&spec, &consts, n_inputs, cap, budget, &cexs, threads),
+        16 => word_run::<u16>(&spec, &consts, n_inputs, cap, budget, &cexs, threads),
+        32 => word_run::<u32>(&spec, &consts, n_inputs, cap, budget, &cexs, threads),
+        128 => word_run::<u128>(&spec, &consts, n_inputs, cap, budget, &cexs, threads),
+        _ => word_run::<u64>(&spec, &consts, n_inputs, cap, budget, &cexs, threads),
     };
     println!("NODES_BUDGET_GLOBAL {}", budget);
     println!("WIDTH {}", width);
