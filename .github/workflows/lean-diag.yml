@@ -32,16 +32,18 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Passe 4 — omega avec littéraux réduits
+      - name: Passe 5 — émission setWidth/ofNat + helpers
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           mkdir -p /tmp/diag
           python3 - <<'PYEOF'
           M64 = 12297829382473034411   # d=3, s=1, simple
           M10 = 14757395258967641293   # d=10, s=3, simple
+          M255 = 9259542123273814145   # d=255, s=7, simple
           M7 = 21081993227096630419    # d=7, s=3, increment
           M7p = M7 - 18446744073709551616
           W64 = 18446744073709551616   # 2^64
+          W128 = 2**128
           HDR = """import Std.Tactic.BVDecide
           set_option maxHeartbeats 4000000
           set_option maxRecDepth 4096
@@ -51,53 +53,74 @@ jobs:
               with open(f"/tmp/diag/{name}.lean", "w") as f:
                   f.write(body)
 
-          # P6 : omega Nat pur — urem x %% 10, 2^3 -> 8
-          write("p6_omega_urem10", HDR +
-                "example (n : Nat) (h : n < %d) :\n"
-                "    (%d - (10 * (n * %d / %d / 8)) %% %d + n) %% %d = n %% 10 := by omega\n"
-                % (W64, W64, M10, W64, W64, W64))
+          # PA : lemmes and/or/xor
+          body = HDR + "\n"
+          for c in ["BitVec.toNat_and", "BitVec.toNat_or", "BitVec.toNat_xor"]:
+              body += f"#check @{c}\n"
+          write("pa_checks", body)
 
-          # P7 : omega Nat pur — increment d=7 s=3, avec formes toNat exactes
-          T = f"({M7p} * n % {2**128} / {W64})"
-          S = f"(({W64} - ({T} % {W64}) + n) % {W64} / 2)"
-          write("p7_omega_incr7", HDR +
+          # PB/PC : faits magiques P1-style pour d=10 et d=255
+          write("pb_div10", HDR +
                 "example (n : Nat) (h : n < %d) :\n"
-                "    ((%s + %s) %% %d / 4) = n / 7 := by omega\n"
-                % (W64, T, S, W64))
+                "    (n * %d / %d) / 8 = n / 10 := by omega\n" % (W64, M10, W64))
+          write("pc_div255", HDR +
+                "example (n : Nat) (h : n < %d) :\n"
+                "    (n * %d / %d) / 128 = n / 255 := by omega\n" % (W64, M255, W64))
 
+          # PD : increment d=7 avec helpers hT1/hT2 (Nat pur)
+          T = f"({M7p} * n / {W64})"
+          write("pd_incr_helpers", HDR +
+                "example (n : Nat) (h : n < %d) :\n"
+                "    ((%s + ((%d - %s + n) %% %d / 2)) %% %d / 4) = n / 7 := by\n"
+                "have hT1 : %s <= n := by omega\n"
+                "have hT2 : %s + ((%d - %s + n) %% %d / 2) < %d := by omega\n"
+                "omega\n" % (W64, T, W64, T, W64, W64, T, T, W64, T, W64, W64))
+
+          # Émission mulhu « Nat-friendly »
+          mulhu = lambda M: (f"(BitVec.setWidth 64 ((BitVec.ofNat 128 "
+                             f"(x.toNat * {M})) >>> 64))")
           SIMP = ("simp only [t_cand, t_targ, BitVec.toNat_udiv, BitVec.toNat_umod,\n"
                   "  BitVec.toNat_mul, BitVec.toNat_add, BitVec.toNat_sub,\n"
-                  "  BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.extractLsb',\n"
-                  "  BitVec.zeroExtend, BitVec.setWidth, Nat.shiftRight_eq_div_pow,\n"
-                  "  Nat.reducePow]")
-          mulhu = lambda M: (f"(BitVec.extractLsb' 64 64 "
-                             f"(BitVec.zeroExtend 128 x * BitVec.zeroExtend 128 ({M} : BitVec 64)))")
-          # P5 : preuve complete div3 (depliage defs + omega)
-          write("p5_full_div3", HDR +
+                  "  BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_setWidth,\n"
+                  "  Nat.shiftRight_eq_div_pow, Nat.reducePow]")
+          HLT = "have hlt : x.toNat < %d := x.isLt\n" % W64
+
+          # PE : div3 complet, nouvelle émission, omega brut
+          write("pe_div3_new", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (3 : BitVec 64))\n"
                 f"def t_cand (x : BitVec 64) : BitVec 64 := ({mulhu(M64)} >>> 1)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n"
-                "have hlt : x.toNat < %d := x.isLt\n"
-                "omega\n#print axioms probe\n" % W64)
+                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                "omega\n#print axioms probe\n")
 
-          # P8 : preuve complete urem10
-          write("p8_full_urem10", HDR +
+          # PF : urem10 complet + helper hQ
+          write("pf_urem10_new", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.umod x (10 : BitVec 64))\n"
                 f"def t_cand (x : BitVec 64) : BitVec 64 := (x - (10 : BitVec 64) * ({mulhu(M10)} >>> 3))\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n"
-                "have hlt : x.toNat < %d := x.isLt\n"
-                "omega\n#print axioms probe\n" % W64)
+                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                f"have hQ : ((x.toNat * {M10} % {W128}) / {W64}) % {W64} / 8 = x.toNat / 10 := by omega\n"
+                "omega\n#print axioms probe\n")
 
-          # P9 : preuve complete increment d=7
-          write("p9_full_incr7", HDR +
+          # PG : increment d=7 complet + helpers
+          write("pg_incr7_new", HDR +
                 "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (7 : BitVec 64))\n"
                 f"def t_cand (x : BitVec 64) : BitVec 64 := (({mulhu(M7p)} + ((x - {mulhu(M7p)}) >>> 1)) >>> 2)\n"
                 "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
-                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n"
-                "have hlt : x.toNat < %d := x.isLt\n"
-                "omega\n#print axioms probe\n" % W64)
+                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                f"have hT1 : ((x.toNat * {M7p} % {W128}) / {W64}) % {W64} <= x.toNat := by omega\n"
+                f"have hT2 : ((x.toNat * {M7p} % {W128}) / {W64}) % {W64} +\n"
+                f"    (((%d - ((x.toNat * {M7p} %% %d) / %d) %% %d + x.toNat) %% %d) / 2) < %d := by omega\n"
+                % (W64, W128, W64, W64, W64, W64) +
+                "omega\n#print axioms probe\n")
+
+          # PH : pow2 x/8 (lshr) via chemin Nat
+          write("ph_pow2", HDR +
+                "def t_targ (x : BitVec 64) : BitVec 64 := (BitVec.udiv x (8 : BitVec 64))\n"
+                "def t_cand (x : BitVec 64) : BitVec 64 := (x >>> 3)\n"
+                "theorem probe (x : BitVec 64) : t_cand x = t_targ x := by\n"
+                "apply BitVec.eq_of_toNat_eq\n" + SIMP + "\n" + HLT +
+                "omega\n#print axioms probe\n")
           PYEOF
           for f in /tmp/diag/*.lean; do
             echo "=== $f ==="
@@ -107,5 +130,5 @@ jobs:
             else
               echo "RESULT: FAIL ($((SECONDS-start))s)"
             fi
-            head -c 2000 /tmp/diag/$(basename $f).out
+            head -c 1500 /tmp/diag/$(basename $f).out
           done
