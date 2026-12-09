@@ -32,34 +32,75 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: "Passe 17 - trace_state avant omega final (div7/urem10/urem7)"
+      - name: "Passe 18 - fermeture residuel par lemmas core (div7/urem10/urem7)"
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p /tmp/diag17
-          python3 - <<'PYEOF'
+          mkdir -p /tmp/diag18
+          cat > /tmp/diag18/gen.py <<'PYEOF'
+          
           import sys
           sys.path.insert(0, "aegis_bv")
           from ir import prog_to_lean
           import const_div, lean_judge as lj
-          _orig = lj._nat_thm
-          def traced(*a, **k):
-              code = _orig(*a, **k)
-              return code.replace("    try omega", "    trace_state\n    try omega")
-          lj._nat_thm = traced
-          for name, spec, consts in [("x_div7", [("udiv", 0, 1, 0, 0)], [7]),
-                                     ("x_urem10", [("urem", 0, 1, 0, 0)], [10]),
-                                     ("x_urem7", [("urem", 0, 1, 0, 0)], [7])]:
+          
+          W = 18446744073709551616
+          D = 10
+          
+          sa_lines_bprime = [
+              "theorem satest (x : BitVec 64) (hlt : x.toNat < 2^64) :",
+              "    (%d - x.toNat / %d * %d %% %d + x.toNat) %% %d = x.toNat %% %d := by" % (W, D, D, W, W, D),
+              "  have hQd : x.toNat / %d * %d <= x.toNat := by omega" % (D, D),
+              "  have hX : x.toNat / %d * %d %% %d = x.toNat / %d * %d :=" % (D, D, W, D, D),
+              "      Nat.mod_eq_of_lt (by omega)",
+              "  rw [hX]",
+              "  have hlt2 : x.toNat - x.toNat / %d * %d < %d := by omega" % (D, D, W),
+              "  have hW2 : %d - x.toNat / %d * %d + x.toNat" % (W, D, D),
+              "      = (x.toNat - x.toNat / %d * %d) + %d := by omega" % (D, D, W),
+              "  rw [hW2, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2]",
+              "  have hdm : %d * (x.toNat / %d) + x.toNat %% %d = x.toNat :=" % (D, D, D),
+              "      Nat.div_add_mod x.toNat %d" % D,
+              "  omega",
+          ]
+          open("/tmp/diag18/sa_bprime.lean", "w").write("\n".join(sa_lines_bprime) + "\n")
+          
+          sa_lines_b = list(sa_lines_bprime)
+          sa_lines_b[8] = "  have hW2 : %d - x.toNat / %d * %d + x.toNat" % (W, D, D)
+          sa_lines_b[9] = "      = %d + (x.toNat - x.toNat / %d * %d) := by omega" % (W, D, D)
+          sa_lines_b[10] = "  rw [hW2, Nat.add_mod_left, Nat.mod_eq_of_lt hlt2]"
+          open("/tmp/diag18/sa_b.lean", "w").write("\n".join(sa_lines_b) + "\n")
+          
+          cases = [("x_div1", 1), ("x_div3", 3), ("x_div7", 7), ("x_div8", 8),
+                   ("x_div255", 255), ("x_urem7", 7), ("x_urem8", 8), ("x_urem10", 10)]
+          nfail = 0
+          for name, d in cases:
+              op = "urem" if "urem" in name else "udiv"
+              spec = [(op, 0, 1, 0, 0)]
+              consts = [d]
               res = const_div.synthesize(spec, consts, 1, width=64)
+              if res is None:
+                  print("NO-CAND %s" % name)
+                  nfail += 1
+                  continue
               targ = prog_to_lean(spec, consts, 1, None, 64)
               cand = prog_to_lean(res[0], res[1], 1, None, 64)
               facts = const_div.lean_nat_facts(spec, consts, 1, 64)
               code = lj.build_lean(name, targ, cand, 1, width=64, nat_facts=facts)
-              open("/tmp/diag17/%s.lean" % name, "w").write(code)
+              open("/tmp/diag18/%s.lean" % name, "w").write(code)
+              print("GEN %s facts=%s" % (name, "yes" if facts else "no"))
+          sys.exit(1 if nfail else 0)
           PYEOF
-          for f in /tmp/diag17/*.lean; do
+          python3 /tmp/diag18/gen.py
+          nfail=0
+          for f in /tmp/diag18/*.lean; do
             echo "=== $f ==="
-            timeout 300 lean "$f" > /tmp/diag17/$(basename $f).out 2>&1 || true
-            echo "RESULT: $(grep -c "error" /tmp/diag17/$(basename $f).out) erreurs"
-            cat /tmp/diag17/$(basename $f).out
+            timeout 300 lean "$f" > /tmp/diag18/$(basename $f).out 2>&1 || true
+            nerr=$(grep -c "error" /tmp/diag18/$(basename $f).out || true)
+            echo "RESULT: $nerr erreurs"
+            cat /tmp/diag18/$(basename $f).out
+            case "$(basename $f)" in
+              sa_*) if [ "$nerr" != "0" ]; then echo "SA-FAIL $f"; fi ;;
+              *) if [ "$nerr" != "0" ]; then nfail=$((nfail+1)); fi ;;
+            esac
           done
-          exit 0
+          echo "REAL-FAILS: $nfail"
+          exit $nfail

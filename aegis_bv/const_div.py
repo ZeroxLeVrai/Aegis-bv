@@ -154,6 +154,28 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
     return True
 
 
+def _nat_close_residual(d, var, W):
+    """Ferme le but résiduel `(W - a/d*d % W + a) % W = a % d` (après le
+    `try rw [hQ]`) par lemmas core + omega sur des buts petits sans
+    `mod W` : le terme omega direct sur cette forme récure dans le noyau
+    (« kernel deep recursion », diag passes 16-17), même à
+    `maxRecDepth 1000000`."""
+    a = f"{var}.toNat"
+    return [
+        f"have hQd{d} : {a} / {d} * {d} <= {a} := by omega",
+        f"have hX{d} : {a} / {d} * {d} % {W} = {a} / {d} * {d}"
+        f" := Nat.mod_eq_of_lt (by omega)",
+        f"rw [hX{d}]",
+        f"have hlt2{d} : {a} - {a} / {d} * {d} < {W} := by omega",
+        f"have hW2{d} : {W} - {a} / {d} * {d} + {a}"
+        f" = ({a} - {a} / {d} * {d}) + {W} := by omega",
+        f"rw [hW2{d}, Nat.add_mod_right, Nat.mod_eq_of_lt hlt2{d}]",
+        f"have hdm{d} : {d} * ({a} / {d}) + {a} % {d} = {a}"
+        f" := Nat.div_add_mod {a} {d}",
+        "omega",
+    ]
+
+
 def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
     """Lemmes et strips `have … := by omega` / `try rw` du chemin nat du
     juge Lean (constdiv).
@@ -214,7 +236,8 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                 # passes 11-12) ; réécrit, le but final reste trivialement
                 # dans le domaine natif d'omega (diag passe 13).
                 line = (f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
-                        f" := by omega\ntry rw [hQ{d}]")
+                        f" := by omega\ntry rw [hQ{d}]\n"
+                        + "\n".join(_nat_close_residual(d, var, W)))
             else:
                 mp = m - W
                 cc = f"({var}.toNat * {mp} / {W})"
@@ -231,7 +254,7 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"try rw [hst3{d}]",
                     f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
                     f"try rw [hQ{d}]",
-                ])
+                ] + _nat_close_residual(d, var, W))
         if line not in seen:
             seen.add(line)
             facts.append(line)
