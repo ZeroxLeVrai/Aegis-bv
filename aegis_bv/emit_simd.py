@@ -1,4 +1,4 @@
-# Aegis-bv V24 « Beyond Minotaur & Souper » — export C <immintrin.h> / Rust
+# Aegis-bv — export C <immintrin.h> / Rust
 # std::arch pour les largeurs vectorielles 128 (SSE), 256 (AVX2) et 512
 # (AVX-512).
 #

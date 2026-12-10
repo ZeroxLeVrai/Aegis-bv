@@ -1,4 +1,4 @@
-"""Aegis-bv V24 « Beyond Minotaur & Souper » — export C99 et Rust d'un programme IR prouvé.
+"""Aegis-bv — export C99 et Rust d'un programme IR prouvé.
 
 CONTRAT FAIL-CLOSED : aucune ligne de code n'est produite si le statut n'est
 pas exactement "PROVED". Un candidat non prouvé ("CANDIDATE"), une entrée de

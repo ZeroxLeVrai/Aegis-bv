@@ -6,13 +6,10 @@ English | [Français](README.fr.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
 
-Aegis-bv is a multi-width bitvector superoptimizer (8/16/32/64/128 bits) in
-the spirit of [Souper](https://github.com/google/souper),
-[Minotaur](https://github.com/minotaur-toolkit/minotaur) and
-[Alive2](https://github.com/AliveToolkit/alive2). Given a specification, it
-discovers a cheaper equivalent program from scratch (CEGIS) and certifies the
-equivalence with Lean 4 `bv_decide`, followed by a `#print axioms` audit on a
-strict whitelist. No Mathlib, no `sorry`.
+Aegis-bv is a multi-width bitvector superoptimizer (8/16/32/64/128 bits).
+Given a specification, it discovers a cheaper equivalent program from scratch
+(CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
+`#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
 ## Aegis-bv v25.0.0 — « Next-Gen Verified Superoptimizer » (25.0.0)
 
@@ -23,17 +20,6 @@ extraction (branch-and-bound), hardware before/after benchmarking
 (`--bench-vs-llvm` via llvm-mca), a native Rust crate optimizer
 (`cargo-aegis`), a reusable GitHub Action, and a real-time web playground —
 everything fail-closed, everything Lean 4-certified.
-
-**Footprint & capabilities** (feature comparison only — no superiority claim):
-
-| Aspect        | Aegis-bv v25.0.0                  | Minotaur                | Souper              |
-|---------------|----------------------------------|-------------------------|---------------------|
-| Footprint     | pure Python stdlib (+ embedded Rust engine built on the fly) | full LLVM toolchain | LLVM + solver build |
-| Install       | `pip install .`                  | LLVM pass + toolkit     | build from source   |
-| Certificates  | Lean 4 `bv_decide` + `#print axioms` | Alive2 fixpoint     | none                |
-| Div/mod by constant | mulhu magic (Granlund–Montgomery, exact O(1) validity test) | via InstCombine | — |
-| CI integration| official composite `action.yml`  | manual                  | manual              |
-| Interactive   | CLI + menu (EN/FR) + web playground | —                    | —                   |
 
 ### 1-click quick starts
 
@@ -92,22 +78,6 @@ One-command Colab demo:
   fix — it never changes the status and never claims optimality.
 - **Exports**: fail-closed C99 / Rust / SIMD (`vadd32`-style) emit, refused
   unless the result is fully proved.
-
-## Comparison
-
-Feature comparison only; benchmarks with identical inputs/budgets are a
-separate protocol, and no superiority claim is made here.
-
-| Aspect            | Aegis-bv                         | Minotaur                          | Souper                    |
-|-------------------|----------------------------------|-----------------------------------|---------------------------|
-| Domain            | BitVec (exprs / LLVM IR / WAT)   | LLVM IR                           | LLVM IR (instcombine)     |
-| Widths            | 8/16/32/64/128                   | via LLVM types                    | iN words                  |
-| Search            | E-graph + Rust ∥ SMT CEGIS       | E-graph + enumerative             | SMT-based enumeration     |
-| Solver            | Bitwuzla (QF_BV)                 | Z3                                | SMT (Z3)                  |
-| Final certificate | Lean 4 `bv_decide` + axioms audit | Alive2 fixpoint checks           | none (per-inst checks)    |
-| SIMD-specific ops | `vadd32`, `lut3`, SWAR proposals | —                                 | —                         |
-| Conditional flags | `nsw`/`nuw`/`exact` hypotheses   | via Alive2                        | nsw/nuw                   |
-| Interface         | CLI + interactive menu (EN/FR)   | pass + toolkit                    | pass + tool               |
 
 ## Key Advantages
 
