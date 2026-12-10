@@ -1,2 +1,2 @@
 """Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4."""
-__version__ = "1.0.0"
+__version__ = "0.1.0"

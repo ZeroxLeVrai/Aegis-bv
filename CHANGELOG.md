@@ -3,13 +3,13 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
-## 1.0.0
+## 0.1.0
 
 - Passage en versionnage sémantique standard (`MAJOR.MINOR.PATCH`) :
-  le schéma interne v24/v25 (dates de chantier) est abandonné au profit
-  d'une version stable unique. Aucun changement fonctionnel : le fail-closed
-  (aucun PROVED sans preuve Lean effective + audit `#print axioms` propre)
-  est inchangé.
+  les numéros internes de chantier (v24/v25) sont abandonnés au profit
+  d'une version de projet unique. Aucun changement fonctionnel : le
+  fail-closed (aucun PROVED sans preuve Lean effective + audit
+  `#print axioms` propre) est inchangé.
 
 ## v25.2.0 — Au-delà de Minotaur sur les specs denses
 

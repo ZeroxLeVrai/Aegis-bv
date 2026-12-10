@@ -11,9 +11,9 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-## Aegis-bv v25.0.0 — « Next-Gen Verified Superoptimizer » (25.0.0)
+## Aegis-bv 0.1.0 — Verified Superoptimizer
 
-v25 turns Aegis-bv into a 1-click verified-superoptimizer ecosystem:
+Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
 cost 20 → 6–15, widths 8/16/32/64 + pow2 up to 128), exact DAG-cost e-graph
 extraction (branch-and-bound), hardware before/after benchmarking
@@ -97,10 +97,9 @@ One-command Colab demo:
 
 ## Roadmap
 
-- v25.0.0 (current, « Next-Gen Verified Superoptimizer »): see the
-  v25 section above — Granlund–Montgomery constant division/modulo, exact
+- 0.1.0 (current): Granlund–Montgomery constant division/modulo, exact
   DAG e-graph extraction, `--bench-vs-llvm`, `cargo-aegis`, reusable GitHub
-  Action, web playground; v24.1.1 fixes included.
+  Action, web playground; earlier fixes included.
 - Historical versions (v17 → v24.1): see [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
