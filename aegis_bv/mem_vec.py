@@ -77,16 +77,19 @@ def find_fusable_groups(text):
                       func_starts[1:] + [len(lines)]):
         body = lines[fs:fe]
         gep_of = {}
+        gep_def = {}
         for i, ln in enumerate(body):
             m = _GEP_RE.match(ln)
             if m:
                 gep_of[m.group(1)] = (m.group(2), int(m.group(3)))
+                gep_def.setdefault(m.group(1), i)
         loads_of = {}
         for i, ln in enumerate(body):
             m = _LOAD_RE.match(ln)
             if m and m.group(2) in gep_of:
                 loads_of[m.group(1)] = (m.group(2), i,
                                         gep_of[m.group(2)], m.group(3))
+        taken = []  # spans (start, end) déjà revendiqués dans cette fonction
         # candidats : 4 ops scalaires de même opcode, i32
         ops_at = {}
         for i, ln in enumerate(body):
@@ -147,6 +150,7 @@ def find_fusable_groups(text):
                 hi = quad[3][0]
                 # stores des résultats aux offsets 0..3 en ordre, juste après
                 st_idx = []
+                st_ptrs = set()
                 cur = hi + 1
                 for k, (_i, m) in enumerate(quad):
                     found = None
@@ -163,17 +167,19 @@ def find_fusable_groups(text):
                         ok = False
                         break
                     st_idx.append(found)
+                    st_ptrs.add(sm.group(2))
                     cur = found + 1
                 if not ok:
                     continue
                 hi = st_idx[-1]
-                # span complet : les GEP de la base font partie du groupe
-                # (ils deviennent morts après fusion) ; seconde base aussi.
-                grp_geps = {j for j, ln in enumerate(body)
-                            if (m := _GEP_RE.match(ln))
-                            and (m.group(2) == base
-                                 or (second[0] == "loads"
-                                     and m.group(2) == second[1]))}
+                # span complet : UNIQUEMENT les GEP réellement référencés
+                # par les charges et stores du quadruplet courant (pas tous
+                # les GEP de la base dans toute la fonction — un second
+                # groupe sur la même base resterait sinon englouti).
+                used_ptrs = {ld[0] for ld in lanes} | st_ptrs
+                if second[0] == "loads":
+                    used_ptrs |= {ld[0] for ld in slanes}
+                grp_geps = {gep_def[p] for p in used_ptrs if p in gep_def}
                 if not grp_geps:
                     continue
                 lo = min(lo, min(grp_geps))
@@ -213,14 +219,17 @@ def find_fusable_groups(text):
                 loads_align16 = all("align 16" in (ld[3] or "") for ld in lanes)
                 if not (_find_def_align(body, base) or loads_align16):
                     continue
-                # temporaires du groupe non utilisés hors du groupe
+                # temporaires du groupe non utilisés hors du groupe —
+                # UNIQUEMENT les noms référencés par CE groupe (les GEP
+                # d'un autre groupe sur la même base vivent hors du span
+                # et ne doivent pas faire refuser celui-ci).
                 gnames = set()
                 for _i, m in quad:
                     gnames.add(m.group(1))
                 gnames |= {ld[0] for ld in lanes}
-                gnames |= {k for k in gep_of if gep_of[k][0] == base}
+                gnames |= {p for p in used_ptrs if p in gep_def}
                 if second[0] == "loads":
-                    gnames |= {k for k in gep_of if gep_of[k][0] == second[1]}
+                    gnames |= {ld[0] for ld in slanes}
                 outside = False
                 for j, ln in enumerate(body):
                     if lo <= j <= hi:
@@ -236,13 +245,19 @@ def find_fusable_groups(text):
                         break
                 if outside:
                     continue
-                # store de base %base : définition du groupe
+                # store de base %base : définition du groupe. Plusieurs
+                # groupes par (fonction, opcode) sont permis : on refuse
+                # seulement le chevauchement de spans (fail-closed).
+                span = (fs + lo, fs + hi)
+                if any(not (span[1] < s0 or span[0] > s1)
+                       for s0, s1 in taken):
+                    continue
+                taken.append(span)
                 groups.append({
                     "func": lines[fs].strip()[:60],
                     "fline": fs, "start": fs + lo, "end": fs + hi,
                     "base": base, "op": op, "second": second,
                 })
-                break  # un seul groupe par (fonction, opcode)
     return groups
 
 

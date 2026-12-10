@@ -36,7 +36,7 @@ PRESETS = [
 _PAGE = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aegis-bv v25 — Verified Superoptimizer</title>
+<title>Aegis-bv v25.0.0 — Verified Superoptimizer</title>
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--edge:#1e2636;--txt:#dbe4f0;
 --dim:#7d8aa0;--acc:#7c6cff;--ok:#3fd68f;--warn:#f0b429;--bad:#f05e5e;
@@ -203,7 +203,7 @@ def _optimize(payload):
                    node_budget=plan["node_budget"],
                    smt_time_budget=min(plan["smt_budget"], 30), use_cache=False,
                    verbose=False, width=width, fast=True,
-                   use_lean_db=lean_db)
+                   engine_timeout=15, use_lean_db=lean_db)
     out = {"status": res["status"], "spec_cost": None, "cost": None,
            "gain_pct": 0, "stage": res.get("stage"),
            "lean_s": res.get("lean_s"), "c99": None, "rust": None,

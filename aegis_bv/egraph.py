@@ -613,20 +613,20 @@ def extract(g, root, cache=None):
 
 
 def extract_dag_exact(g, root, max_states=4096):
-    """Extraction EXACTE minimisant le coût DAG par Branch-and-Bound.
+    """Extraction EXACTE minimisant le coût DAG, descendant depuis la racine.
 
     Le coût DAG est séparable : chaque e-classe partagée est payée UNE
-    seule fois quel que soit le nombre de parents qui la référencent, donc
-    le total est Σ_coûts des représentants choisis — l'optimum exact se
-    décide classe par classe, enfants d'abord (Branch-and-Bound avec borne
-    inférieure précalculée : l'élagage converge en quelques états sur les
-    graphes réels). Chaque e-classe choisit son représentant de coût
-    minimal ; le total final ne somme QUE les e-classes réellement
-    atteintes depuis la racine avec les choix courants (une branche morte
-    plus chère ne gonfle jamais le coût extrait) ; le partage est ensuite
-    matérialisé par tree_to_prog (mémoïsation par valeur). Garde anti-cycle :
-    un nœud dont une classe enfant n'est pas encore décidée est écarté.
-    Si `max_states` est atteint (graphes pathologiques), repli automatique
+    seule fois quel que soit le nombre de parents qui la référencent.
+    L'exploration part donc de `root` et ne branche QUE sur les e-classes
+    réellement atteintes selon les choix courants — une branche morte plus
+    chère n'est jamais explorée ni facturée (le goulot historique itérait
+    sur TOUTES les classes de la fermeture, épuisait `max_states` sur les
+    expressions composées comme `(x*45)+(y*73)` et retombait sur
+    l'extracteur glouton). Chaque classe est décidée une seule fois
+    (mémoïsation dans `chosen`) ; le partage est ensuite matérialisé par
+    tree_to_prog (mémoïsation par valeur). Garde anti-cycle : un nœud dont
+    une classe enfant est sur la pile d'exploration est écarté. Si
+    `max_states` est atteint (graphes pathologiques), repli automatique
     sur l'extracteur glouton `extract` — jamais de promesse non tenue.
     """
     root = g.find(root)
@@ -634,7 +634,9 @@ def extract_dag_exact(g, root, max_states=4096):
     class _Budget(Exception):
         pass
 
-    # Classes pertinentes : fermeture descendante depuis la racine.
+    # Bornes inférieures par classe (min sur les nœuds, enfants d'abord)
+    # sur la fermeture descendante : filtre les classes/branches non
+    # prouvables (cycles) avant tout branchement.
     rel = set()
     stack = [root]
     while stack:
@@ -645,31 +647,8 @@ def extract_dag_exact(g, root, max_states=4096):
         for node in g.classes.get(cid, ()):
             if node[0] not in ("var", "const"):
                 stack.extend(g.find(k) for k in node[1:])
-
-    # Ordre topologique (enfants d'abord), itératif, garde anti-cycle.
-    order = []
-    mark = {}
-    for start in (root,):
-        work = [(start, False)]
-        while work:
-            cid, done = work.pop()
-            if done:
-                order.append(cid)
-                continue
-            if cid in mark:
-                continue
-            mark[cid] = True
-            work.append((cid, True))
-            for node in g.classes.get(cid, ()):
-                if node[0] not in ("var", "const"):
-                    for k in node[1:]:
-                        c = g.find(k)
-                        if c not in mark:
-                            work.append((c, False))
-
-    # Bornes inférieures par classe (min sur les nœuds, enfants d'abord).
     lb = {}
-    for cid in order:
+    for cid in sorted(rel, key=lambda c: -c):
         best = float("inf")
         for node in g.classes.get(cid, ()):
             if node[0] in ("var", "const"):
@@ -681,72 +660,63 @@ def extract_dag_exact(g, root, max_states=4096):
                            + sum(lb[g.find(k)] for k in node[1:]))
         lb[cid] = best
 
-    # B&B : classes dans l'ordre topologique, élagage par borne inférieure
-    # du reste. Les décisions enfants précèdent toujours les parents.
+    # ── Exploration descendante, mémoïsée ──
+    # solve(cid) : coût minimal de la classe cid (jamais explorée si morte).
+    # Chaque classe est décidée UNE fois (mémo `chosen`) : comme le coût
+    # DAG est séparable, le choix optimal d'une classe ne dépend pas de qui
+    # la référence — la mémoïsation est exacte et rend l'exploration
+    # quasi-linéaire au lieu d'exponentielle. Les décisions installées
+    # pointent toujours vers des classes décidées APRÈS elles (enfants
+    # d'abord) : le graphe choisi est acyclique par construction.
     chosen = {}
-    best_cost = [float("inf")]
-    best_choice = {}
-    suffix_lb = [0] * (len(order) + 1)
-    for i in range(len(order) - 1, -1, -1):
-        suffix_lb[i] = suffix_lb[i + 1] + max(0, lb[order[i]])
+    onstack = set()
     states = [0]
 
-    try:
-        def dfs(i, cost):
-            if cost + suffix_lb[i] >= best_cost[0]:
-                return
-            if i == len(order):
-                # Coût DAG RÉEL : seules les e-classes atteintes depuis la
-                # racine avec les choix courants sont payées — une classe
-                # dont aucun représentant choisi ne référence le sous-arbre
-                # est une branche morte qui ne doit PAS gonfler le total.
-                # (suffix_lb, elle, reste une borne inférieure sûre : elle
-                # SUR-estime les classes atteignables, donc n'élide jamais
-                # l'optimum.)
-                seen = set()
-                real_cost = 0
-                st = [root]
-                while st:
-                    cid = st.pop()
-                    if cid in seen:
-                        continue
-                    seen.add(cid)
-                    c_cost, c_node = chosen[cid]
-                    real_cost += c_cost
-                    if c_node[0] not in ("var", "const"):
-                        st.extend(g.find(k) for k in c_node[1:])
-                if real_cost >= best_cost[0]:
-                    return
-                best_cost[0] = real_cost
-                best_choice.clear()
-                best_choice.update(chosen)
-                return
-            states[0] += 1
-            if states[0] > max_states:
-                raise _Budget()
-            cid = order[i]
+    def solve(cid):
+        if cid in chosen:
+            return chosen[cid][0]
+        if cid in onstack:
+            return float("inf")
+        states[0] += 1
+        if states[0] > max_states:
+            raise _Budget()
+        onstack.add(cid)
+        try:
+            best = float("inf")
+            best_entry = None
             for node in g.classes.get(cid, ()):
                 if node[0] in ("var", "const"):
-                    chosen[cid] = (0, node)
-                    dfs(i + 1, cost)
-                    del chosen[cid]
-                    continue
+                    best, best_entry = 0, (0, node)
+                    break
                 child_ids = [g.find(k) for k in node[1:]]
-                if any(c not in lb or lb[c] == float("inf")
+                if any(lb.get(c, float("inf")) == float("inf")
                        for c in child_ids):
                     continue
-                c = op_cost(node[0])
-                chosen[cid] = (c, node)
-                dfs(i + 1, cost + c)
-                del chosen[cid]
+                total = op_cost(node[0])
+                ok = True
+                for c in child_ids:
+                    ccost = solve(c)
+                    if total + ccost >= best:
+                        ok = False
+                        break
+                    total += ccost
+                if ok and total < best:
+                    best, best_entry = total, (total, node)
+        finally:
+            onstack.discard(cid)
+        if best_entry is None:
+            return float("inf")
+        chosen[cid] = best_entry
+        return best
 
-        dfs(0, 0)
+    try:
+        total = solve(root)
     except _Budget:
         return extract(g, root)
     except (RecursionError, KeyError, RuntimeError, ValueError):
         return extract(g, root)
 
-    if not best_choice or best_cost[0] == float("inf"):
+    if root not in chosen or total == float("inf"):
         return extract(g, root)
 
     # Reconstruction des arbres (enfants déjà décidés).
@@ -755,7 +725,7 @@ def extract_dag_exact(g, root, max_states=4096):
     def tree_of(cid):
         if cid in trees:
             return trees[cid]
-        node = best_choice[cid][1]
+        node = chosen[cid][1]
         if node[0] in ("var", "const"):
             trees[cid] = node
             return node
