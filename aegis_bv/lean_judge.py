@@ -72,6 +72,24 @@ set_option linter.unusedVariables false
 # bv_decide intégral — on ne fait qu'augmenter ses budgets.
 BV_BOOST_CFG = "{ timeout := 120, acNf := true }"
 
+# P1.3 + P1.2 — header du chemin nat : le fichier ne contient AUCUNE tactique
+# bv_decide (transfert toNat + omega uniquement), donc `Std.Tactic.BVDecide`
+# y est un import inutile ; on importe `Std.Tactic.Omega` à la place. P1.2 :
+# UN SEUL `set_option maxRecDepth` par fichier — la valeur nat (1000000)
+# REMPLACE celle du header au lieu de s'y ajouter (le kernel ignore cette
+# option : elle ne sert qu'à l'élaboration, d'où la valeur haute conservée
+# pour les longues chaînes `have … := by omega`).
+LEAN_HEADER_NAT = LEAN_HEADER.replace(
+    "import Std.Tactic.BVDecide", "import Std.Tactic.Omega").replace(
+    "set_option maxRecDepth 4096", "set_option maxRecDepth 1000000")
+
+# Suite MIXTE (théorèmes nat ET bv_decide dans le même fichier) : les deux
+# imports sont nécessaires — oméga pour les nat, bv_decide pour les autres.
+LEAN_HEADER_MIXED = LEAN_HEADER.replace(
+    "import Std.Tactic.BVDecide",
+    "import Std.Tactic.BVDecide\nimport Std.Tactic.Omega").replace(
+    "set_option maxRecDepth 4096", "set_option maxRecDepth 1000000")
+
 
 def _tactic(boost):
     return f"bv_decide (config := {BV_BOOST_CFG})" if boost else "bv_decide"
@@ -218,9 +236,8 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
             else ""
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                        nat_facts, mode=mode)
-        return (LEAN_HEADER + "\nset_option maxRecDepth 1000000\n\n"
-                + d_targ + "\n" + d_cand + "\n" + aux + thm
-                + f"\n#print axioms {name}\n")
+        return (LEAN_HEADER_NAT + "\n" + d_targ + "\n" + d_cand + "\n" + aux
+                + thm + f"\n#print axioms {name}\n")
     else:
         d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
@@ -266,29 +283,36 @@ def build_suite(entries, width=64, boost=False, nat_mode=None):
         _validate_name(name)
     if len(names) != len(set(names)):
         raise ValueError("noms de théorèmes dupliqués dans build_suite")
-    out = [LEAN_HEADER]
-    tactic = _tactic(boost)
+    # P1.2/P1.3 : header choisi UNE fois — nat pur (Omega), mixte (les deux
+    # imports), ou standard (BVDecide seul) ; un seul set_option maxRecDepth.
+    is_nat = []
     for name, targ, cand, arity, meta in entries:
+        facts = meta.get("nat_facts") if isinstance(meta, dict) else None
+        is_nat.append(nat_mode != "bv" and (facts is not None
+                                            or _needs_nat_proof(targ, cand)))
+    if nat_mode == "bv" or not any(is_nat):
+        header = LEAN_HEADER
+    elif all(is_nat):
+        header = LEAN_HEADER_NAT
+    else:
+        header = LEAN_HEADER_MIXED
+    out = [header]
+    tactic = _tactic(boost)
+    for i, (name, targ, cand, arity, meta) in enumerate(entries):
         facts = meta.get("nat_facts") if isinstance(meta, dict) else None
         comment = meta if isinstance(meta, str) else \
             str(meta.get("comment", "batch"))
         sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
         call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
         call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
-        if nat_mode != "bv" and (facts is not None
-                                 or _needs_nat_proof(targ, cand)):
+        if is_nat[i]:
             mode = nat_mode or "nat"
             targ_n, cand_n = _natize(targ), _natize(cand)
             aux = _aux_thms(name, sig, width, arity, cand_n) \
                 if mode == "split" else ""
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                            facts, mode=mode)
-            # P1.2 : un SEUL set_option maxRecDepth par fichier — l'option
-            # est émise ici seulement pour la PREMIÈRE entrée nat.
-            opt = "\nset_option maxRecDepth 1000000\n" \
-                if not any("maxRecDepth" in ln for ln in out[1:]) else "\n"
-            out.append(f"{opt}"
-                       f"-- {name}  [{comment}]\n"
+            out.append(f"\n-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"
                        + aux + thm +
