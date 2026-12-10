@@ -3,6 +3,23 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## v25.2.0 — Au-delà de Minotaur sur les specs denses
+
+- Mémoïsation NÉGATIVE des chaînes const-mul : un BFS épuisé (Rust
+  `NO_CHAIN`/`BUDGET_EXHAUSTED` ou repli Python en échec) est un résultat
+  déterministe, désormais mémorisé en processus ET sur disque (marqueur
+  `False` dans `const_mul_cache.json`, rétrocompatible). Sur une spec
+  dense (12 instructions, 8 constantes), les passes suivantes tombent de
+  **17,3 s à ~75 ms** (~230×) sans AUCUNE perte de qualité (coût 4
+  conservé) ; la reprise cross-process (CLI/CI répétés) est instantanée.
+- Le repli Python `_shortest_chain` est sauté quand le BFS Rust a déjà
+  tranché définitivement (même ordre d'exploration, budget 300k < 2M —
+  il ne pouvait que répéter le verdict) : froid 19,7 s → 8,6 s (~2,3×).
+- `warmup` élargi : pré-résout en parallèle toutes les constantes de la
+  spec (les mul littéraux d'abord), pas seulement celles sous un mul —
+  la saturation e-graph crée des mul par factorisation bien au-delà.
+- `optimize_ir` lance aussi le warmup (playground, tests, outils directs).
+
 ## v25.1.0 — Vitesse & confort
 
 - Pré-résolution PARALLÈLE des chaînes const-mul (`const_mul.warmup`) :

@@ -54,15 +54,22 @@ def cache_lookup(width, target):
     """Retourne la chaîne ((kind, vi, vj, a), ...) mémorisée, ou None.
     Silencieux en cas de fichier absent/corrompu (fail-soft : le BFS peut
     toujours relancer). Mémo processus devant l'E/S : les constantes déjà
-    vues se résolvent en < 0.1 ms."""
+    vues se résolvent en < 0.1 ms. Une entrée `False` sur disque (marqueur
+    d'échec V25.1) est un RÉSULTAT : absence de chaîne à ce budget,
+    re-chercher serait refaire le même BFS."""
     key = (int(width), int(target))
     if key in _CM_MEMO:
-        return _CM_MEMO[key]
+        v = _CM_MEMO[key]
+        return None if v is False else v
     try:
         with _CM_LOCK:
             with open(_cache_path(), "r", encoding="utf-8") as f:
                 data = json.load(f)
         raw = data.get(f"{int(width)}:{int(target)}")
+        if raw is False:
+            # marqueur d'échec persistant : résultat connu, pas une absence
+            _CM_MEMO[key] = False
+            return None
         if not isinstance(raw, list):
             chain = None
         else:
@@ -116,14 +123,16 @@ def cache_store(width, target, chain):
         pass
 
 
-def warmup(spec_prog, consts, n_inputs, width=64):
-    """V25.1 — pré-résout en PARALLÈLE les chaînes const-mul de la spec.
+def warmup(spec_prog, consts, n_inputs, width=64, max_targets=12):
+    """V25.1 — pré-résout en PARALLÈLE les chaînes const-mul probables.
 
-    Collecte les constantes multiplicatives distinctes (c > 1, non
-    puissance de 2) de `spec_prog`, résout les absentes du cache V23 par
-    `_chain_for` (BFS Rust natif, repli Python) en threads, puis les
-    mémorise : l'e-graph, `synthesize` et les scans multi-blocs consomment
-    ensuite le mémo processus (0 subprocess sur constantes déjà vues).
+    Cibles : les constantes multiplicatives distinctes de `spec_prog`
+    (c > 1, non puissance de 2) D'ABORD, puis les autres constantes de la
+    spec — la saturation e-graph crée des mul par factorisation bien au-delà
+    des mul littéraux. Résolution par `_chain_for` (BFS Rust natif, repli
+    Python) en threads, mémorisée : l'e-graph, `synthesize` et les scans
+    multi-blocs consomment ensuite le mémo processus (0 subprocess sur
+    constantes déjà vues, échecs compris).
 
     Générateur pur — chaque chaîne reste re-vérifiée par les oracles du
     pipeline. Fail-soft : retourne le nombre de chaînes résolues, jamais
@@ -132,15 +141,22 @@ def warmup(spec_prog, consts, n_inputs, width=64):
         return 0
     m = (1 << width) - 1
     n_base = n_inputs + len(consts)
-    targets = set()
+    mul_targets, other = [], []
+    seen = set()
     for inst in spec_prog:
-        if inst[0] != "mul":
-            continue
-        for rx, rc in ((inst[1], inst[2]), (inst[2], inst[1])):
-            if 0 <= rx < n_inputs and n_inputs <= rc < n_base:
-                c = consts[rc - n_inputs] & m
-                if c > 1 and (c & (c - 1)) != 0:
-                    targets.add(c)
+        if inst[0] == "mul":
+            for rx, rc in ((inst[1], inst[2]), (inst[2], inst[1])):
+                if 0 <= rx < n_inputs and n_inputs <= rc < n_base:
+                    c = consts[rc - n_inputs] & m
+                    if c > 1 and (c & (c - 1)) != 0 and c not in seen:
+                        seen.add(c)
+                        mul_targets.append(c)
+    for c in consts:
+        c &= m
+        if c > 1 and (c & (c - 1)) != 0 and c not in seen:
+            seen.add(c)
+            other.append(c)
+    targets = (mul_targets + other)[:max_targets]
     if not targets:
         return 0
     pending = [t for t in targets if cache_lookup(width, t) is None]
@@ -152,7 +168,7 @@ def warmup(spec_prog, consts, n_inputs, width=64):
     except Exception:
         pass  # _chain_for retombera sur le BFS Python pur
     resolved = len(targets) - len(pending)
-    with ThreadPoolExecutor(max_workers=min(4, len(pending))) as ex:
+    with ThreadPoolExecutor(max_workers=min(8, len(pending))) as ex:
         futs = {ex.submit(_chain_for, t, width): t for t in pending}
         for fut, t in futs.items():
             try:
@@ -273,23 +289,77 @@ def _shortest_chain(target, width, max_ops=CHAIN_MAX_OPS,
     return None
 
 
+def remember_miss(width, target):
+    """V25.1 — mémorise l'ABSENCE de chaîne (width, target) à ce budget.
+
+    Un BFS épuisé (Rust NO_CHAIN / BUDGET_EXHAUSTED, ou repli Python en
+    échec) est un RÉSULTAT déterministe : le re-jouer à chaque passe
+    d'optimisation coûterait des secondes pour le même verdict. Mémo
+    processus (None) + marqueur `False` sur disque, écriture atomique,
+    fail-soft intégral."""
+    key = (int(width), int(target))
+    _CM_MEMO[key] = False
+    try:
+        with _CM_LOCK:
+            path = _cache_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            if f"{int(width)}:{int(target)}" in data:
+                return
+            data[f"{int(width)}:{int(target)}"] = False
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                                       suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+    except OSError:
+        pass
+
+
 def _chain_for(target, width):
     """V21.1 : chaîne via BFS Rust natif si disponible, repli Python pur.
 
     Le moteur ne produit JAMAIS d'IR : uniquement des étapes par valeur,
     rejouées ci-dessous puis re-vérifiées par les oracles du pipeline.
-    """
+    V25.1 : mémo des échecs — un target déjà résolu INTROUVABLE retourne
+    None instantanément ; et quand le BFS Rust a tranché définitivement
+    (NO_CHAIN : profondeur épuisée, ou BUDGET_EXHAUSTED : 2M nœuds contre
+    300k au repli Python), le repli Python est sauté — il ne peut que
+    répéter le même verdict (même ordre d'exploration, budget inférieur)."""
+    key = (int(width), int(target))
+    if _CM_MEMO.get(key) is False:
+        return None
+    chain = None
+    definitive = False
     if os.environ.get("AEGIS_CONST_MUL_PY") != "1":
         try:
             import engine
             if shutil.which("rustc") is not None or os.path.exists(engine.ENGINE_BIN):
-                chain, _status = engine.run_const_mul(
+                chain, status = engine.run_const_mul(
                     target, width=width, max_ops=CHAIN_MAX_OPS)
                 if chain is not None:
                     return chain
+                definitive = status in ("NO_CHAIN", "BUDGET_EXHAUSTED")
         except Exception:
             pass
-    return _shortest_chain(target, width)
+    if not definitive:
+        chain = _shortest_chain(target, width)
+    if chain is None:
+        remember_miss(width, target)
+    return chain
 
 
 def _replay_chain(chain, rx, n_inputs, width):
