@@ -32,6 +32,7 @@ Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 WIDTHS = (8, 16, 32, 64, 128, 256, 512)
 DEFAULT_WIDTH = 64
@@ -122,12 +123,14 @@ def simd_width_ok(op, width):
     return False
 
 
+@lru_cache(maxsize=None)
 def mask_for(width):
     if width not in WIDTHS:
         raise ValueError(f"largeur non supportée : {width} (attendu {WIDTHS})")
     return (1 << width) - 1
 
 
+@lru_cache(maxsize=None)
 def sign_for(width):
     return 1 << (width - 1)
 
@@ -364,9 +367,25 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
             out = [(a[t] % b[t]) & m if b[t] else a[t] & m for t in rng]
         elif op == "mulhu":
             out = [((a[t] * b[t]) >> width) & m for t in rng]
+        elif op == "shl":
+            s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
+            out = [(a[t] << s) & m for t in rng]
+        elif op == "lshr":
+            s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
+            out = [a[t] >> s for t in rng]
+        elif op == "icmpeq":
+            out = [1 if a[t] == b[t] else 0 for t in rng]
+        elif op == "icmpult":
+            out = [1 if a[t] < b[t] else 0 for t in rng]
+        elif op == "icmpslt":
+            sg = 1 << (width - 1)
+            out = [1 if (a[t] ^ sg) < (b[t] ^ sg) else 0 for t in rng]
+        elif op == SELECT:
+            c = regs[r3]
+            out = [b[t] if a[t] != 0 else c[t] for t in rng]
         elif op in SHIFTS or op == "vshl32":
-            amt = shift_amt(inst, consts, n_inputs, width)
-            out = [ir_eval(op, a[t], amt, 0, width) for t in rng]
+            amt2 = shift_amt(inst, consts, n_inputs, width)
+            out = [ir_eval(op, a[t], amt2, 0, width) for t in rng]
         elif op in EXT_OPS:
             c, imm = regs[r3], inst[4]
             out = [ext_eval(op, a[t], b[t], c[t], imm, width) for t in rng]

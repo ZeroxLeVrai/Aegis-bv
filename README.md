@@ -11,6 +11,11 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
+> **Status: pre-alpha (`0.1.1a0`).** The API, CLI surface and output formats
+> are still unstable and may change at any time. Every `PROVED` result is a
+> complete Lean 4 proof — but expect rough edges, and pin the exact version
+> if you depend on it.
+
 ## Aegis-bv 0.1.0 — Verified Superoptimizer
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:

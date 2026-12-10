@@ -12,6 +12,11 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
+> **Statut : pré-alpha (`0.1.1a0`).** L'API, la CLI et les formats de sortie
+> sont encore instables et peuvent changer à tout moment. Tout résultat
+> `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
+> aspérités, et figez la version exacte si vous en dépendez.
+
 ## Aegis-bv 0.1.0 — Superoptimiseur vérifié
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
