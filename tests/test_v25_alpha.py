@@ -38,6 +38,7 @@ for _p in (PKG, ROOT):
 
 import cli  # noqa: E402
 import const_div  # noqa: E402
+import diagnose  # noqa: E402
 import ir  # noqa: E402
 from ir import parse_spec_ir, prog_cost, prog_on_tests, prog_to_lean  # noqa: E402
 
@@ -989,6 +990,64 @@ class TestConstMulWarmup(unittest.TestCase):
                              (r3[2] if r3 else None))
             self.assertEqual(calls, [],
                              "marqueurs d'échec disque : 0 subprocess")
+
+
+class TestUdivProofStatus(unittest.TestCase):
+    """P2.4 : pour width ∈ {8,16,32,64} sur `(x / 7)`, le statut doit être
+    soit PROVED, soit FAILED avec un code de preuve PROPRE
+    (PROOF_TOO_DEEP / PROOF_NOT_ATTEMPTED) — JAMAIS MISSING_MAGIC_CONST
+    (le candidat constdiv coût 9 existe : suggérer --free-consts 1 est
+    faux dans tous les cas)."""
+
+    SPEC = "udiv:0,3"
+    CONSTS = [0, 1, 3]
+
+    def _diag(self, stage_stats):
+        from ir import parse_spec_ir as _p
+        return diagnose.diagnose_failure(
+            _p(self.SPEC), self.CONSTS, 1, 64, 12, 0, stage_stats)
+
+    def test_proof_too_deep_nat(self):
+        d = self._diag({"constdiv_found": True, "lean_status": "FAIL",
+                        "lean_info": "error: kernel deep recursion detected",
+                        "proof_mode": None})
+        self.assertEqual(d["code"], "PROOF_TOO_DEEP")
+        self.assertEqual(d["suggestion"], "--proof-mode split")
+        self.assertNotEqual(d["code"], "MISSING_MAGIC_CONST")
+
+    def test_proof_too_deep_after_escalation(self):
+        d = self._diag({"constdiv_found": True, "lean_status": "FAIL",
+                        "lean_info": "error: (kernel) deep recursion",
+                        "proof_mode": "split"})
+        self.assertEqual(d["code"], "PROOF_TOO_DEEP")
+        self.assertEqual(d["suggestion"], "--keep-lean-files")
+
+    def test_proof_not_attempted(self):
+        d = self._diag({"constdiv_found": True, "lean_status": None,
+                        "lean_info": None, "proof_mode": None})
+        self.assertEqual(d["code"], "PROOF_NOT_ATTEMPTED")
+        self.assertEqual(d["suggestion"], "--proof-mode bv")
+
+    def test_no_diag_without_constdiv_candidate(self):
+        d = self._diag({"constdiv_found": False, "lean_status": None})
+        self.assertIsNone(d["code"])
+
+    @unittest.skipUnless(HAVE_LEAN and HAVE_BW,
+                         "lean et bitwuzla absents (PATH) — lance sur Colab/CI")
+    def test_udiv_widths_status_clean(self):
+        import pipeline
+        for width in (8, 16, 32, 64):
+            with self.subTest(width=width):
+                res = pipeline.optimize(
+                    parse_spec_ir(self.SPEC), self.CONSTS, 1, name="aegis_udiv",
+                    max_cost=12, use_cache=False, verbose=False)
+                self.assertIn(res["status"], ("PROVED", "FAILED"))
+                if res["status"] == "FAILED":
+                    diag = res.get("diagnosis") or {}
+                    self.assertIn(diag.get("code"),
+                                  ("PROOF_TOO_DEEP", "PROOF_NOT_ATTEMPTED"))
+                    self.assertNotEqual(diag.get("code"),
+                                        "MISSING_MAGIC_CONST")
 
 
 if __name__ == "__main__":

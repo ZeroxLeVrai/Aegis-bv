@@ -144,8 +144,13 @@ def _diagnose_failure(spec_prog, consts, n_inputs, width, max_cost, free_consts,
                 "params": {"width": width},
                 "suggestion": "--proof-mode bv"}
 
-    # 3. Constante magique manquante (free_consts == 0).
-    if not free_consts and _uses_magic_const(spec_prog, consts, n_inputs):
+    # 3. Constante magique manquante (free_consts == 0). JAMAIS sur une spec
+    # udiv/urem : ces specs sont traitées par l'étage constdiv (nombres
+    # magiques) — `--free-consts 1` n'y changerait rien (P0.3).
+    _has_div = any(p[0] in ("udiv", "urem") for p in spec_prog
+                   if isinstance(p, (list, tuple)) and p)
+    if (not free_consts and not _has_div
+            and _uses_magic_const(spec_prog, consts, n_inputs)):
         return {"code": MISSING_MAGIC_CONST,
                 "hint_key": "diagnose.missing_magic_const",
                 "params": {}, "suggestion": "--free-consts 1"}
