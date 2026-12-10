@@ -413,10 +413,20 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 nfacts = const_div.lean_nat_facts(
                     spec_prog, consts, n_inputs, width)
             if ok and width <= 16:
-                bz_ok, _cex2 = symbolic_equiv_ir(
+                # P0.2 : sur width ≤ 16, verify_rewrites_exact a DÉJÀ prouvé
+                # l'équivalence par balayage exhaustif (≤ 2^20 points) — c'est
+                # une preuve complète. Bitwuzla est un oracle supplémentaire,
+                # pas un juge : un UNKNOWN/TIMEOUT ne doit pas tuer un candidat
+                # exhaustivement vérifié (bug constaté : 8/16 bits, candidat
+                # coût 9 rejeté avant Lean avec un diagnostic faux). On ne
+                # rejette que sur un contre-exemple DÉFINITIF.
+                bz_ok, cex2 = symbolic_equiv_ir(
                     cand, spec_prog, cconsts, n_inputs,
                     spec_consts=consts, width=width)
-                ok = bz_ok
+                if not bz_ok and cex2 is not None and cex2 not in cur_cexs:
+                    cur_cexs.append(cex2)
+                    log(f"↻ CEX Bitwuzla x=0x{cex2[0]:016x}")
+                    ok = False
         else:
             for _ in range(MAX_CEX_ITER):
                 ok, cex = verify_candidate(
