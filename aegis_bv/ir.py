@@ -301,8 +301,10 @@ def shift_amt(inst, consts, n_inputs, width=64):
     return consts[idx] & (width - 1)
 
 
-def prog_on_tests(prog, consts, n_inputs, tests, width=64):
-    """Évalue le programme sur une liste de points de test (x, y)."""
+def prog_on_tests_generic(prog, consts, n_inputs, tests, width=64):
+    """Sémantique de RÉFÉRENCE de `prog_on_tests` : dispatch `ir_eval` pour
+    chaque point, sans fast-path. Utilisée comme oracle différentiel par les
+    tests du fast-path (perf) — ne pas optimiser sans re-miroiter."""
     n_base = n_inputs + len(consts)
     regs = [[(t[i] if i < n_inputs else consts[i - n_inputs]) for t in tests]
             for i in range(n_base)]
@@ -321,6 +323,58 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
         else:
             out = [ir_eval(op, regs[r1][t], regs[r2][t], 0, width)
                    for t in range(len(tests))]
+        regs.append(out)
+    return regs[-1]
+
+
+def prog_on_tests(prog, consts, n_inputs, tests, width=64):
+    """Évalue le programme sur une liste de points de test (x, y).
+
+    Perf : les opérations scalaires les plus courantes (BINOPS + udiv/urem/
+    mulhu) sont évaluées par des compréhensions DÉDIÉES avec le masque
+    hissé hors boucle — `ir_eval` recalculait `mask_for(width)` et repassait
+    par toute la chaîne de dispatch SIMD POUR CHAQUE point de test, ce qui
+    domine le coût de `diff_check` (oracle 1, appelé sur chaque candidat).
+    Sémantique strictement identique (miroir exact de `ir_eval`) ; toute
+    autre opération passe par le chemin générique inchangé."""
+    n_base = n_inputs + len(consts)
+    regs = [[(t[i] if i < n_inputs else consts[i - n_inputs]) for t in tests]
+            for i in range(n_base)]
+    n = len(tests)
+    rng = range(n)
+    m = mask_for(width)
+    for inst in prog:
+        op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
+        a, b = regs[r1], regs[r2]
+        if op == "add":
+            out = [(a[t] + b[t]) & m for t in rng]
+        elif op == "sub":
+            out = [(a[t] - b[t]) & m for t in rng]
+        elif op == "mul":
+            out = [(a[t] * b[t]) & m for t in rng]
+        elif op == "xor":
+            out = [(a[t] ^ b[t]) & m for t in rng]
+        elif op == "and":
+            out = [a[t] & b[t] for t in rng]
+        elif op == "or":
+            out = [a[t] | b[t] for t in rng]
+        elif op == "udiv":
+            out = [(a[t] // b[t]) & m if b[t] else 0 for t in rng]
+        elif op == "urem":
+            out = [(a[t] % b[t]) & m if b[t] else a[t] & m for t in rng]
+        elif op == "mulhu":
+            out = [((a[t] * b[t]) >> width) & m for t in rng]
+        elif op in SHIFTS or op == "vshl32":
+            amt = shift_amt(inst, consts, n_inputs, width)
+            out = [ir_eval(op, a[t], amt, 0, width) for t in rng]
+        elif op in EXT_OPS:
+            c, imm = regs[r3], inst[4]
+            out = [ext_eval(op, a[t], b[t], c[t], imm, width) for t in rng]
+        elif op == SELECT:
+            c = regs[r3]
+            out = [ir_eval(op, a[t], b[t], c[t], width) for t in rng]
+        else:
+            out = [ir_eval(op, a[t], b[t], 0, width) for t in rng]
         regs.append(out)
     return regs[-1]
 

@@ -1050,5 +1050,37 @@ class TestUdivProofStatus(unittest.TestCase):
                                         "MISSING_MAGIC_CONST")
 
 
+class TestProgOnTestsFastPath(unittest.TestCase):
+    """Perf : les fast-paths scalaires de `prog_on_tests` (masque hissé hors
+    boucle) doivent rester un miroir EXACT de `ir_eval` — aucun raccourci
+    sémantique n'est toléré (l'oracle 1 diff_check en dépend)."""
+
+    OPS2 = ("add", "sub", "mul", "xor", "and", "or", "udiv", "urem", "mulhu",
+            "icmpeq", "icmpult", "icmpslt", "shl", "lshr")
+
+    def test_fast_path_matches_ir_eval(self):
+        rng = random.Random(2024)
+        for op in self.OPS2:
+            for width in (8, 16, 32, 64):
+                prog = [(op, 2, 3, 0, 0), (op, 4, 2, 0, 0)]
+                consts = [rng.randrange(1 << width) for _ in range(3)]
+                tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
+                         for _ in range(24)]
+                got = prog_on_tests(prog, consts, 2, tests, width)
+                ref = ir.prog_on_tests_generic(prog, consts, 2, tests, width)
+                self.assertEqual(got, ref, f"{op} w={width} diverge")
+
+    def test_select_and_generic_paths_match(self):
+        rng = random.Random(2025)
+        for width in (8, 64):
+            prog = [("select", 2, 3, 4, 0)]
+            consts = [rng.randrange(1 << width) for _ in range(3)]
+            tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
+                     for _ in range(24)]
+            got = prog_on_tests(prog, consts, 2, tests, width)
+            ref = ir.prog_on_tests_generic(prog, consts, 2, tests, width)
+            self.assertEqual(got, ref, f"select w={width} diverge")
+
+
 if __name__ == "__main__":
     unittest.main()
