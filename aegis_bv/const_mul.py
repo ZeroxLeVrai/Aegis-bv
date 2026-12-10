@@ -23,6 +23,7 @@ import os
 import shutil
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from ir import MASK, OP_COST, ir_eval, prog_cost, prog_on_tests
 
@@ -113,6 +114,55 @@ def cache_store(width, target, chain):
                 raise
     except OSError:
         pass
+
+
+def warmup(spec_prog, consts, n_inputs, width=64):
+    """V25.1 — pré-résout en PARALLÈLE les chaînes const-mul de la spec.
+
+    Collecte les constantes multiplicatives distinctes (c > 1, non
+    puissance de 2) de `spec_prog`, résout les absentes du cache V23 par
+    `_chain_for` (BFS Rust natif, repli Python) en threads, puis les
+    mémorise : l'e-graph, `synthesize` et les scans multi-blocs consomment
+    ensuite le mémo processus (0 subprocess sur constantes déjà vues).
+
+    Générateur pur — chaque chaîne reste re-vérifiée par les oracles du
+    pipeline. Fail-soft : retourne le nombre de chaînes résolues, jamais
+    d'exception vers l'appelant (accélérateur, jamais requis)."""
+    if width not in (8, 16, 32, 64) or not spec_prog:
+        return 0
+    m = (1 << width) - 1
+    n_base = n_inputs + len(consts)
+    targets = set()
+    for inst in spec_prog:
+        if inst[0] != "mul":
+            continue
+        for rx, rc in ((inst[1], inst[2]), (inst[2], inst[1])):
+            if 0 <= rx < n_inputs and n_inputs <= rc < n_base:
+                c = consts[rc - n_inputs] & m
+                if c > 1 and (c & (c - 1)) != 0:
+                    targets.add(c)
+    if not targets:
+        return 0
+    pending = [t for t in targets if cache_lookup(width, t) is None]
+    if not pending:
+        return len(targets)
+    try:
+        import engine
+        engine.compile_engine()
+    except Exception:
+        pass  # _chain_for retombera sur le BFS Python pur
+    resolved = len(targets) - len(pending)
+    with ThreadPoolExecutor(max_workers=min(4, len(pending))) as ex:
+        futs = {ex.submit(_chain_for, t, width): t for t in pending}
+        for fut, t in futs.items():
+            try:
+                chain = fut.result()
+            except Exception:
+                continue
+            if chain:
+                cache_store(width, t, chain)
+                resolved += 1
+    return resolved
 
 
 def _mul_const_of_spec(spec_prog, consts, n_inputs, width=64):

@@ -151,6 +151,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     cexs = []
     candidates = []
 
+    # ── V25.1 : pré-résolution PARALLÈLE des chaînes const-mul (cache V23)
+    # — l'e-graph consomme ensuite le mémo processus : 0 subprocess Rust
+    # redondant sur constantes déjà vues. Générateur pur : les oracles
+    # revalident tout candidat comme avant. ──
+    try:
+        const_mul.warmup(spec_prog, consts, n_inputs, width=width)
+    except Exception:
+        pass
+
     # ── Étage 0 : règles apprises + e-graph (+ fusion sémantique B1) ──
     # Une spec malformée (registre hors portée…) ne doit JAMAIS crasher le
     # pipeline : statut FAILED honnête, comme tout autre échec d'étage.

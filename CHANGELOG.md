@@ -3,6 +3,29 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## v25.1.0 — Vitesse & confort
+
+- Pré-résolution PARALLÈLE des chaînes const-mul (`const_mul.warmup`) :
+  les constantes multiplicatives distinctes d'une spec sont résolues en
+  threads au démarrage de `optimize` et mémorisées dans le cache V23 —
+  l'e-graph consomme ensuite le mémo processus (0 subprocess Rust
+  redondant sur constantes déjà vues).
+- Le cache const-mul V23 est désormais réellement consulté par l'e-graph
+  (`_union_const_mul_chain`) : `optimize_ir` répété (scans multi-blocs,
+  playground, CI) ne re-lance plus les BFS déjà résolus.
+- CLI : `--version` et exemples rapides dans `--help`.
+
+## v25.0.1
+
+- Routage oracle : le chemin arithmétique exact `const_div` (jamais
+  Bitwuzla) s'applique aussi aux candidats `mulhu` rejoués par l'e-graph
+  et aux specs contenant `udiv`/`urem` ; `verify_candidate` borne son
+  timeout SMT à `min(smt_time_budget, 20)` et laisse passer au juge final
+  Lean 4 les candidats sur lesquels Bitwuzla rend UNKNOWN/TIMEOUT
+  (fail-closed conservé).
+- `mem_vec` : constante entière littérale acceptée en 2e opérande des
+  groupes scalaires (fusion splat `add x, 45`).
+
 ## v25.0.0 — « Next-Gen Verified Superoptimizer »
 
 - Sortie de la v25.0.0 (fin de l'alpha) : division/modulo par constante
