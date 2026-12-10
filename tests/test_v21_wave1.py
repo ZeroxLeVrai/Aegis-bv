@@ -94,7 +94,7 @@ class TestFastMode(unittest.TestCase):
              mock.patch.object(pipeline.engine, "run_engine", side_effect=rust), \
              mock.patch.object(pipeline, "synthesize_with_consts", side_effect=smt), \
              mock.patch.object(pipeline, "verify_candidate", return_value=(True, None)), \
-             mock.patch.object(pipeline, "certify", return_value=("OK", "", 0.0)), \
+             mock.patch.object(pipeline, "certify_ex", return_value=("OK", "", 0.0, None)), \
              mock.patch.object(pipeline, "record_rule", return_value=None), \
              mock.patch.object(pipeline.cache_mod, "lookup", return_value=None):
             res = pipeline.optimize(self.SPEC, self.CONSTS, 1, max_cost=4,

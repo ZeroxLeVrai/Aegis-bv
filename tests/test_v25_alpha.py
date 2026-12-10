@@ -812,8 +812,8 @@ class TestMulhuEgraphRouting(unittest.TestCase):
              mock.patch.object(pipeline.const_div,
                                "verify_rewrites_exact",
                                side_effect=fake_exact), \
-             mock.patch.object(pipeline, "certify",
-                               return_value=("OK", "", 0.0)), \
+             mock.patch.object(pipeline, "certify_ex",
+                               return_value=("OK", "", 0.0, None)), \
              mock.patch.object(pipeline, "record_rule", return_value=None), \
              mock.patch.object(pipeline.cache_mod, "lookup",
                                return_value=None):

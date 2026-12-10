@@ -23,7 +23,7 @@ from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
                 simd_width_ok,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits, prog_latency)
-from lean_judge import certify, run_lean, build_lean
+from lean_judge import certify, certify_ex, run_lean, build_lean
 from smt_synth import (synthesize_with_consts, symbolic_equiv_ir,
                        symbolic_equiv_ir_status)
 
@@ -71,12 +71,20 @@ def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs,
     return (status == "UNSAT", cex2)
 
 
+def _lean_path(name):
+    """Chemin du fichier .lean sans double préfixe (P1.1) : le nom peut
+    déjà valoir « aegis_<auto> » (cli._auto_name) — émettre « aegis_ » une
+    seule fois, sinon le fichier s'appelle aegis_aegis_udiv.lean."""
+    return (name if name.startswith("aegis_") else f"aegis_{name}") + ".lean"
+
+
 def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              node_budget=60_000_000, engine_timeout=600, smt_time_budget=300,
              smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
-             fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None):
+             fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
+             proof_mode="auto"):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -110,7 +118,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         res = {"status": "FAILED", "cost": None, "spec_cost": spec_cost,
                "stage": None, "prog": None, "consts": None, "lean": None,
                "lean_s": 0.0, "latency": None, "spec_latency": spec_latency,
-               "width": width,
+               "width": width, "proof_mode": stage_stats.get("proof_mode"),
                "seconds": round(time.time() - t0, 1)}
         # V22.2 : diagnostic actionnable (ne change JAMAIS le statut).
         try:
@@ -431,9 +439,22 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                                        width=width, nat_facts=nfacts),
                     "lean_s": 0.0}
             break
-        status, info, ldt = certify(name, targ_lean, cand_lean, n_inputs,
-                                    path=f"aegis_{name}.lean", width=width,
-                                    nat_facts=nfacts)
+        if stage == "constdiv":
+            # P0.3 : un candidat constdiv a atteint le juge Lean — indispensable
+            # au diagnostic PROOF_NOT_ATTEMPTED (8/16 bits) qui doit
+            # distinguer « candidat absent » de « preuve non tentée ».
+            stage_stats["constdiv_found"] = True
+        # P0.1 : certify_ex escalade nat → split → bv quand le kernel Lean
+        # rejette la preuve nat pour « deep recursion » — le mode retenu est
+        # celui qui a RÉELLEMENT convaincu Lean (fail-closed : CEX jamais
+        # escaladé, audit #print axioms inchangé).
+        status, info, ldt, nat_mode = certify_ex(
+            name, targ_lean, cand_lean, n_inputs,
+            path=_lean_path(name), width=width, nat_facts=nfacts,
+            proof_mode=proof_mode)
+        stage_stats["lean_status"] = status
+        stage_stats["lean_info"] = info if isinstance(info, str) else None
+        stage_stats["proof_mode"] = nat_mode
         if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
             # V24 : remontée CEX Lean → banque persistante (côté smt_synth).
             # Fail-soft : la banque est une optimisation, jamais une obligation.
@@ -448,8 +469,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             targ_lean = prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
             code = build_lean(name, targ_lean, cand_lean, n_inputs, width=width,
                               nat_facts=nfacts)
-            status, info, ldt2 = run_lean(code, f"aegis_{name}.lean", n_inputs)
+            status, info, ldt2 = run_lean(code, _lean_path(name), n_inputs)
             ldt += ldt2
+            stage_stats["lean_status"] = status
+            stage_stats["lean_info"] = info if isinstance(info, str) else None
             if status == "CEX" and isinstance(info, (tuple, list)) and len(info) >= 2:
                 try:
                     from smt_synth import remember_cex
@@ -459,8 +482,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if status == "OK":
             best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                     "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width, nat_facts=nfacts),
+                                       width=width, nat_facts=nfacts,
+                                       nat_mode=nat_mode),
                     "lean_s": round(ldt, 1)}
+            stage_stats["proof_mode"] = nat_mode
             break
         log(f"✗ Lean {status} : {str(info)[:200]}")
 
@@ -472,6 +497,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 "spec_cost": spec_cost, "stage": best["stage"],
                 "prog": best["prog"], "consts": best["consts"],
                 "lean": best["lean"], "lean_s": 0.0,
+                "proof_mode": stage_stats.get("proof_mode"),
                 "targ_lean": targ_lean, "cand_lean": cand_lean,
                 "latency": prog_latency(best["prog"], best["consts"],
                                         n_inputs, width),
@@ -494,6 +520,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             "stage": best["stage"], "prog": best["prog"],
             "consts": best["consts"], "lean": best["lean"],
             "lean_s": best["lean_s"],
+            "proof_mode": stage_stats.get("proof_mode"),
             "latency": prog_latency(best["prog"], best["consts"],
                                     n_inputs, width),
             "spec_latency": spec_latency, "width": width,

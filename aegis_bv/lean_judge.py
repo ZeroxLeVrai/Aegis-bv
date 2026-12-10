@@ -110,12 +110,9 @@ def _needs_nat_proof(targ, cand):
     return "/" in targ or "%" in targ or ".toNat *" in cand
 
 
-def _auto_strips(cand_nat):
-    """Strips `% W` des termes mulhu (a.toNat * M / W) — émis en `have` +
-    `try rw` : omega n'utilise JAMAIS une égalité de strip restée en
-    hypothèse (sondes passe 8), il faut la RÉÉCRIRE sur le but. `try` :
-    pattern absent du but (déjà réduit par simp) → sans effet."""
-    lines, seen = [], set()
+def _auto_strip_terms(cand_nat):
+    """Termes de strip mulhu `(var.toNat * M / D)` détectés, sans doublon."""
+    terms, seen = [], set()
     for rx in _STRIP_RES:
         for m in rx.finditer(cand_nat):
             var, mul, div = m.group(1), m.group(2), m.group(3)
@@ -123,18 +120,64 @@ def _auto_strips(cand_nat):
             if key in seen:
                 continue
             seen.add(key)
-            t = f"({var}.toNat * {mul} / {div})"
-            i = len(seen)
-            lines.append(f"  have hst{i} : {t} % {div} = {t} := by omega")
-            lines.append(f"  try rw [hst{i}]")
+            terms.append(key)
+    return terms
+
+
+def _auto_strips(cand_nat):
+    """Strips `% W` des termes mulhu (a.toNat * M / W) — émis en `have` +
+    `try rw` : omega n'utilise JAMAIS une égalité de strip restée en
+    hypothèse (sondes passe 8), il faut la RÉÉCRIRE sur le but. `try` :
+    pattern absent du but (déjà réduit par simp) → sans effet."""
+    lines = []
+    for i, (var, mul, div) in enumerate(_auto_strip_terms(cand_nat)):
+        t = f"({var}.toNat * {mul} / {div})"
+        lines.append(f"  have hst{i} : {t} % {div} = {t} := by omega")
+        lines.append(f"  try rw [hst{i}]")
     return lines
 
 
-def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts):
+def _aux_thms(name, sig, width, arity, cand_nat):
+    """P0.1 piste (c) : chaque strip `have hstN := by omega` devient un
+    THÉORÈME AUXILIAIRE EXPORTÉ. POURQUOI : « kernel deep recursion
+    detected » est un refus du KERNEL Lean (type-check du terme de preuve),
+    pas du tacticien — `maxRecDepth` est ignoré par le kernel. Un théorème
+    monolithique contenant tous les strips force le kernel à contrôler un
+    seul terme géant ; éclaté, chaque auxiliaire est un petit terme
+    indépendant (oméga sur une identité de mod), réutilisé ensuite comme
+    lemme opaque par le théorème principal — le kernel ne re-vérifie que
+    des petits morceaux. Mécaniquement sûr : chaque auxiliaire reste une
+    preuve `omega` complète, aucun axiome ajouté."""
+    out = []
+    for i, (var, mul, div) in enumerate(_auto_strip_terms(cand_nat)):
+        if arity == 2 and var == "y":
+            aux_sig = f"{sig} (hlt : y.toNat < 2 ^ {width})"
+            call = f"{name}_hst{i}_aux y hlt2"
+        else:
+            aux_sig = f"{sig} (hlt : x.toNat < 2 ^ {width})"
+            call = f"{name}_hst{i}_aux x hlt"
+        t = f"({var}.toNat * {mul} / {div})"
+        out.append(f"theorem {name}_hst{i}_aux {aux_sig} :\n"
+                   f"    {t} % {div} = {t} := by omega\n")
+        del call
+    return "\n".join(out)
+
+
+def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
+             mode="nat"):
     block = [f"  have hlt : x.toNat < 2 ^ {width} := x.isLt"]
     if arity == 2:
         block.append(f"  have hlt2 : y.toNat < 2 ^ {width} := y.isLt")
-    block.extend(_auto_strips(cand_nat))
+    if mode == "split":
+        # P0.1 (c) : strips prouvés par auxiliaires exportés (cf. _aux_thms).
+        for i, (var, _mul, _div) in enumerate(_auto_strip_terms(cand_nat)):
+            if arity == 2 and var == "y":
+                block.append(f"  have hst{i} := {name}_hst{i}_aux y hlt2")
+            else:
+                block.append(f"  have hst{i} := {name}_hst{i}_aux x hlt")
+            block.append(f"  try rw [hst{i}]")
+    else:
+        block.extend(_auto_strips(cand_nat))
     block.extend("  " + ln for fact in (nat_facts or [])
                  for ln in fact.splitlines())
     block.append("  try omega")
@@ -150,29 +193,39 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts):
 
 
 def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
-               nat_facts=None):
+               nat_facts=None, nat_mode=None):
     """Théorème d'équivalence candidat == spec, prouvé par bv_decide.
     boost=True : config SAT étendue + acNf (escalade V24, mul105/mul315).
     nat_facts : lemmes `have … := by omega` du chemin nat (constdiv) —
-    prioritaire dès que la spec/candidat contient udiv/urem/mulhu."""
+    prioritaire dès que la spec/candidat contient udiv/urem/mulhu.
+    nat_mode (P0.1) : "nat" (défaut, strips inline), "split" (piste (c) :
+    strips en théorèmes auxiliaires exportés — contourne « kernel deep
+    recursion »), "bv" (piste (b) : chemin nat ignoré, bv_decide direct
+    renforcé — peut exploser sur le produit 2w bits, mais tenté
+    honnêtement). Aucun mode n'affaiblit le fail-closed : #print axioms
+    est émis dans tous les cas."""
     _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
     call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
     call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
-    if nat_facts or _needs_nat_proof(target_lean, cand_lean):
+    if nat_mode != "bv" and (nat_facts or _needs_nat_proof(target_lean,
+                                                           cand_lean)):
+        mode = nat_mode or "nat"
         targ_n, cand_n = _natize(target_lean), _natize(cand_lean)
         d_targ = f"def {name}_targ {sig} : BitVec {width} := {targ_n}"
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
+        aux = _aux_thms(name, sig, width, arity, cand_n) if mode == "split" \
+            else ""
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                       nat_facts)
+                       nat_facts, mode=mode)
         return (LEAN_HEADER + "\nset_option maxRecDepth 1000000\n\n"
-                + d_targ + "\n" + d_cand + "\n" + thm
+                + d_targ + "\n" + d_cand + "\n" + aux + thm
                 + f"\n#print axioms {name}\n")
     else:
         d_targ = f"def {name}_targ {sig} : BitVec {width} := {target_lean}"
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_lean}"
         thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-               f"simp only [{name}_cand, {name}_targ] <;> {_tactic(boost)}\n")
+               f"simp only [{name}_cand, {name}_targ] <;> {_tactic(boost or nat_mode == 'bv')}\n")
     return (LEAN_HEADER + "\n" + d_targ + "\n" + d_cand + "\n" + thm
             + f"\n#print axioms {name}\n")
 
@@ -198,12 +251,16 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity):
             + f"\n#print axioms {name}\n")
 
 
-def build_suite(entries, width=64, boost=False):
+def build_suite(entries, width=64, boost=False, nat_mode=None):
     """Suite complète : entries = [(name, target_lean, cand_lean, arity, meta)].
 
     boost=True : tactique renforcée (config SAT étendue + acNf, cf.
     build_lean) — relance de re-vérification finale quand la preuve
-    standard a échoué par épuisement du solveur SAT interne."""
+    standard a échoué par épuisement du solveur SAT interne.
+    nat_mode (P0.1) : "nat"/"split"/"bv", cf. build_lean — le mode qui a
+    réellement prouvé côté pipeline est réutilisé pour la re-vérification
+    finale de l'artefact (sinon l'export re-jouerait le mode qui a
+    échoué)."""
     names = [entry[0] for entry in entries]
     for name in names:
         _validate_name(name)
@@ -218,15 +275,23 @@ def build_suite(entries, width=64, boost=False):
         sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
         call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
         call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
-        if facts is not None or _needs_nat_proof(targ, cand):
+        if nat_mode != "bv" and (facts is not None
+                                 or _needs_nat_proof(targ, cand)):
+            mode = nat_mode or "nat"
             targ_n, cand_n = _natize(targ), _natize(cand)
+            aux = _aux_thms(name, sig, width, arity, cand_n) \
+                if mode == "split" else ""
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                           facts)
-            out.append(f"\nset_option maxRecDepth 1000000\n"
+                           facts, mode=mode)
+            # P1.2 : un SEUL set_option maxRecDepth par fichier — l'option
+            # est émise ici seulement pour la PREMIÈRE entrée nat.
+            opt = "\nset_option maxRecDepth 1000000\n" \
+                if not any("maxRecDepth" in ln for ln in out[1:]) else "\n"
+            out.append(f"{opt}"
                        f"-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"
-                       + thm +
+                       + aux + thm +
                        f"#print axioms {name}\n")
             continue
         out.append(f"\n-- {name}  [{comment}]\n"
@@ -306,29 +371,80 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     return ("OK", out, dt)
 
 
+def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
+               width=64, nat_facts=None, proof_mode="auto"):
+    """Un seul théorème : (status, info, dt, mode).
+
+    P0.1 : sur le chemin nat, escalade automatique nat → split → bv.
+    Pourquoi : le kernel Lean rejette parfois le terme `apply
+    BitVec.eq_of_toNat_eq + simp only + have ... := by omega` pour
+    « deep recursion detected » (profondeur du TERME de preuve, pas
+    maxRecDepth) — le mode split externalise les strips omega en
+    théorèmes auxiliaires peu profonds, et le mode bv retente tout via
+    bv_decide. Fail-closed : un CEX définitif n'est JAMAIS escaladé, et
+    chaque mode n'est déclaré OK que si Lean l'a réellement accepté.
+    `proof_mode` force un mode unique ("nat"/"split"/"bv") ;
+    AEGIS_PROOF_MODE (env) fait de même, sans flag CLI.
+    Retourne mode=None sur le chemin standard (bitvecteur pur)."""
+    if path is None:
+        path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
+    nat = _needs_nat_proof(target_lean, cand_lean)
+
+    env = os.environ.get("AEGIS_PROOF_MODE", "").strip().lower()
+    if env in ("nat", "split", "bv"):
+        proof_mode = env
+
+    if nat:
+        chain = [proof_mode] if proof_mode in ("nat", "split", "bv") \
+            else ["nat", "split", "bv"]
+        last = (None, None, 0.0, None)
+        for mode in chain:
+            st, info, dt = run_lean(
+                build_lean(name, target_lean, cand_lean, arity, width,
+                           nat_facts=nat_facts, nat_mode=mode),
+                path, arity, timeout=timeout)
+            if st == "OK":
+                return st, info, dt, mode
+            if st == "CEX":
+                return st, info, dt, mode
+            last = (st, info, dt, mode)
+        return last
+
+    st, info, dt = run_lean(
+        build_lean(name, target_lean, cand_lean, arity, width),
+        path, arity, timeout=timeout)
+    if st in ("TIMEOUT", "FAIL") and _is_solver_exhaustion(info):
+        st2, info2, dt2 = run_lean(
+            build_lean(name, target_lean, cand_lean, arity, width, boost=True),
+            path, arity, timeout=max(timeout, 180))
+        return st2, info2, dt + dt2, None
+    return st, info, dt, None
+
+
 def certify(name, target_lean, cand_lean, arity, path=None, timeout=300,
-            width=64, nat_facts=None):
-    """Un seul théorème : (status, info, dt).
+            width=64, nat_facts=None, proof_mode="auto"):
+    """Wrapper de compatibilité : (status, info, dt).
 
     V24 : escalade honnête — si la preuve standard échoue par épuisement du
     solveur SAT interne (timeout SAT ou heartbeats), on RETENTE une fois
     avec la config renforcée (timeout 120s + acNf). Jamais de statut OK
-    sans preuve bv_decide complète. V25.1 : chemin nat (constdiv, omega) —
-    pas d'escalade boost sur ce chemin (omega ne dépend pas du SAT)."""
-    if path is None:
-        path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
-    nat = _needs_nat_proof(target_lean, cand_lean)
-    st, info, dt = run_lean(
-        build_lean(name, target_lean, cand_lean, arity, width,
-                   nat_facts=nat_facts),
-        path, arity, timeout=timeout)
-    if (not nat and st in ("TIMEOUT", "FAIL")
-            and _is_solver_exhaustion(info)):
-        st2, info2, dt2 = run_lean(
-            build_lean(name, target_lean, cand_lean, arity, width, boost=True),
-            path, arity, timeout=max(timeout, 180))
-        return st2, info2, dt + dt2
+    sans preuve bv_decide complète. V25.3 (P0.1) : escalade nat → split →
+    bv sur le chemin constdiv/nat, cf. certify_ex."""
+    st, info, dt, _mode = certify_ex(
+        name, target_lean, cand_lean, arity, path=path, timeout=timeout,
+        width=width, nat_facts=nat_facts, proof_mode=proof_mode)
     return st, info, dt
+
+
+def _is_kernel_deep_recursion(info):
+    """True si le KERNEL Lean a rejeté le terme de preuve pour profondeur
+    de récursion (« deep recursion detected », message émis par le kernel
+    lors de l'élaboration/évaluation du terme — maxRecDepth ne le concerne
+    pas). Utilisé comme déclencheur exact d'escalade nat → split → bv."""
+    if not isinstance(info, str):
+        return False
+    low = info.lower()
+    return "deep recursion" in low or "(kernel)" in low
 
 
 def _is_solver_exhaustion(info):
@@ -375,8 +491,52 @@ def certify_suite(entries, path, timeout=600, width=64):
                     timeout=timeout)
 
 
+def _run_batch_lean(code, path, timeout, names):
+    """Exécute la suite Lean et mappe {name: (status, info, dt)} (fail-closed)."""
+    t0 = time.time()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(code)
+        r = subprocess.run(
+            ["lean", path], capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        dt = time.time() - t0
+        return {n: ("NO_LEAN", "lean introuvable (PATH ?)", dt) for n in names}
+    except subprocess.TimeoutExpired:
+        dt = time.time() - t0
+        return {n: ("TIMEOUT", None, dt) for n in names}
+    except OSError as exc:
+        dt = time.time() - t0
+        return {n: ("FAIL", f"erreur E/S Lean : {exc}", dt) for n in names}
+
+    dt = time.time() - t0
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    if r.returncode != 0 or re.search(
+            r"(?im)^\s*(?:error|fatal error):", out):
+        reason = f"Lean returncode={r.returncode}: {out[-700:]}"
+        return {n: ("FAIL", reason, dt) for n in names}
+    if "sorryAx" in out:
+        return {n: ("FAIL", "sorryAx détecté dans la sortie Lean", dt)
+                for n in names}
+    if "deterministic timeout" in out.lower() or "maxheartbeats" in out.lower():
+        return {n: ("TIMEOUT", out[-700:], dt) for n in names}
+
+    results = {}
+    for name in names:
+        ok, detail = _axiom_report(out, name)
+        results[name] = (("OK", name, dt) if ok else
+                         ("FAIL", f"audit axiomes : {detail}", dt))
+    return results
+
+
 def certify_batch(entries, path, timeout=600, width=64):
-    """N théorèmes en une invocation Lean ; fail-closed sur le code retour."""
+    """N théorèmes en une invocation Lean ; fail-closed sur le code retour.
+
+    P0.1 : escalade nat_mode (split, puis bv) quand le kernel rejette une
+    preuve nat pour « deep recursion » — la suite ENTIÈRE est reconstruite
+    dans le mode suivant et re-exécutée par Lean. Aucun statut OK n'est
+    inventé : un mode n'est retenu que sur une exécution réellement
+    acceptée (audit #print axioms inclus)."""
     if not entries:
         return ({}, build_suite([], width), 0.0)
 
@@ -387,40 +547,13 @@ def certify_batch(entries, path, timeout=600, width=64):
         raise ValueError("noms de théorèmes dupliqués dans certify_batch")
 
     built = [(n, t, c, a, "batch") for (n, t, c, a) in entries]
-    code = build_suite(built, width)
-    t0 = time.time()
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(code)
-        r = subprocess.run(
-            ["lean", path], capture_output=True, text=True, timeout=timeout)
-    except FileNotFoundError:
-        dt = time.time() - t0
-        return ({n: ("NO_LEAN", "lean introuvable (PATH ?)", dt)
-                 for n in names}, code, dt)
-    except subprocess.TimeoutExpired:
-        dt = time.time() - t0
-        return ({n: ("TIMEOUT", None, dt) for n in names}, code, dt)
-    except OSError as exc:
-        dt = time.time() - t0
-        return ({n: ("FAIL", f"erreur E/S Lean : {exc}", dt)
-                 for n in names}, code, dt)
-
-    dt = time.time() - t0
-    out = (r.stdout or "") + "\n" + (r.stderr or "")
-    if r.returncode != 0 or re.search(
-            r"(?im)^\s*(?:error|fatal error):", out):
-        reason = f"Lean returncode={r.returncode}: {out[-700:]}"
-        return ({n: ("FAIL", reason, dt) for n in names}, code, dt)
-    if "sorryAx" in out:
-        return ({n: ("FAIL", "sorryAx détecté dans la sortie Lean", dt)
-                 for n in names}, code, dt)
-    if "deterministic timeout" in out.lower() or "maxheartbeats" in out.lower():
-        return ({n: ("TIMEOUT", out[-700:], dt) for n in names}, code, dt)
-
-    results = {}
-    for name in names:
-        ok, detail = _axiom_report(out, name)
-        results[name] = (("OK", name, dt) if ok else
-                         ("FAIL", f"audit axiomes : {detail}", dt))
-    return (results, code, dt)
+    results, code, total = None, None, 0.0
+    for mode in (None, "split", "bv"):
+        code = build_suite(built, width, nat_mode=mode)
+        results = _run_batch_lean(code, path, timeout, names)
+        total += sum(dt for _st, _info, dt in results.values())
+        if any(st == "FAIL" and _is_kernel_deep_recursion(info)
+               for st, info, _dt in results.values()):
+            continue
+        break
+    return (results, code, total)

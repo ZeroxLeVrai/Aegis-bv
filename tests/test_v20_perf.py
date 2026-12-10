@@ -104,7 +104,7 @@ class TestPipelineRaceBudget(unittest.TestCase):
              mock.patch.object(pipeline, "synthesize_with_consts", side_effect=rec_smt), \
              mock.patch.object(pipeline, "symbolic_equiv_ir_status",
                                return_value=("UNSAT", None)), \
-             mock.patch.object(pipeline, "certify", return_value=("OK", "", 0.0)), \
+             mock.patch.object(pipeline, "certify_ex", return_value=("OK", "", 0.0, None)), \
              mock.patch.object(pipeline, "record_rule", return_value=None), \
              mock.patch.object(pipeline.cache_mod, "lookup", return_value=None):
             res = pipeline.optimize(self.SPEC, self.CONSTS, 1, max_cost=4,
@@ -174,7 +174,7 @@ class TestLatencyTieBreak(unittest.TestCase):
              mock.patch.object(pipeline, "synthesize_with_consts",
                                return_value=(None, None, None, "UNKNOWN")), \
              mock.patch.object(pipeline, "verify_candidate", return_value=(True, None)), \
-             mock.patch.object(pipeline, "certify", return_value=("OK", "", 0.0)), \
+             mock.patch.object(pipeline, "certify_ex", return_value=("OK", "", 0.0, None)), \
              mock.patch.object(pipeline, "record_rule", return_value=None), \
              mock.patch.object(pipeline.cache_mod, "lookup", return_value=None):
             return pipeline.optimize(self.SPEC, self.CONSTS, 1, max_cost=4,
