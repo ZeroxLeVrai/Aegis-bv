@@ -18,10 +18,8 @@ PARTIE B intégrée :
      (x>>1)+(y>>1)+(x&y&1), égale à (x&y)+((x^y)>>1) sur Z/2^w.
 """
 
-import hashlib
 import json
 import os
-import tempfile
 
 from ops_ext import EXT_OPS
 
@@ -947,6 +945,7 @@ def record_rule(name, spec_prog, spec_consts, cand_prog, cand_consts,
     rhs = _spec_tree(cand_prog, cand_consts, n_inputs, width)
     ws = sorted(set(int(w) for w in (widths or [width])))
     scope = proof_scope or "WIDTHS_LEAN_OK"
+    import hashlib
     key = hashlib.sha256(json.dumps(
         [_tree_to_json(lhs), _tree_to_json(rhs), ws, scope, n_inputs],
         sort_keys=True).encode()).hexdigest()
@@ -976,6 +975,7 @@ def record_rule(name, spec_prog, spec_consts, cand_prog, cand_consts,
     # héritent des largeurs RÉELLEMENT prouvées de la règle parente (B5 :
     # aucune application hors preuve, cf. test_width_mismatch_not_applied).
     for sch in _detect_schemas(lhs, rhs, width):
+        import hashlib
         skey = hashlib.sha256(json.dumps([sch, scope], sort_keys=True).encode()).hexdigest()
         data.setdefault("schemas", [])
         if any(r.get("key") == skey for r in data["schemas"]):
@@ -993,6 +993,7 @@ def record_rule(name, spec_prog, spec_consts, cand_prog, cand_consts,
     if data.get("schemas"):
         data["schemas"] = data["schemas"][-MAX_RULES:]
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    import tempfile
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

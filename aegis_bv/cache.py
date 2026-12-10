@@ -4,10 +4,8 @@ AEGIS_CACHE (repli V13_CACHE pour compatibilité). `_invalidate` recharge frais
 sous verrou. Preuve liée à (prog, consts, width), rejeu Lean à chaque hit.
 """
 
-import hashlib
 import json
 import os
-import tempfile
 import threading
 
 from ir import (ICMPS, MASK, OPS, SHIFTS, SELECT, SIMD_OPS, mask_for,
@@ -38,6 +36,7 @@ def canon_ir(prog, consts, n_inputs, width=64):
 
 
 def fingerprint(prog, consts, n_inputs, width=64):
+    import hashlib
     return hashlib.sha256(canon_ir(prog, consts, n_inputs, width).encode()).hexdigest()
 
 
@@ -90,6 +89,7 @@ def _load():
 def _store(data):
     path = _cache_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    import tempfile
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
     try:
         with os.fdopen(fd, "w") as f:
@@ -109,6 +109,7 @@ def _invalidate(fp):
 
 def build_entry(name, spec_prog, spec_consts, cand_prog, cand_consts, n_inputs,
                 lean_code, cost=None, width=64):
+    import hashlib
     return {"name": name, "prog": [list(p) for p in cand_prog], "consts": list(cand_consts),
             "cost": cost if cost is not None else prog_cost(cand_prog), "lean": lean_code,
             "lean_sha": hashlib.sha256(lean_code.encode()).hexdigest(),
@@ -174,8 +175,10 @@ def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn, width=64):
         rebuilt = build_lean(entry.get("name", "aegis"), targ, cand, n_inputs, width=width)
     except Exception:
         return reject()
+    import hashlib
     if hashlib.sha256(rebuilt.encode()).hexdigest() != entry.get("lean_sha"):
         return reject()
+    import tempfile
     path = os.path.join(tempfile.gettempdir(), f"aegis_cache_{fp[:12]}.lean")
     status, _info, dt = verify_fn(rebuilt, path, n_inputs)
     if status != "OK":
@@ -185,6 +188,7 @@ def lookup(fp, name, spec_prog, spec_consts, n_inputs, verify_fn, width=64):
 
 
 def store(fp, entry):
+    import hashlib
     with _IO_LOCK:
         data = _load()
         if "ir_semantics_version" not in entry:

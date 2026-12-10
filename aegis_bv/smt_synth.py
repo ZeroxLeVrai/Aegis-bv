@@ -21,7 +21,6 @@ import queue
 import random
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -101,6 +100,7 @@ def remember_cex(width, n_inputs, cex):
         lst.append(pair)
         data[key] = lst[-CEX_BANK_MAX:]
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        import tempfile
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=1, sort_keys=True)
