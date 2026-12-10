@@ -708,10 +708,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "25.0.1")
+        self.assertEqual(aegis_bv.__version__, "25.1.0")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "25.0.1"', f.read())
+            self.assertIn('version = "25.1.0"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -858,6 +858,97 @@ class TestMemVecConstSplat(unittest.TestCase):
         defs = re.findall(r"^\s*(%[\w.$-]+)\s*=", new_text, re.M)
         self.assertEqual([d for d in set(defs) if defs.count(d) > 1], [],
                          "collision SSA : registre défini deux fois")
+
+
+# ─────────────── v25.1.0 : warmup const-mul + cache e-graph ───────────────
+
+class TestConstMulWarmup(unittest.TestCase):
+    """v25.1.0 : warmup parallèle + cache V23 consulté par l'e-graph —
+    plus aucun subprocess Rust redondant sur constantes déjà vues."""
+
+    def setUp(self):
+        import const_mul
+        self.const_mul = const_mul
+        self._memo_backup = dict(const_mul._CM_MEMO)
+        const_mul._CM_MEMO.clear()
+
+    def tearDown(self):
+        self.const_mul._CM_MEMO.clear()
+        self.const_mul._CM_MEMO.update(self._memo_backup)
+
+    def test_warmup_resolves_all_targets_in_parallel(self):
+        import engine
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,4;mul:1,5;add:6,7")
+        calls = []
+        orig = self.const_mul._chain_for
+
+        def counting_chain(target, width, *a, **k):
+            calls.append(target)
+            return orig(target, width)
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ,
+                             {"AEGIS_CACHE": os.path.join(td, "c.json")}), \
+             mock.patch.object(self.const_mul, "_chain_for",
+                               side_effect=counting_chain), \
+             mock.patch.object(engine, "run_const_mul",
+                               side_effect=AssertionError(
+                                   "warmup ne doit pas lancer de subprocess "
+                                   "sans rustc (repli BFS Python)")):
+            n = self.const_mul.warmup(spec, [0, 1, 45, 73], 2, width=64)
+            self.assertEqual(n, 2)
+            self.assertEqual(sorted(calls), [45, 73])
+            calls.clear()
+            n2 = self.const_mul.warmup(spec, [0, 1, 45, 73], 2, width=64)
+            self.assertEqual(n2, 2)
+            self.assertEqual(calls, [], "mémo processus : 0 re-résolution")
+
+    def test_egraph_uses_cache_no_subprocess_on_second_run(self):
+        import engine
+        import egraph as egraph_mod
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,4;mul:1,5;add:6,7")
+        consts = [0, 1, 45, 73]
+        chain45 = self.const_mul._shortest_chain(45, 64)
+        chain73 = self.const_mul._shortest_chain(73, 64)
+        self.assertTrue(chain45 and chain73)
+        real = self.const_mul._chain_for
+        calls = []
+
+        def fake_run_const_mul(target, width=64, **k):
+            calls.append(target)
+            return (chain45 if target == 45 else chain73, "FOUND")
+
+        def chain_via_subprocess(target, width, *a, **k):
+            ch, st = fake_run_const_mul(target, width)
+            return ch if st == "FOUND" else None
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ,
+                             {"AEGIS_CACHE": os.path.join(td, "c.json")}), \
+             mock.patch.object(engine, "run_const_mul",
+                               side_effect=fake_run_const_mul), \
+             mock.patch.object(self.const_mul, "_chain_for",
+                               side_effect=chain_via_subprocess):
+            r1 = egraph_mod.optimize_ir(spec, consts, 2, width=64)
+            self.assertIsNotNone(r1)
+            n_first = len(calls)
+            r2 = egraph_mod.optimize_ir(spec, consts, 2, width=64)
+            self.assertIsNotNone(r2)
+            self.assertEqual(r1[2], r2[2])
+            self.assertEqual(len(calls), n_first,
+                             "2e passe : cache consulté, 0 subprocess de plus")
+
+    def test_cli_version_flag(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with self.assertRaises(SystemExit) as cm, \
+             redirect_stdout(buf_out), redirect_stderr(buf_err):
+            cli.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("Aegis-bv 25.1.0", buf_out.getvalue()
+                      + buf_err.getvalue())
 
 
 if __name__ == "__main__":

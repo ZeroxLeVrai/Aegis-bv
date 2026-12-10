@@ -276,8 +276,16 @@ def _union_const_mul_chain(g, root, c, base):
     if c <= 1 or (c & (c - 1)) == 0:
         return
     try:
-        from const_mul import _chain_for, OP_COST
-        chain = _chain_for(c, g.width)
+        from const_mul import (_chain_for, OP_COST, cache_lookup,
+                               cache_store)
+        # V25.1 : cache V23 réellement consulté (la docstring le promettait
+        # déjà) — plus aucun subprocess Rust redondant sur constantes déjà
+        # vues ; `warmup` pré-remplit le mémo en parallèle.
+        chain = cache_lookup(g.width, c)
+        if chain is None:
+            chain = _chain_for(c, g.width)
+            if chain:
+                cache_store(g.width, c, chain)
     except Exception:
         return
     if not chain or len(chain) >= OP_COST["mul"]:

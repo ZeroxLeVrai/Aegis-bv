@@ -405,7 +405,22 @@ def _run_scan(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4")
+    try:
+        from aegis_bv import __version__ as _ver
+    except ImportError:
+        _ver = "25.1.0"
+    ap = argparse.ArgumentParser(
+        description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
+        epilog="exemples :\n"
+               "  aegis-bv --expr 'x*45+y*73' --arity 2\n"
+               "  aegis-bv --scan-file fichier.ll --rewrite-ir out.ll "
+               "--vectorize-mem\n"
+               "  aegis-bv --spec 'udiv:0,3' --consts 0,1,3\n"
+               "  aegis-bv --version",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version",
+                    version=f"Aegis-bv {_ver}",
+                    help="affiche la version et sort")
     src = ap.add_mutually_exclusive_group(required=False)
     src.add_argument("--expr"); src.add_argument("--spec"); src.add_argument("--wat")
     src.add_argument("--ll"); src.add_argument("--scan-file")
