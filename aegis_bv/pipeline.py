@@ -24,7 +24,8 @@ from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits, prog_latency)
 from lean_judge import certify, run_lean, build_lean
-from smt_synth import synthesize_with_consts, symbolic_equiv_ir
+from smt_synth import (synthesize_with_consts, symbolic_equiv_ir,
+                       symbolic_equiv_ir_status)
 
 DIFF_SEED = 0xC0FFEE
 N_RANDOM_TESTS = 256
@@ -51,14 +52,23 @@ def diff_check(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs, cexs,
 
 
 def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs,
-                     cexs, width=64):
-    """Oracles 1 + 2. Retourne (True, None) ou (False, cex)."""
+                     cexs, width=64, timeout_s=300):
+    """Oracles 1 + 2. Retourne (True, None) ou (False, cex).
+
+    Si diff_check passe et que Bitwuzla ne tranche pas (UNKNOWN/TIMEOUT —
+    p. ex. grosse multiplication), le candidat passe au juge final Lean 4
+    bv_decide, qui reste fail-closed : aucun PROVED sans bv_decide +
+    #print axioms."""
     cex = diff_check(cand_prog, cand_consts, spec_prog, spec_consts,
                      n_inputs, cexs, width)
     if cex is not None:
         return (False, cex)
-    return symbolic_equiv_ir(cand_prog, spec_prog, cand_consts, n_inputs,
-                             spec_consts=spec_consts, width=width)
+    status, cex2 = symbolic_equiv_ir_status(
+        cand_prog, spec_prog, cand_consts, n_inputs, timeout_s=timeout_s,
+        spec_consts=spec_consts, width=width)
+    if status in ("UNKNOWN", "TIMEOUT"):
+        return (True, None)
+    return (status == "UNSAT", cex2)
 
 
 def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
@@ -359,7 +369,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = True
-        elif stage == "constdiv":
+        elif stage == "constdiv" \
+                or any(p[0] == "mulhu" for p in cand) \
+                or any(p[0] in ("udiv", "urem") for p in spec_prog):
             # V25.1 : oracle exact dédié — l'équivalence bit-blastée
             # mulhu-vs-udiv est intractable pour Bitwuzla ET bv_decide dès
             # 32 bits (instances produit 2w bits + diviseur, timeouts
@@ -368,7 +380,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             # tout x < 2^w (condition de Granlund-Montgomery re-checkée +
             # balayage exhaustif ≤ 2^20), puis re-preuve Lean intégrale du
             # théorème (transfert toNat + omega) — Bitwuzla reste un
-            # oracle supplémentaire là où il tranche (w ≤ 16).
+            # oracle supplémentaire là où il tranche (w ≤ 16). Le chemin
+            # s'applique aussi quand une règle mulhu est rejouée par
+            # l'e-graph ou quand la spec contient udiv/urem, sinon
+            # Bitwuzla bloque au 2e appel.
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
@@ -387,8 +402,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 ok = bz_ok
         else:
             for _ in range(MAX_CEX_ITER):
-                ok, cex = verify_candidate(cand, cconsts, spec_prog, consts,
-                                           n_inputs, cur_cexs, width)
+                ok, cex = verify_candidate(
+                    cand, cconsts, spec_prog, consts, n_inputs, cur_cexs,
+                    width, timeout_s=min(smt_time_budget, 20))
                 if ok:
                     break
                 if cex is None or cex in cur_cexs:

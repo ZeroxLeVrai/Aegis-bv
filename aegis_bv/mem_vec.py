@@ -34,7 +34,7 @@ _GEP_RE = re.compile(
 _LOAD_RE = re.compile(
     r"^\s*(%[\w.$-]+)\s*=\s*load i32, ptr (%[\w.$-]+)(.*)$")
 _SCALAR_OP_RE = re.compile(
-    r"^\s*(%[\w.$-]+)\s*=\s*(add|sub|xor) i32 (%[\w.$-]+), (%[\w.$-]+)(.*)$")
+    r"^\s*(%[\w.$-]+)\s*=\s*(add|sub|xor) i32 (%[\w.$-]+), ((?:-?\d+|%[\w.$-]+))(.*)$")
 _STORE_RE = re.compile(r"^\s*store\b")
 
 _kernel_memo = {}

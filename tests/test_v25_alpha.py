@@ -708,10 +708,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "25.0.0")
+        self.assertEqual(aegis_bv.__version__, "25.0.1")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "25.0.0"', f.read())
+            self.assertIn('version = "25.0.1"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -731,6 +731,133 @@ class TestVersionAndLocales(unittest.TestCase):
             text = f.read()
         self.assertIn('cargo-aegis = "aegis_bv.cargo_aegis:main"', text)
         self.assertIn('aegis-playground = "app:main"', text)
+
+
+# ─────────────── v25.0.1 : routage mulhu + mem_vec constantes ─────────────
+
+TWO_GROUP_CONST_LL = '''define void @g(ptr align 16 %a, ptr align 16 %b) {
+entry:
+  %pa0 = getelementptr inbounds i32, ptr %a, i64 0
+  %pa1 = getelementptr inbounds i32, ptr %a, i64 1
+  %pa2 = getelementptr inbounds i32, ptr %a, i64 2
+  %pa3 = getelementptr inbounds i32, ptr %a, i64 3
+  %xa0 = load i32, ptr %pa0, align 16
+  %xa1 = load i32, ptr %pa1, align 16
+  %xa2 = load i32, ptr %pa2, align 16
+  %xa3 = load i32, ptr %pa3, align 16
+  %s0 = add i32 %xa0, 45
+  %s1 = add i32 %xa1, 45
+  %s2 = add i32 %xa2, 45
+  %s3 = add i32 %xa3, 45
+  store i32 %s0, ptr %pa0
+  store i32 %s1, ptr %pa1
+  store i32 %s2, ptr %pa2
+  store i32 %s3, ptr %pa3
+  %pb0 = getelementptr inbounds i32, ptr %b, i64 0
+  %pb1 = getelementptr inbounds i32, ptr %b, i64 1
+  %pb2 = getelementptr inbounds i32, ptr %b, i64 2
+  %pb3 = getelementptr inbounds i32, ptr %b, i64 3
+  %xb0 = load i32, ptr %pb0, align 16
+  %xb1 = load i32, ptr %pb1, align 16
+  %xb2 = load i32, ptr %pb2, align 16
+  %xb3 = load i32, ptr %pb3, align 16
+  %t0 = add i32 %xb0, 73
+  %t1 = add i32 %xb1, 73
+  %t2 = add i32 %xb2, 73
+  %t3 = add i32 %xb3, 73
+  store i32 %t0, ptr %pb0
+  store i32 %t1, ptr %pb1
+  store i32 %t2, ptr %pb2
+  store i32 %t3, ptr %pb3
+  ret void
+}
+'''
+
+
+class TestMulhuEgraphRouting(unittest.TestCase):
+    """v25.0.1 : une règle mulhu rejouée par l'e-graph suit le chemin
+    oracle arithmétique const_div — JAMAIS Bitwuzla (qui bloque au 2e
+    appel sur l'équivalence bit-blastée mulhu-vs-udiv)."""
+
+    def test_egraph_mulhu_routes_to_constdiv_oracle(self):
+        import pipeline
+        spec = parse_spec_ir("udiv:0,3")
+        consts = [0, 1, 3]
+        n = 1
+        # Vrai candidat Granlund-Montgomery (contient mulhu), présenté
+        # comme un rejeu e-graph (tri stable : ce candidat est validé en
+        # premier, avant le candidat constdiv équivalent).
+        cd = const_div.synthesize(spec, consts, n, width=64)
+        self.assertIsNotNone(cd)
+        self.assertTrue(any(p[0] == "mulhu" for p in cd[0]))
+        exact_calls = []
+        _orig_exact = const_div.verify_rewrites_exact
+
+        def fake_exact(sp, c, cp, cc, ni, w):
+            exact_calls.append(1)
+            return _orig_exact(sp, c, cp, cc, ni, w)
+
+        def spy_verify(*a, **k):
+            raise AssertionError("Bitwuzla appelé pour un candidat mulhu")
+
+        with mock.patch.object(pipeline, "optimize_ir",
+                               return_value=(cd[0], cd[1], cd[2])), \
+             mock.patch.object(pipeline.engine, "run_engine",
+                               return_value=(None, 0,
+                                             "EXHAUSTED_NO_CANDIDATE")), \
+             mock.patch.object(pipeline, "synthesize_with_consts",
+                               return_value=(None, None, None, "UNKNOWN")), \
+             mock.patch.object(pipeline, "verify_candidate",
+                               side_effect=spy_verify), \
+             mock.patch.object(pipeline.const_div,
+                               "verify_rewrites_exact",
+                               side_effect=fake_exact), \
+             mock.patch.object(pipeline, "certify",
+                               return_value=("OK", "", 0.0)), \
+             mock.patch.object(pipeline, "record_rule", return_value=None), \
+             mock.patch.object(pipeline.cache_mod, "lookup",
+                               return_value=None):
+            res = pipeline.optimize(spec, consts, n, max_cost=6,
+                                    use_cache=False, verbose=False, fast=True)
+        self.assertEqual(res["status"], "PROVED")
+        self.assertEqual(exact_calls, [1])
+
+    def test_verify_candidate_unknown_passes_to_lean(self):
+        """diff_check OK + Bitwuzla UNKNOWN (timeout grosse multiplication)
+        → le candidat passe au juge final Lean (fail-closed conservé)."""
+        import pipeline
+        spec = parse_spec_ir("mul:0,4;mul:1,5;add:6,7")
+        consts = [0, 1, 45, 73]
+        cand = [("mul", 0, 4, 0, 0), ("mul", 1, 5, 0, 0),
+                ("add", 6, 7, 0, 0)]
+        with mock.patch.object(pipeline, "symbolic_equiv_ir_status",
+                               return_value=("UNKNOWN", None)) as st:
+            ok, cex = pipeline.verify_candidate(
+                cand, consts, spec, consts, 2, [], width=64, timeout_s=17)
+        self.assertEqual((ok, cex), (True, None))
+        self.assertEqual(st.call_args.kwargs.get("timeout_s"), 17)
+
+
+class TestMemVecConstSplat(unittest.TestCase):
+    """v25.0.1 : 2 groupes add contigus (%a puis %b) avec constante
+    littérale en 2e opérande fusionnent tous les deux (2/2)."""
+
+    def test_two_groups_with_immediates(self):
+        import mem_vec
+        groups = mem_vec.find_fusable_groups(TWO_GROUP_CONST_LL)
+        self.assertEqual([g["base"] for g in groups], ["%a", "%b"])
+        self.assertEqual([g["second"][0] for g in groups],
+                         ["splat", "splat"])
+        new_text, fused = mem_vec.vectorize_mem(TWO_GROUP_CONST_LL,
+                                                certify=False)
+        self.assertEqual(fused, [("add", "%a"), ("add", "%b")])
+        self.assertIn("insertelement <4 x i32> poison, i32 45, i32 0",
+                      new_text)
+        self.assertIn("insertelement <4 x i32> poison, i32 73, i32 0",
+                      new_text)
+        defs = re.findall(r"^\s*(%[\w.$-]+)\s*=", new_text, re.M)
+        self.assertEqual([d for d in set(defs) if defs.count(d) > 1], [],
+                         "collision SSA : registre défini deux fois")
 
 
 if __name__ == "__main__":
