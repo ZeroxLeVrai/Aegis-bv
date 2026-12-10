@@ -1056,14 +1056,15 @@ class TestProgOnTestsFastPath(unittest.TestCase):
     sémantique n'est toléré (l'oracle 1 diff_check en dépend)."""
 
     OPS2 = ("add", "sub", "mul", "xor", "and", "or", "udiv", "urem", "mulhu",
-            "icmpeq", "icmpult", "icmpslt", "shl", "lshr")
+            "icmpeq", "icmpult", "icmpslt", "shl", "lshr", "ashr", "rotl",
+            "rotr")
 
     def test_fast_path_matches_ir_eval(self):
         rng = random.Random(2024)
         for op in self.OPS2:
             for width in (8, 16, 32, 64):
-                prog = [(op, 2, 3, 0, 0), (op, 4, 2, 0, 0)]
-                consts = [rng.randrange(1 << width) for _ in range(3)]
+                prog = [(op, 2, 4, 0, 0), (op, 4, 5, 0, 0)]
+                consts = [rng.randrange(1 << width) for _ in range(4)]
                 tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
                          for _ in range(24)]
                 got = prog_on_tests(prog, consts, 2, tests, width)
@@ -1073,13 +1074,24 @@ class TestProgOnTestsFastPath(unittest.TestCase):
     def test_select_and_generic_paths_match(self):
         rng = random.Random(2025)
         for width in (8, 64):
-            prog = [("select", 2, 3, 4, 0)]
-            consts = [rng.randrange(1 << width) for _ in range(3)]
+            prog = [("select", 2, 3, 4, 0), ("select", 4, 2, 3, 0)]
+            consts = [rng.randrange(1 << width) for _ in range(4)]
             tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
                      for _ in range(24)]
             got = prog_on_tests(prog, consts, 2, tests, width)
             ref = ir.prog_on_tests_generic(prog, consts, 2, tests, width)
             self.assertEqual(got, ref, f"select w={width} diverge")
+
+    def test_vshl32_path_matches(self):
+        if not hasattr(ir, "simd_width_ok") or not ir.simd_width_ok("vshl32", 128):
+            self.skipTest("vshl32 indisponible à 128 bits")
+        rng = random.Random(2026)
+        consts = [rng.randrange(1 << 128) for _ in range(3)]
+        tests = [[rng.randrange(1 << 128), 0] for _ in range(24)]
+        prog = [("vshl32", 2, 4, 0, 0)]
+        got = prog_on_tests(prog, consts, 2, tests, 128)
+        ref = ir.prog_on_tests_generic(prog, consts, 2, tests, 128)
+        self.assertEqual(got, ref)
 
 
 if __name__ == "__main__":
