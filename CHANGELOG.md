@@ -12,9 +12,14 @@ Historique des versions. La version courante est documentée dans
   3 - Alpha), mots-clés, URLs du projet.
 - Performances : `diff_check` ne régénère plus ses 256+16 vecteurs de test
   (base + aléatoires à graine fixe) à chaque appel — mis en cache
-  immuablement par (entrées, largeur) ; `mask_for`/`sign_for` mémoïsés.
-  Aucune sémantique changée : les vecteurs restent bit-à-bit identiques
-  (graine fixe), c'est un pur gain d'appel.
+  immuablement par (entrées, largeur) ; `mask_for`/`sign_for` mémoïsés ;
+  fast-paths dédiés `shl`/`lshr`/`icmpeq`/`icmpult`/`icmpslt`/`select` dans
+  `prog_on_tests` (masque hissé hors boucle, ~4,5× sur un mix représentatif).
+  Aucune sémantique changée : l'ancienne implémentation reste disponible
+  (`ir.prog_on_tests_generic`) comme oracle différentiel, couvert par
+  `TestProgOnTestsFastPath`.
+- DX : templates de PR et d'issues (avec checklist fail-closed),
+  `CONTRIBUTING.md`.
 
 ## 0.1.0
 
