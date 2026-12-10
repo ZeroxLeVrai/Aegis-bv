@@ -86,8 +86,8 @@ One-command Colab demo:
 - **TCB guard**: every Lean proof is checked against the exact artifact,
   allowlisted axioms, and zero `sorry`; malformed IR is rejected before
   proof. A native Rust guard may accelerate validation, but disagreement
-  with the Python reference disables the native kernel fail-closed for
-  performance only; verification is never relaxed.
+  with the Python reference disables it. Disabling the native kernel only
+  affects performance; verification is never relaxed.
 - **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
   memory cooperate through bounded budgets and a SHA-256 integrity chain,
   with a fail-closed JSON report and exit codes `0/1/2`.
