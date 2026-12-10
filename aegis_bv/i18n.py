@@ -27,7 +27,6 @@ n'existe, et aucun statut machine n'est présent dans les fichiers de locale.
 import json
 import os
 import sys
-import urllib.request
 
 SUPPORTED_LANGS = ("en", "fr")
 DEFAULT_LANG = "fr"
@@ -114,6 +113,10 @@ def ensure_locale(lang):
     cached = os.path.join(CACHE_DIR, lang, "strings.json")
     if os.path.isfile(cached):
         return cached
+    # Import paresseux : urllib.request (http.client + email) coûte ~26 ms
+    # à l'import, pour un seul appel réseau optionnel — hors du chemin
+    # nominal (locale déjà en dépôt ou en cache).
+    import urllib.request
     try:
         with urllib.request.urlopen(RAW_URL.format(lang=lang), timeout=30) as resp:
             data = resp.read()

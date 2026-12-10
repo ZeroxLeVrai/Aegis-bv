@@ -31,7 +31,6 @@ Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
 (voies SIMD), bytecodealliance/wasmtime (réduction de force).
 """
 
-from dataclasses import dataclass
 from functools import lru_cache
 
 WIDTHS = (8, 16, 32, 64, 128, 256, 512)
@@ -229,8 +228,31 @@ def _pshufb(a, idx):
 
 
 def ir_eval(op, a, b, c=0, width=64, imm=0):
-    """Sémantique de référence — un seul endroit, utilisé par tous les étages."""
+    """Sémantique de référence — un seul endroit, utilisé par tous les étages.
+
+    Perf : les scalaires courants sont testés AVANT le bloc SIMD — un
+    `add`/`mul`/`lshr` ne paie plus l'appartenance à SIMD_OPS et le
+    contrôle de largeur vectorielle à chaque appel (les noms d'opérations
+    SIMD/ext sont disjoints des scalaires : ordre de test équivalent)."""
     m = mask_for(width)
+    if op == "add":
+        return (a + b) & m
+    if op == "sub":
+        return (a - b) & m
+    if op == "mul":
+        return (a * b) & m
+    if op == "udiv":
+        return (a // b) & m if b else 0
+    if op == "urem":
+        return (a % b) & m if b else a & m
+    if op == "mulhu":
+        return ((a * b) >> width) & m
+    if op == "xor":
+        return (a ^ b) & m
+    if op == "and":
+        return a & b
+    if op == "or":
+        return a | b
     if op in SIMD_OPS:
         # V24 : largeurs vectorielles larges — fail-closed par (op, largeur).
         if not simd_width_ok(op, width):
@@ -252,24 +274,6 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
                     & simd_lane_mask(k, width // 32))
         if op == "vpshufb":
             return _pshufb(a, b)
-    if op == "add":
-        return (a + b) & m
-    if op == "sub":
-        return (a - b) & m
-    if op == "mul":
-        return (a * b) & m
-    if op == "udiv":
-        return (a // b) & m if b else 0
-    if op == "urem":
-        return (a % b) & m if b else a & m
-    if op == "mulhu":
-        return ((a * b) >> width) & m
-    if op == "xor":
-        return (a ^ b) & m
-    if op == "and":
-        return a & b
-    if op == "or":
-        return a | b
     s = b & (width - 1)
     if op == "shl":
         return (a << s) & m
@@ -422,13 +426,17 @@ def spec_to_lean(spec_prog, consts, n_inputs, cfg=None, width=64):
     return prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
 
 
-@dataclass(frozen=True)
 class LeanConfig:
     """Styles d'émission Lean — immuable, passée localement (V13, chantier 4).
     use_sshr=False par défaut : `BitVec.sshiftRight` de Lean 4.28 n'est PAS un
-    ashr fiable — la formule portable (lshr | masque si msb) est la référence."""
-    use_slt: bool = True
-    use_sshr: bool = False
+    ashr fiable — la formule portable (lshr | masque si msb) est la référence.
+    Classe simple à __slots__ : dataclasses entraînait `inspect` (~10 ms)
+    à chaque démarrage du CLI pour deux booléens."""
+    __slots__ = ("use_slt", "use_sshr")
+
+    def __init__(self, use_slt=True, use_sshr=False):
+        self.use_slt = use_slt
+        self.use_sshr = use_sshr
 
 
 DEFAULT_LEAN_CONFIG = LeanConfig()

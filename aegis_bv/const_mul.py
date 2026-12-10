@@ -20,10 +20,7 @@ registres), chaque instruction ajoute un registre `vi+vj`, `vi-vj` ou
 
 import json
 import os
-import shutil
-import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 from ir import MASK, OP_COST, ir_eval, prog_cost, prog_on_tests
 
@@ -107,6 +104,7 @@ def cache_store(width, target, chain):
             except (OSError, ValueError):
                 data = {}
             data[key] = entry
+            import tempfile
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
                                        suffix=".tmp")
             try:
@@ -168,6 +166,7 @@ def warmup(spec_prog, consts, n_inputs, width=64, max_targets=12):
     except Exception:
         pass  # _chain_for retombera sur le BFS Python pur
     resolved = len(targets) - len(pending)
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(8, len(pending))) as ex:
         futs = {ex.submit(_chain_for, t, width): t for t in pending}
         for fut, t in futs.items():
@@ -313,6 +312,7 @@ def remember_miss(width, target):
             if f"{int(width)}:{int(target)}" in data:
                 return
             data[f"{int(width)}:{int(target)}"] = False
+            import tempfile
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
                                        suffix=".tmp")
             try:
@@ -347,6 +347,7 @@ def _chain_for(target, width):
     if os.environ.get("AEGIS_CONST_MUL_PY") != "1":
         try:
             import engine
+            import shutil
             if shutil.which("rustc") is not None or os.path.exists(engine.ENGINE_BIN):
                 chain, status = engine.run_const_mul(
                     target, width=width, max_ops=CHAIN_MAX_OPS)

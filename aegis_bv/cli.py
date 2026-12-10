@@ -9,9 +9,7 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 # ── Chantier 4.1 : auto-injection du PATH Rust & Lean ──
 _HOME = os.path.expanduser("~")
@@ -204,6 +202,7 @@ def _run_scan(args):
             if os.path.abspath(target) != os.path.abspath(args.scan_file):
                 tdir = os.path.dirname(os.path.abspath(target))
                 os.makedirs(tdir, exist_ok=True)
+                import tempfile
                 cfd, ctmp = tempfile.mkstemp(prefix="aegis_vec_",
                                              dir=tdir)
                 try:
@@ -280,6 +279,7 @@ def _run_scan(args):
                         use_lean_db=bool(getattr(args, "lean_db", False)))
 
     res_by_fp = {}
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for fp, res in ex.map(lambda item: (item[0], work(item[1])),
                               list(uniq.items())):
@@ -334,6 +334,7 @@ def _run_scan(args):
         return 2
 
     out_dir = os.path.dirname(os.path.abspath(out))
+    import tempfile
     fd, tmp = tempfile.mkstemp(prefix="aegis_scan_", suffix=".lean", dir=out_dir)
     os.close(fd)
     try:
@@ -418,6 +419,7 @@ def _run_scan(args):
                 if rw or fused:
                     rdir = os.path.dirname(os.path.abspath(args.rewrite_ir))
                     os.makedirs(rdir, exist_ok=True)
+                    import tempfile
                     rfd, rtmp = tempfile.mkstemp(prefix="aegis_rw_",
                                                  dir=rdir)
                     try:
@@ -600,6 +602,7 @@ def main(argv=None):
     apply_resource_plan(plan)
     args._plan = plan
     if args.fresh_cache:
+        import tempfile
         os.environ["AEGIS_CACHE"] = os.path.join(tempfile.mkdtemp(prefix="aegis_cache_"), "verified_cache.json")
     if args.free_consts < 0 or args.free_consts > 4:
         print(tr("cli.free_consts_range")); return 2
@@ -773,6 +776,7 @@ def main(argv=None):
     else:
         code = build_suite(entries, args.width)
     out_dir = os.path.dirname(os.path.abspath(out))
+    import tempfile
     fd, tmp_path = tempfile.mkstemp(prefix="aegis_check_", suffix=".lean", dir=out_dir)
     os.close(fd)
     try:
