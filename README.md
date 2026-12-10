@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.1.1a0`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.2.0a0`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.1.0 — Verified Superoptimizer
+## Aegis-bv 0.2.0 — Omega Verified Superoptimizer
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -83,6 +83,17 @@ One-command Colab demo:
   fix — it never changes the status and never claims optimality.
 - **Exports**: fail-closed C99 / Rust / SIMD (`vadd32`-style) emit, refused
   unless the result is fully proved.
+- **TCB guard**: every Lean proof is checked against the exact artifact,
+  allowlisted axioms, and zero `sorry`; malformed IR is rejected before
+  proof. A native Rust guard may accelerate validation, but disagreement
+  with the Python reference disables it fail-open only for performance,
+  never for verification.
+- **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
+  memory cooperate through bounded budgets and a SHA-256 integrity chain,
+  with a fail-closed JSON report and exit codes `0/1/2`.
+- **Micro-architectural twin** (`--arch`): ranks already proved candidates
+  for x86-64, arm64 or riscv using scalar/vector estimates. It affects
+  ranking only and can never turn a failed proof into success.
 
 ## Key Advantages
 
@@ -99,13 +110,19 @@ One-command Colab demo:
 - **Bilingual UI**: English/French selection at boot (`--lang`, menu option
   `L`, on-demand download of a single `locales/<lang>/strings.json`); machine
   statuses, JSON keys and Lean code are never translated.
+- **Omega integrity**: `--omega-brain` writes machine-readable evidence for
+  source, candidate, judge and audit, while `--arch` adds an estimation-only
+  micro-architectural report behind the proof chain.
 
 ## Roadmap
 
-- 0.1.0 (current): Granlund–Montgomery constant division/modulo, exact
+- 0.2.0 (current): Omega meta-cognitive orchestration, systematic TCB guards,
+  micro-architectural candidate ranking, native Rust differential kernels,
+  corrected micro-architectural parity cases, and expanded fail-closed reports.
+- 0.1.0: Granlund–Montgomery constant division/modulo, exact
   DAG e-graph extraction, `--bench-vs-llvm`, `cargo-aegis`, reusable GitHub
   Action, web playground; earlier fixes included.
-- Historical versions (v17 → v24.1): see [CHANGELOG.md](CHANGELOG.md).
+- Full history: see [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
@@ -138,6 +155,8 @@ aegis-bv --expr "(x * 315)" --consts 0,1,315 --profile extreme
 aegis-bv --expr "(x + x) & 0xFF" --width 512 --profile max --max-ram-mb 2048
 aegis-bv --expr "(x ^ y) & 1" --consts 0,1 --lean-db
 aegis-bv --sync-lean-db lean_bitvec_db.json
+aegis-bv --ll input.ll --arch x86-64
+aegis-bv --omega-brain omega_source.ll
 ```
 
 **Fast mode is the default**: the CLI runs `--fast` unless `--exhaustive` is
