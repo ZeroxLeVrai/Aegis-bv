@@ -363,6 +363,7 @@ def extract_cex(text, arity):
 
 def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     """Retourne (status, info, temps). Status ∈ {OK, CEX, TIMEOUT, FAIL, NO_LEAN}."""
+    import subprocess
     t0 = time.time()
     try:
         with open(path, "w") as f:
@@ -526,6 +527,7 @@ def _run_batch_lean(code, path, timeout, names):
     try:
         with open(path, "w", encoding="utf-8") as f:
             f.write(code)
+        import subprocess
         r = subprocess.run(
             ["lean", path], capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:

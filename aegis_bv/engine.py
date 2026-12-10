@@ -9,11 +9,9 @@ moteur). `demanded=`, `seen_bits=`, `threads=` conservés à l'identique.
 Chemin rapide 64 bits ; les autres largeurs passent par e-graph + SMT.
 """
 
-import hashlib
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -32,12 +30,14 @@ _COMPILE_LOCK = threading.Lock()
 
 def _flags_fingerprint():
     """A8 : empreinte des drapeaux (ordre inclus, tel que passé à rustc)."""
+    import hashlib
     return hashlib.sha256("\x00".join(COMPILE_FLAGS).encode()).hexdigest()[:16]
 
 
 def _src_fingerprint():
     # V21.2b : hacher TOUS les .rs du paquet (kb_ext.rs / engine_word.rs sont
     # include!-és par engine.rs — un include! modifié DOIT recompiler).
+    import hashlib
     h = hashlib.sha256()
     for name in sorted(os.listdir(V13_DIR)):
         if name.endswith(".rs"):
@@ -63,6 +63,7 @@ def compile_engine(force=False, rustc="rustc"):
         t0 = time.time()
         # P1-E : compilation atomique — un échec rustc ne tronque ni le
         # binaire existant ni le stamp ; os.replace() uniquement après succès.
+        import tempfile
         fd, tmp_bin = tempfile.mkstemp(prefix="aegis_engine.", dir=BUILD_DIR)
         os.close(fd)
         os.remove(tmp_bin)

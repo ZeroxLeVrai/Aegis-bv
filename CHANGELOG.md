@@ -20,6 +20,16 @@ Historique des versions. La version courante est documentée dans
   `TestProgOnTestsFastPath`.
 - DX : templates de PR et d'issues (avec checklist fail-closed),
   `CONTRIBUTING.md`.
+- Performances démarrage : le CLI passe de ~100-115 ms à ~35-40 ms
+  (mesuré `-X importtime`, ~3×) — imports paresseux pour tout ce qui n'est
+  nécessaire qu'une fois l'optimisation lancée : `urllib.request` (i18n,
+  téléchargement de locale optionnel), `tempfile` (premier fichier temp),
+  `hashlib` (première empreinte), `ThreadPoolExecutor` (première course
+  parallèle), `shutil`/`random`/`subprocess` côté moteur. Aucun comportement
+  changé : les modules patchés par les tests (`engine.subprocess`,
+  `lean_judge.subprocess`, …) conservent leur import au niveau module.
+  `LeanConfig` devient une classe simple à `__slots__` (dataclasses
+  entraînait `inspect`, ~10 ms, pour deux booléens).
 
 ## 0.1.0
 

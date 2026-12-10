@@ -31,7 +31,6 @@ Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
 (voies SIMD), bytecodealliance/wasmtime (réduction de force).
 """
 
-from dataclasses import dataclass
 from functools import lru_cache
 
 WIDTHS = (8, 16, 32, 64, 128, 256, 512)
@@ -427,13 +426,17 @@ def spec_to_lean(spec_prog, consts, n_inputs, cfg=None, width=64):
     return prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
 
 
-@dataclass(frozen=True)
 class LeanConfig:
     """Styles d'émission Lean — immuable, passée localement (V13, chantier 4).
     use_sshr=False par défaut : `BitVec.sshiftRight` de Lean 4.28 n'est PAS un
-    ashr fiable — la formule portable (lshr | masque si msb) est la référence."""
-    use_slt: bool = True
-    use_sshr: bool = False
+    ashr fiable — la formule portable (lshr | masque si msb) est la référence.
+    Classe simple à __slots__ : dataclasses entraînait `inspect` (~10 ms)
+    à chaque démarrage du CLI pour deux booléens."""
+    __slots__ = ("use_slt", "use_sshr")
+
+    def __init__(self, use_slt=True, use_sshr=False):
+        self.use_slt = use_slt
+        self.use_sshr = use_sshr
 
 
 DEFAULT_LEAN_CONFIG = LeanConfig()

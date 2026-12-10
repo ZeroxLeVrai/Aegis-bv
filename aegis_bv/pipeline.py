@@ -10,10 +10,8 @@ Le cache ne stocke que du déjà-prouvé et rejoue la preuve à chaque hit.
 """
 
 import os
-import random
 from functools import lru_cache
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import cache as cache_mod
 import const_div
@@ -34,6 +32,7 @@ MAX_CEX_ITER = 16
 
 
 def _random_tests(n_inputs, n, seed, width=64):
+    import random
     rng = random.Random(seed)
     return [(rng.getrandbits(width),
              rng.getrandbits(width) if n_inputs == 2 else 0) for _ in range(n)]
@@ -334,6 +333,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # aligné sur le chemin séquentiel (jamais de preuve affaiblie).
         smt_budget = (smt_time_budget if best_known is None
                       else min(smt_time_budget, smt_bonus_s))
+        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=2) as ex:
             fr = ex.submit(rust_job)
             fs = ex.submit(smt_job, smt_cap, smt_budget)
