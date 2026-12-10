@@ -86,8 +86,8 @@ One-command Colab demo:
 - **TCB guard**: every Lean proof is checked against the exact artifact,
   allowlisted axioms, and zero `sorry`; malformed IR is rejected before
   proof. A native Rust guard may accelerate validation, but disagreement
-  with the Python reference disables it fail-open only for performance,
-  never for verification.
+  with the Python reference disables the native kernel fail-closed for
+  performance only; verification is never relaxed.
 - **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
   memory cooperate through bounded budgets and a SHA-256 integrity chain,
   with a fail-closed JSON report and exit codes `0/1/2`.
@@ -113,6 +113,12 @@ One-command Colab demo:
 - **Omega integrity**: `--omega-brain` writes machine-readable evidence for
   source, candidate, judge and audit, while `--arch` adds an estimation-only
   micro-architectural report behind the proof chain.
+- **Lean proof cost by width**: Lean 4 `bv_decide` time is not yet benchmarked
+  systematically in CI. As a rough operational expectation, 8–32-bit proofs
+  typically range from sub-second to seconds, 64-bit proofs from seconds to
+  minutes, and 128-bit proofs may take minutes or reach a timeout, depending
+  on expression shape and proof DAG size. These are non-guaranteed ranges,
+  not performance commitments.
 
 ## Roadmap
 

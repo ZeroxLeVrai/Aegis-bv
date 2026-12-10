@@ -91,7 +91,8 @@ Démo Colab en une commande :
   avec une allowlist d'axiomes stricte et zéro `sorry` ; un IR malformé est
   refusé avant la preuve. Un garde natif Rust peut accélérer la validation,
   mais toute divergence avec la référence Python désactive ce garde pour les
-  performances, jamais pour la vérification.
+  performances uniquement, en mode fail-closed ; la vérification n'est jamais
+  relâchée.
 - **Boucle méta-cognitive Omega** (`--omega-brain`) : générateurs, juge et
   mémoire coopèrent avec des budgets bornés et une chaîne d'intégrité
   SHA-256, avec rapport JSON fail-closed et codes de sortie `0/1/2`.
@@ -120,6 +121,13 @@ Démo Colab en une commande :
   pour la source, le candidat, le juge et l'audit, tandis que `--arch`
   ajoute un rapport micro-architectural estimatif derrière la chaîne de
   preuves.
+- **Coût des preuves Lean par largeur** : le temps de `bv_decide` Lean 4 n'est
+  pas encore mesuré systématiquement en CI. À titre indicatif, les preuves
+  de 8 à 32 bits vont généralement de moins d'une seconde à plusieurs
+  secondes, celles de 64 bits de plusieurs secondes à plusieurs minutes, et
+  celles de 128 bits peuvent prendre plusieurs minutes ou atteindre le
+  timeout selon la forme de l'expression et la taille du DAG de preuve. Ces
+  plages sont non garanties et ne constituent aucun engagement de performance.
 
 ## Feuille de route
 
