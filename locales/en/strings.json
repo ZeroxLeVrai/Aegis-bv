@@ -230,5 +230,7 @@
   "cargo.certified": "✓ {n} optimization(s) certified by Lean 4 → {path}",
   "cargo.rust_emitted": "✓ {n} optimized Rust function(s) emitted → {path}",
   "cargo.rust_none": "no Rust function emittable (proof OK but emission refused, fail-closed)",
-  "cargo.done": "cargo-aegis done in {s}s"
+  "cargo.done": "cargo-aegis done in {s}s",
+  "diagnose.proof_too_deep": "Lean kernel rejected the proof term (deep recursion, width {width}, mode {mode}): try `--proof-mode split`, or keep the generated file with `--keep-lean-files`",
+  "diagnose.proof_not_attempted": "A constdiv candidate was found but Lean was never invoked (width {width}): force the BitVec path with `--proof-mode bv`"
 }
