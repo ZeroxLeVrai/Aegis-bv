@@ -3,6 +3,19 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.1.1a0 — pré-alpha
+
+- Le schéma de version marque explicitement le statut : `0.1.1a0` est une
+  pré-release PEP 440 (pip n'installe pas sans `--pre`) — l'API et les
+  résultats ne sont PAS garantis stables entre deux versions.
+- Métadonnées de paquet complétées : classifiers (Development Status ::
+  3 - Alpha), mots-clés, URLs du projet.
+- Performances : `diff_check` ne régénère plus ses 256+16 vecteurs de test
+  (base + aléatoires à graine fixe) à chaque appel — mis en cache
+  immuablement par (entrées, largeur) ; `mask_for`/`sign_for` mémoïsés.
+  Aucune sémantique changée : les vecteurs restent bit-à-bit identiques
+  (graine fixe), c'est un pur gain d'appel.
+
 ## 0.1.0
 
 - Passage en versionnage sémantique standard (`MAJOR.MINOR.PATCH`) :
