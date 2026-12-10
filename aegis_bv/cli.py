@@ -144,6 +144,45 @@ def _certify_scan_entries(entries, sources, path, timeout=900, width=64,
     return statuses, final, state["dt"], state["fallback"], state["calls"]
 
 
+_KERNEL_MARKS = ("kernel", "deep recursion", "error", "fatal")
+_AXIOM_MARKS = ("axiom", "propext", "classical.choice", "quot.sound",
+                "sorryax", "ofreducebool", "trustcompiler")
+_VERDICT_MARKS = ("proved", "counterexample", "cex")
+
+
+def _format_lean_info(info, limit=400):
+    """P0.4 : sortie Lean séparée en trois blocs lisibles [kernel] /
+    [axioms] / [verdict] (le reste sous [lean]).
+
+    Pourquoi : en cas d'échec, stdout+stderr Lean arrivaient mélangés —
+    le fail-closed fonctionnait (aucun axiome hors allowlist accepté)
+    mais l'affichage rendait le diagnostic difficile. Classification par
+    ligne, déterministe, sans interprétation du contenu."""
+    text = str(info or "")
+    if not text.strip():
+        return ""
+    blocks = {"[kernel]": [], "[axioms]": [], "[verdict]": [], "[lean]": []}
+    for raw in text.splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        low = ln.lower()
+        if any(m in low for m in _AXIOM_MARKS):
+            blocks["[axioms]"].append(ln)
+        elif any(m in low for m in _KERNEL_MARKS):
+            blocks["[kernel]"].append(ln)
+        elif any(m in low for m in _VERDICT_MARKS):
+            blocks["[verdict]"].append(ln)
+        else:
+            blocks["[lean]"].append(ln)
+    out = []
+    for key in ("[kernel]", "[axioms]", "[verdict]", "[lean]"):
+        if blocks[key]:
+            out.append(key)
+            out.extend("  " + l for l in blocks[key])
+    return "\n".join(out)[:limit]
+
+
 def _run_scan(args):
     from frontend import scan_file
     import cache as cache_mod
@@ -303,7 +342,7 @@ def _run_scan(args):
         for name, (st, info) in statuses.items():
             if st != "OK":
                 print(tr("cli.scan_lean_fail", name=name, status=st,
-                         info=str(info)[:200]))
+                         info=_format_lean_info(info)))
         report["lean_calls"] = calls
         report["lean_fallback"] = used_fallback
 
@@ -705,9 +744,15 @@ def main(argv=None):
     # config renforcée (BV_BOOST_CFG / acNf dans le fichier renvoyé), on
     # construit directement la suite boostée — pas de tentative standard
     # condamnée à refaire le même épuisement du solveur SAT interne.
+    # P0.1 : sur le chemin nat, la re-vérification finale rejoue le mode qui
+    # a RÉELLEMENT prouvé côté pipeline (proof_mode) — sinon l'export
+    # re-jouerait le mode nat inline que le kernel vient de rejeter.
     res_lean = str(res.get("lean") or "")
+    nat_mode = res.get("proof_mode")
     if "BV_BOOST_CFG" in res_lean or "acNf := true" in res_lean:
         code = build_suite(entries, args.width, boost=True)
+    elif nat_mode in ("nat", "split", "bv") and nat_mode != "nat":
+        code = build_suite(entries, args.width, nat_mode=nat_mode)
     else:
         code = build_suite(entries, args.width)
     out_dir = os.path.dirname(os.path.abspath(out))
@@ -724,7 +769,8 @@ def main(argv=None):
             code = build_suite(entries, args.width, boost=True)
             status, info, _ = run_lean(code, tmp_path, n_inputs, keep=True)
         if status != "OK":
-            print(tr("cli.artifact_refused", status=status, info=str(info)[:300]))
+            print(tr("cli.artifact_refused", status=status,
+                     info=_format_lean_info(info)))
             _write_json(args, name, spec_cost, res, status, False)
             return 4
 
