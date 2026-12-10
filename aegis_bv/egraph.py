@@ -216,11 +216,17 @@ def _semantic_merge(g, max_pairs=SEMANTIC_MAX_PAIRS):
     tests = base_tests(g.n_inputs, g.width)[:SEMANTIC_POINTS]
     if not tests:
         return 0
+    # Perf : extraire TOUTES les classes avec UNE carte de coûts DAG et des
+    # mémos d'arbres partagés — extract(g, cid) par classe re-dérivait la
+    # carte complète à chaque appel (O(classes²) par passe de saturation).
+    dag = _dag_cost_map(g)
+    ex_cache = {}
+    memos = {"tc": {}, "ts": {}}
     sigs = {}
     trees = {}
     for cid in sorted({g.find(c) for c in g.classes}):
         try:
-            t = extract(g, cid)
+            t = extract(g, cid, cache=ex_cache, dag_memo=dag, cost_memos=memos)
         except RuntimeError:
             continue
         try:
@@ -523,7 +529,7 @@ def _dag_cost_map(g):
     return memo
 
 
-def extract(g, root, cache=None):
+def extract(g, root, cache=None, dag_memo=None, cost_memos=None):
     """Extrait le plus petit représentant ACYCLIQUE connu de la classe.
 
     V19.1 : la sélection minimise (coût DAG, coût arbre, taille) — le coût DAG
@@ -534,11 +540,22 @@ def extract(g, root, cache=None):
     DAG n'est qu'une heuristique de choix, jamais une promesse de minimalité.
     `cache` (dict) mémoïse les coûts entre appels sur un même graphe ; son
     invalidation reste à la charge de l'appelant si le graphe change.
+    `dag_memo` (dict) : carte de coûts DAG précalculée (ex. une fois pour
+    TOUTES les classes dans _semantic_merge — la re-dériver par appel rendait
+    la passe O(classes²)). `cost_memos` (dict tc/ts) : mémoïsation des coûts
+    d'arbre partagée entre appels sur le même graphe (même contrat
+    d'invalidation que `cache`).
     """
     roots = sorted({g.find(cid) for cid in g.classes})
     memo = cache if isinstance(cache, dict) else {}
-    tc_memo = {}
-    ts_memo = {}
+    if isinstance(cost_memos, dict) and isinstance(cost_memos.get("tc"), dict):
+        tc_memo = cost_memos["tc"]
+    else:
+        tc_memo = {}
+    if isinstance(cost_memos, dict) and isinstance(cost_memos.get("ts"), dict):
+        ts_memo = cost_memos["ts"]
+    else:
+        ts_memo = {}
 
     def tree_cost(t):
         # Mémo clé par VALEUR (les arbres sont hachables) : une clé id() serait
@@ -578,7 +595,8 @@ def extract(g, root, cache=None):
     # Coût DAG par e-classe : chaque classe UNIQUE est comptée une fois
     # (partage effectif — un nœud add(x,x) ne paie le coût de x qu'une fois),
     # garde anti-cycle (une classe déjà sur la pile vaut +inf et est écartée).
-    dag_memo = _dag_cost_map(g)
+    if not isinstance(dag_memo, dict):
+        dag_memo = _dag_cost_map(g)
 
     def dag_cost(cid):
         return dag_memo.get(cid, float("inf"))
@@ -604,9 +622,20 @@ def extract(g, root, cache=None):
                     continue
                 children = [previous[c][1] for c in child_ids]
                 tree = (node[0],) + tuple(children)
-                key = (dag_cost(cid), tree_cost(tree), tree_size(tree), str(tree))
-                if cid not in updated or key < updated[cid][0]:
-                    updated[cid] = (key, tree); changed = True
+                # Perf : str(tree) (sérialisation complète, O(taille)) n'est
+                # nécessaire QUE pour départager une égalité exacte de
+                # (coût DAG, coût arbre, taille) — le calculer pour chaque
+                # candidat de chaque classe à chaque round dominait la passe.
+                k3 = (dag_cost(cid), tree_cost(tree), tree_size(tree))
+                cur = updated.get(cid)
+                if cur is None or k3 < cur[0][:3]:
+                    updated[cid] = (k3 + (str(tree),), tree)
+                    changed = True
+                elif k3 == cur[0][:3]:
+                    s = str(tree)
+                    if s < cur[0][3]:
+                        updated[cid] = (k3 + (s,), tree)
+                        changed = True
         best = updated
         if not changed:
             break
@@ -754,11 +783,13 @@ def tree_to_prog(e, n_inputs, width=64):
     """Linéarise l'arbre extrait en IR (constantes collectées d'abord)."""
     mask = mask_for(width)
     consts = []
+    const_pos = {}
 
     def collect(x):
         if x[0] == "const":
             v = x[1] & mask
-            if v not in consts:
+            if v not in const_pos:
+                const_pos[v] = len(consts)
                 consts.append(v)
         elif x[0] != "var":
             for k in x[1:]:
@@ -768,10 +799,15 @@ def tree_to_prog(e, n_inputs, width=64):
     memo = {}; prog = []
 
     def const_reg(v):
+        # Perf : dict d'index (O(1)) au lieu de consts.index(v) (O(k) par
+        # nœud constant → O(k²) par arbre) ; l'ordre d'insertion est conservé.
         v &= mask
-        if v not in consts:
+        i = const_pos.get(v)
+        if i is None:
+            i = len(consts)
+            const_pos[v] = i
             consts.append(v)
-        return n_inputs + consts.index(v)
+        return n_inputs + i
 
     def emit(x):
         if x[0] == "var":

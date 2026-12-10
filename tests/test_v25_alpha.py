@@ -709,10 +709,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.1.1a0")
+        self.assertEqual(aegis_bv.__version__, "0.1.1a1")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.1.1a0"', f.read())
+            self.assertIn('version = "0.1.1a1"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -948,7 +948,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 0.1.1a0", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.1.1a1", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):
@@ -1092,6 +1092,35 @@ class TestProgOnTestsFastPath(unittest.TestCase):
         got = prog_on_tests(prog, consts, 2, tests, 128)
         ref = ir.prog_on_tests_generic(prog, consts, 2, tests, 128)
         self.assertEqual(got, ref)
+
+
+class TestDanglingRegister(unittest.TestCase):
+    """Un registre pendant dans une spec (faute de frappe utilisateur) doit
+    lever une ValueError NOMMÉE aux trois points d'entrée — pas un IndexError
+    brut mille lignes plus bas, indiagnosticable."""
+
+    def test_prog_to_lean_raises_value_error(self):
+        from ir import prog_to_lean
+        with self.assertRaises(ValueError) as ctx:
+            prog_to_lean(parse_spec_ir("mul:0,3"), [3], 1, None, 64)
+        self.assertIn("hors limites", str(ctx.exception))
+
+    def test_prog_on_tests_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            prog_on_tests(parse_spec_ir("mul:0,3"), [3], 1, [(1, 0)], 64)
+
+    def test_generic_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            ir.prog_on_tests_generic(parse_spec_ir("mul:0,3"), [3], 1,
+                                     [(1, 0)], 64)
+
+    def test_valid_programs_unchanged(self):
+        from ir import prog_to_lean
+        ok = parse_spec_ir("add:0,1;mul:0,2")
+        tests = [(5, 0), (7, 0), ((1 << 64) - 1, 0)]
+        self.assertEqual(prog_on_tests(ok, [1, 2], 1, tests, 64),
+                         ir.prog_on_tests_generic(ok, [1, 2], 1, tests, 64))
+        self.assertIsInstance(prog_to_lean(ok, [1, 2], 1, None, 64), str)
 
 
 if __name__ == "__main__":
