@@ -708,10 +708,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "25.1.0")
+        self.assertEqual(aegis_bv.__version__, "25.2.0")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "25.1.0"', f.read())
+            self.assertIn('version = "25.2.0"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -947,8 +947,48 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 25.1.0", buf_out.getvalue()
+        self.assertIn("Aegis-bv 25.2.0", buf_out.getvalue()
                       + buf_err.getvalue())
+
+    def test_miss_memo_no_quality_loss_no_repeat_bfs(self):
+        """v25.2.0 : les cibles SANS chaîne sont mémorisées (mémo + disque)
+        — 2e optimize_ir : 0 subprocess, coût identique (aucune perte de
+        qualité), et reprise cross-process instantanée via les marqueurs
+        d'échec persistants."""
+        import engine
+        import egraph as egraph_mod
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,5;mul:1,6;mul:2,7;add:8,9;add:10,11;"
+                             "xor:12,13")
+        consts = [0, 1, 2, 3, 7, 45, 73, 121, 911]
+        calls = []
+        real = engine.run_const_mul
+
+        def counting(target, width=64, **k):
+            calls.append(target)
+            return real(target, width=width, **k)
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ,
+                             {"AEGIS_CACHE": os.path.join(td, "c.json")}), \
+             mock.patch.object(engine, "run_const_mul",
+                               side_effect=counting):
+            self.const_mul._CM_MEMO.clear()
+            r1 = egraph_mod.optimize_ir(spec, consts, 3, width=64)
+            n_first = len(calls)
+            r2 = egraph_mod.optimize_ir(spec, consts, 3, width=64)
+            self.assertEqual((r1[2] if r1 else None),
+                             (r2[2] if r2 else None),
+                             "perte de qualité entre les 2 passes")
+            self.assertEqual(len(calls), n_first,
+                             "2e passe : 0 subprocess de plus (mémo d'échec)")
+            self.const_mul._CM_MEMO.clear()
+            calls.clear()
+            r3 = egraph_mod.optimize_ir(spec, consts, 3, width=64)
+            self.assertEqual((r1[2] if r1 else None),
+                             (r3[2] if r3 else None))
+            self.assertEqual(calls, [],
+                             "marqueurs d'échec disque : 0 subprocess")
 
 
 if __name__ == "__main__":
