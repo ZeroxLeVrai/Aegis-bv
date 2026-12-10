@@ -6,7 +6,7 @@ Le chemin 64 bits est STRICTEMENT identique à la V13 (émission Lean
 byte-compatible, mêmes vecteurs de base, mêmes masques) : les caches et les
 143 tests historiques ne sont pas perturbés.
 
-SIMD (width=128 uniquement, sous-ensemble strict style Minotaur) :
+SIMD (width=128 uniquement, sous-ensemble strict SIMD x86) :
   vadd32 / vsub32 : addition/soustraction par voie 4×32 (SWAR exact, vérifié
                     contre une référence par voie sur 50 000 tirages) ;
   vxor128         : xor plein 128 bits ;

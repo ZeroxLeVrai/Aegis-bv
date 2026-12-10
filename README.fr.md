@@ -7,13 +7,10 @@
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
 
 Aegis-bv est un superoptimiseur BitVec multi-largeur (8/16/32/64/128 bits)
-certifié Lean 4, dans l'esprit de [Souper](https://github.com/google/souper),
-[Minotaur](https://github.com/minotaur-toolkit/minotaur) et
-[Alive2](https://github.com/AliveToolkit/alive2). Étant donné une
-spécification, le pipeline CEGIS **découvre from scratch** un programme
-équivalent moins cher et **certifie** l'équivalence en Lean 4 v4.28.0 :
-`bv_decide` natif + audit `#print axioms` en liste blanche. Zéro Mathlib,
-zéro `sorry`.
+certifié Lean 4. Étant donné une spécification, le pipeline CEGIS **découvre
+from scratch** un programme équivalent moins cher et **certifie** l'équivalence
+en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
+blanche. Zéro Mathlib, zéro `sorry`.
 
 ## Aegis-bv v25.0.0 — « Next-Gen Verified Superoptimizer » (25.0.0)
 
@@ -25,18 +22,6 @@ pow2 jusqu'à 128), extraction e-graph exacte par coût DAG
 llvm-mca), optimiseur natif de crates Rust (`cargo-aegis`), GitHub Action
 réutilisable et playground web temps réel — tout est fail-closed, tout est
 certifié Lean 4.
-
-**Empreinte & capacités** (comparaison de fonctionnalités uniquement —
-aucune revendication de supériorité) :
-
-| Aspect               | Aegis-bv v25.0.0                  | Minotaur                | Souper              |
-|----------------------|----------------------------------|-------------------------|---------------------|
-| Empreinte            | Python pur stdlib (+ moteur Rust embarqué compilé à la volée) | toolchain LLVM complète | LLVM + solveur      |
-| Installation         | `pip install .`                  | pass LLVM + toolkit     | build from source   |
-| Certificats          | Lean 4 `bv_decide` + `#print axioms` | fixpoint Alive2     | aucun               |
-| Div/mod par constante| magic mulhu (Granlund–Montgomery, test de validité exact O(1)) | via InstCombine | — |
-| Intégration CI       | `action.yml` composite officielle | manuelle                | manuelle            |
-| Interactif           | CLI + menu (EN/FR) + playground web | —                     | —                   |
 
 ### Démarrage 1-clic
 
@@ -97,23 +82,6 @@ Démo Colab en une commande :
   ne prétend jamais prouver l'optimalité.
 - **Exports** : C99 / Rust / SIMD fail-closed, refusés si le résultat
   n'est pas entièrement prouvé.
-
-## Comparaison
-
-Comparaison de fonctionnalités uniquement ; les benchmarks avec entrées et
-budgets identiques relèvent d'un protocole séparé, et aucune revendication
-de supériorité n'est faite ici.
-
-| Aspect                | Aegis-bv                          | Minotaur                          | Souper                    |
-|-----------------------|-----------------------------------|-----------------------------------|---------------------------|
-| Domaine               | BitVec (exprs / LLVM IR / WAT)    | LLVM IR                           | LLVM IR (instcombine)     |
-| Largeurs              | 8/16/32/64/128                    | via types LLVM                    | mots iN                   |
-| Recherche             | E-graph + Rust ∥ SMT CEGIS        | E-graph + énumérative             | énumération SMT           |
-| Solveur               | Bitwuzla (QF_BV)                  | Z3                                | SMT (Z3)                  |
-| Certificat final      | Lean 4 `bv_decide` + audit axiomes | vérifications fixpoint Alive2    | aucun (par instruction)   |
-| Opérations SIMD       | `vadd32`, `lut3`, propositions SWAR | —                               | —                         |
-| Flags conditionnels   | hypothèses `nsw`/`nuw`/`exact`    | via Alive2                        | nsw/nuw                   |
-| Interface             | CLI + menu interactif (EN/FR)     | pass + toolkit                    | pass + outil              |
 
 ## Atouts clés
 

@@ -1,4 +1,4 @@
-# Aegis-bv V24 « Beyond Minotaur & Souper » — Coalescing mémoire SLP
+# Aegis-bv — Coalescing mémoire SLP
 # scalaire → SIMD (<4 x i32>).
 #
 # Détection : 4 opérations scalaires i32 contiguës sur un MÊME pointeur de

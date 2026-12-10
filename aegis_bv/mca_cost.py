@@ -1,4 +1,4 @@
-# Aegis-bv V24 « Beyond Minotaur & Souper » — Modèle de coût matériel réel
+# Aegis-bv — Modèle de coût matériel réel
 # via llvm-mca (Machine Code Analyzer).
 #
 # PRINCIPE (fail-soft strict) :
