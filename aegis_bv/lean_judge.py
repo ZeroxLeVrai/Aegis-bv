@@ -374,6 +374,11 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     except subprocess.TimeoutExpired:
         return ("TIMEOUT", None, time.time() - t0)
     finally:
+        # P2.3 : AEGIS_KEEP_LEAN=1 (ou --keep-lean-files) conserve le .lean
+        # généré même en échec — indispensable au diagnostic d'un rejet
+        # kernel (le terme fautif ne peut pas être analysé s'il est effacé).
+        if not keep and os.environ.get("AEGIS_KEEP_LEAN") == "1":
+            keep = True
         if not keep and os.path.exists(path):
             try:
                 os.remove(path)

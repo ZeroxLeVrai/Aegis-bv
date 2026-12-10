@@ -542,6 +542,18 @@ def main(argv=None):
                          "lean_bitvec_db.json dans ~/.cache/aegis-bv/ "
                          "(ON-DEMAND uniquement) puis quitte ; défaut : "
                          "AEGIS_LEAN_DB_PATH")
+    ap.add_argument("--proof-mode", default="auto",
+                    choices=("auto", "nat", "split", "bv"),
+                    help="P0.1 : mode de preuve du chemin nat (constdiv/"
+                         "udiv) — auto : escalade nat→split→bv (défaut) ; "
+                         "nat : strips omega inline ; split : strips en "
+                         "théorèmes auxiliaires exportés (contourne le "
+                         "rejet kernel 'deep recursion') ; bv : bv_decide "
+                         "direct (peut exploser sur le produit 2w bits)")
+    ap.add_argument("--keep-lean-files", action="store_true",
+                    help="P2.3 : conserve les fichiers .lean générés même "
+                         "en échec (diagnostic d'un rejet kernel ; équivaut "
+                         "à AEGIS_KEEP_LEAN=1)")
     ap.add_argument("--lang", default=None, choices=("en", "fr"),
                     help="langue de l'interface (en/fr) ; défaut : sélection "
                          "interactive ou fr")
@@ -558,6 +570,10 @@ def main(argv=None):
     if args.lang:
         from i18n import set_lang as _set_lang
         _set_lang(args.lang)
+    if args.keep_lean_files:
+        os.environ["AEGIS_KEEP_LEAN"] = "1"
+    if args.proof_mode != "auto":
+        os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
     # V24.1 : --sync-lean-db — import ON-DEMAND d'un pack JSON externe,
     # puis sortie immédiate (jamais appelé implicitement).
     if args.sync_lean_db is not None:
@@ -665,6 +681,7 @@ def main(argv=None):
                    node_budget=plan["node_budget"],
                    smt_time_budget=plan["smt_budget"],
                    seen_bits=plan["seen_bits"],
+                   proof_mode=args.proof_mode,
                    use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
