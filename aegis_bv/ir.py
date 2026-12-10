@@ -32,6 +32,7 @@ Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 WIDTHS = (8, 16, 32, 64, 128, 256, 512)
 DEFAULT_WIDTH = 64
@@ -122,12 +123,14 @@ def simd_width_ok(op, width):
     return False
 
 
+@lru_cache(maxsize=None)
 def mask_for(width):
     if width not in WIDTHS:
         raise ValueError(f"largeur non supportée : {width} (attendu {WIDTHS})")
     return (1 << width) - 1
 
 
+@lru_cache(maxsize=None)
 def sign_for(width):
     return 1 << (width - 1)
 

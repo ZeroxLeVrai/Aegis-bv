@@ -11,6 +11,7 @@ Le cache ne stocke que du déjà-prouvé et rejoue la preuve à chaque hit.
 
 import os
 import random
+from functools import lru_cache
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,11 +39,25 @@ def _random_tests(n_inputs, n, seed, width=64):
              rng.getrandbits(width) if n_inputs == 2 else 0) for _ in range(n)]
 
 
+@lru_cache(maxsize=None)
+def _diff_tests_cached(n_inputs, width):
+    """Vecteurs de test déterministes de `diff_check` (base + aléatoires à
+    graine fixe DIFF_SEED), mis en cache immuablement par (entrées, largeur).
+
+    Perf : avant, CHAQUE appel de `diff_check` (oracle 1, exécuté sur chaque
+    candidat du pipeline) régénérait 256 `getrandbits` + la liste de base —
+    pur gaspillage puisque la graine est fixe et que les vecteurs sont
+    bit-à-bit identiques d'un appel à l'autre. Retourne des TUPLES immuables
+    : un appelant ne peut pas corrompre le cache."""
+    return (tuple(base_tests(n_inputs, width)),
+            tuple(_random_tests(n_inputs, N_RANDOM_TESTS, DIFF_SEED, width)))
+
+
 def diff_check(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs, cexs,
                width=64):
     """Oracle 1 : test différentiel (base + CEX + aléatoire)."""
-    tests = base_tests(n_inputs, width) + list(cexs) \
-        + _random_tests(n_inputs, N_RANDOM_TESTS, DIFF_SEED, width)
+    tb, tr = _diff_tests_cached(n_inputs, width)
+    tests = list(tb) + list(cexs) + list(tr)
     got = prog_on_tests(cand_prog, cand_consts, n_inputs, tests, width)
     exp = prog_on_tests(spec_prog, spec_consts, n_inputs, tests, width)
     for t, g, e in zip(tests, got, exp):
