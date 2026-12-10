@@ -709,10 +709,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "1.0.0")
+        self.assertEqual(aegis_bv.__version__, "0.1.0")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "1.0.0"', f.read())
+            self.assertIn('version = "0.1.0"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -948,7 +948,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 1.0.0", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.1.0", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):
@@ -1048,6 +1048,38 @@ class TestUdivProofStatus(unittest.TestCase):
                                   ("PROOF_TOO_DEEP", "PROOF_NOT_ATTEMPTED"))
                     self.assertNotEqual(diag.get("code"),
                                         "MISSING_MAGIC_CONST")
+
+
+class TestProgOnTestsFastPath(unittest.TestCase):
+    """Perf : les fast-paths scalaires de `prog_on_tests` (masque hissé hors
+    boucle) doivent rester un miroir EXACT de `ir_eval` — aucun raccourci
+    sémantique n'est toléré (l'oracle 1 diff_check en dépend)."""
+
+    OPS2 = ("add", "sub", "mul", "xor", "and", "or", "udiv", "urem", "mulhu",
+            "icmpeq", "icmpult", "icmpslt", "shl", "lshr")
+
+    def test_fast_path_matches_ir_eval(self):
+        rng = random.Random(2024)
+        for op in self.OPS2:
+            for width in (8, 16, 32, 64):
+                prog = [(op, 2, 3, 0, 0), (op, 4, 2, 0, 0)]
+                consts = [rng.randrange(1 << width) for _ in range(3)]
+                tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
+                         for _ in range(24)]
+                got = prog_on_tests(prog, consts, 2, tests, width)
+                ref = ir.prog_on_tests_generic(prog, consts, 2, tests, width)
+                self.assertEqual(got, ref, f"{op} w={width} diverge")
+
+    def test_select_and_generic_paths_match(self):
+        rng = random.Random(2025)
+        for width in (8, 64):
+            prog = [("select", 2, 3, 4, 0)]
+            consts = [rng.randrange(1 << width) for _ in range(3)]
+            tests = [[rng.randrange(1 << width), rng.randrange(1 << width)]
+                     for _ in range(24)]
+            got = prog_on_tests(prog, consts, 2, tests, width)
+            ref = ir.prog_on_tests_generic(prog, consts, 2, tests, width)
+            self.assertEqual(got, ref, f"select w={width} diverge")
 
 
 if __name__ == "__main__":

@@ -147,10 +147,25 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
         if not magic_condition_ok(d, width, m, s):
             return False
         if width <= EXHAUSTIVE_WIDTH:
+            # Perf : `_div_by_magic` est DÉROULÉE dans la boucle — un appel
+            # de fonction + re-déballage du magic par point dominait le
+            # balayage (65 536 points à w=16, appelé pour chaque candidat
+            # constdiv). Miroir EXACT de `_div_by_magic`, rien d'autre.
             mm = (1 << width) - 1
-            for x in range(1 << width):
-                if x // d != _div_by_magic(x, d, width, magic) & mm:
-                    return False
+            mmag, ss, mode = magic
+            if mode == "simple":
+                wshift = width + ss
+                for x in range(1 << width):
+                    if x // d != ((x * mmag) >> wshift) & mm:
+                        return False
+            else:
+                mmw = mmag - (1 << width)
+                sm1 = ss - 1
+                for x in range(1 << width):
+                    t = (x * mmw) >> width
+                    t = (t + ((x - t) >> 1)) & mm
+                    if x // d != t >> sm1:
+                        return False
     return True
 
 
