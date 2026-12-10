@@ -31,6 +31,7 @@ par les oracles du pipeline (diff_check + Bitwuzla + Lean 4 bv_decide +
 """
 
 import random
+from functools import lru_cache
 
 from ir import MASK, prog_cost, prog_on_tests
 
@@ -38,10 +39,13 @@ MAGIC_WIDTHS = (8, 16, 32, 64)                     # mulhu émissible <= 64
 POW2_WIDTHS = tuple(8 * k for k in range(1, 17))   # 8..128 : lshr/and
 
 
+@lru_cache(maxsize=None)
 def magic_udiv(d, w):
     """Magic exact pour d non puissance de 2, 2 <= d < 2^w.
 
     Retourne (m, s, mode) avec mode ∈ {"simple", "increment"}, ou None.
+    Purement déterministe en (d, w) : mémoïsé (tuples immuables) — appelé
+    par synthesize ET verify_rewrites_exact pour chaque diviseur.
     """
     if w not in MAGIC_WIDTHS or d < 2 or d >= (1 << w):
         return None
@@ -106,6 +110,27 @@ def magic_condition_ok(d, w, m, s):
 EXHAUSTIVE_WIDTH = 20  # 2^20 évaluations : vérification exhaustive intégrale
 
 
+@lru_cache(maxsize=None)
+def _synthesize_cached(spec_prog, consts, n_inputs, width):
+    """Plan constdiv re-dérivé par `synthesize`, mémoïsé par clé immuable.
+
+    `verify_rewrites_exact` re-dérive le plan PAR DESIGN (contrôle
+    structurel indépendant du candidat) mais `synthesize` est une fonction
+    pure : pour une même spec, le plan est identique à chaque appel — on
+    évite de le recalculer pour chaque candidat testé. Clé convertie en
+    tuples hachables ; les listes d'entrée ne sont JAMAIS mutées par
+    synthesize (lecture seule), le résultat (prog, consts) reste un tuple
+    reconstruit à chaque miss.
+
+    Perf : appelé par l'oracle 1 du pipeline pour CHAQUE candidat constdiv.
+    """
+    plan = synthesize(list(spec_prog), list(consts), n_inputs, width=width)
+    if plan is None:
+        return None
+    prog, csts, cost = plan
+    return (tuple(prog), tuple(csts), cost)
+
+
 def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
                           width):
     """Oracle exact pour les candidats constdiv : re-dérive le plan de
@@ -122,11 +147,13 @@ def verify_rewrites_exact(spec_prog, consts, cand_prog, cand_consts, n_inputs,
     """
     if width not in POW2_WIDTHS:
         return False
-    plan = synthesize(spec_prog, consts, n_inputs, width=width)
+    plan = _synthesize_cached(tuple(spec_prog), tuple(consts), n_inputs, width)
     if plan is None:
         return False
     recheck_prog, recheck_consts, _cost = plan
-    if recheck_prog != cand_prog or recheck_consts != cand_consts:
+    # _synthesize_cached retourne des tuples : comparer élément par élément
+    # avec le candidat (listes) — `list != tuple` serait toujours vrai.
+    if list(recheck_prog) != cand_prog or list(recheck_consts) != cand_consts:
         return False
     pl = _Plan(consts, n_inputs, width)
     divisors = []
