@@ -127,58 +127,11 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
-- v25.0.0-alpha.1 (current, « Next-Gen Verified Superoptimizer »):
-  integer division & modulo by constant via exact Granlund–Montgomery magic
-  numbers — new `udiv`/`urem`/`mulhu` IR ops (cost 20/20/5) across
-  ir/smt/emitcode/frontends, new `const_div` stage with a rigorously derived
-  O(1) validity condition (two-residue exactness theorem, exhaustively
-  validated on w=8 and heavily sampled on 16/32/64) covering both the
-  "simple" and the "increment" scheme plus powers of two on 8–128 bits;
-  exact DAG-cost e-graph extraction (`extract_dag_exact`, branch-and-bound
-  with greedy fallback); `--bench-vs-llvm` hardware before/after gain via
-  llvm-mca (fail-soft); `cargo-aegis` Rust crate optimizer (isolated
-  CARGO_TARGET_DIR, Lean certificate, optional Rust emission); official
-  reusable GitHub Action (`action.yml`); real-time web playground (`app.py`,
-  100% stdlib, localhost-only, presets + C99/Rust/Lean side-by-side).
-  v24.1.1 fixes included: solver-exhaustion boost retry, clean
-  `SmtWatchdog._kill`, and `--rewrite-ir` never overwrites `--scan-file`
-  when the paths differ.
-- v24.1.0 (Solid Gold Edition): Colab-benchmark critical fixes — shared-DAG
-  Lean 4 proofs now emit `let`-bindings instead of exponentially duplicated
-  substitutions (`mul_315` `bv_decide` time collapses from ~71s to seconds),
-  SSA register-name collision fixed when SLP-fuses two distinct pointers
-  (`--vectorize-mem` now rewrites full `.ll` files, `define void` included),
-  and the fast `logic` proof path is extended from 128 to 256/512 bits
-  (differential check then direct Lean `bv_decide`, bypassing slow Bitwuzla
-  at wide widths). RAM/CPU unlock: `SEEN_BITS_MAX` raised 22→30 in the Rust
-  engine (`AtomicSeenTable` up to 1 billion slots ≈ 8 GB), seen-table size
-  now bounded by the node budget, and `--retry-noseen` allowed at high node
-  budgets. New hardware power profiles: `--profile {eco,balanced,max,extreme}`
-  with `--max-ram-mb/--node-budget/--smt-budget` overrides (dependency-free
-  hardware detection, translated telemetry). Optional Lean 4 formal goldmine:
-  `--lean-db` (strictly opt-in, default off) proposes canonical BitVec
-  identities from the Lean 4 stdlib / `lean-mlir` / *Hacker's Delight* —
-  candidates are never trusted, only re-verified by the full oracle chain;
-  `--sync-lean-db` imports external JSON packs on demand.
-- v24.0.0: real hardware cost ranking via `llvm-mca`
-  (`--mca-cpu`, fail-soft), vector widths 256 (AVX2) and 512 (AVX-512)
-  proved by Lean 4 `BitVec 256/512` before any intrinsic is emitted
-  (fail-closed), SLP memory coalescing scalar→`<4 x i32>`
-  (`--vectorize-mem`, Lean-certified kernel), recursive `const_mul` inside
-  the e-graph saturation (composite expressions like `(x*45)+(y*73)`),
-  multithreaded Rust word engine (`--threads`), Lean counterexample bank
-  (`cex_bank.json`), batch multi-width proving (`--prove-all-widths`),
-  and a dynamic `v13.*` compatibility redirect (22 static shims removed).
-- v23.0.0: certified in-place IR rewriting (`--rewrite-ir`),
-  persistent `const_mul` chain cache, fast 128-bit `logic` proof path
-  (differential check then Lean `bv_decide` directly), Rust multi-width
-  engine fast prune and fixed lut3 constant-leaf handling.
-- v22.2.0: benchmark-driven critical fixes (`lut3` multi-statement
-  trees, SMT location encoding at `m=2`), `--fast` by default in the UI,
-  actionable failure diagnosician, polished bilingual language box.
-- Next: comparative benchmark protocol with identical inputs/budgets vs
-  Souper/Minotaur, adaptive CEGIS with counterexample bank growth, LRAT
-  certificate checker integration, SIMD lifting coverage.
+- v25.0.0-alpha.1 (current, « Next-Gen Verified Superoptimizer »): see the
+  v25 section above — Granlund–Montgomery constant division/modulo, exact
+  DAG e-graph extraction, `--bench-vs-llvm`, `cargo-aegis`, reusable GitHub
+  Action, web playground; v24.1.1 fixes included.
+- Historical versions (v17 → v24.1): see [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
@@ -202,7 +155,6 @@ aegis-bv --spec spec.txt --width 32 --max-cost 5
 aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
-aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
 aegis-bv --expr "(x * 45) + (y * 73)" --consts 0,1,45,73 --width 64
 aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem

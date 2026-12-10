@@ -23,7 +23,7 @@ aegis-playground = "app:main"
 
 [tool.setuptools]
 packages = ["aegis_bv", "v13"]
-py-modules = ["menu", "colab_setup", "boot", "menu_v13", "colab_v13", "colab_boot", "app"]
+py-modules = ["menu", "colab_setup", "boot", "app"]
 
 [tool.setuptools.package-data]
 aegis_bv = ["engine.rs", "README.md"]

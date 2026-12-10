@@ -9,10 +9,6 @@ on:
       - "menu.py"
       - "colab_setup.py"
       - "boot.py"
-      - "menu_v13.py"
-      - "colab_v13.py"
-      - "colab_boot.py"
-      - "bench.py"
       - "pyproject.toml"
       - "tests/**"
       - "README.md"
@@ -27,10 +23,6 @@ on:
       - "menu.py"
       - "colab_setup.py"
       - "boot.py"
-      - "menu_v13.py"
-      - "colab_v13.py"
-      - "colab_boot.py"
-      - "bench.py"
       - "pyproject.toml"
       - "tests/**"
       - "README.md"
@@ -88,7 +80,7 @@ jobs:
       - name: Installation du package (pip install -e .)
         run: pip install -e .
       - name: Vérification syntaxe Python
-        run: python -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py bench.py tests/*.py
+        run: python -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
       - name: Tests de régression (historiques + V15→V19, outils réels)
         run: python -m unittest discover -s tests -v
       - name: V19 smoke — découverte from scratch + preuve Lean 4
