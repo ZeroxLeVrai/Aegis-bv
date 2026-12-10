@@ -308,10 +308,35 @@ def shift_amt(inst, consts, n_inputs, width=64):
     return consts[idx] & (width - 1)
 
 
+def validate_regs(prog, consts, n_inputs):
+    """Vérifie que chaque référence de registre est définie au moment de sa
+    lecture : r < n_inputs + len(consts) + position de l'instruction (r3
+    n'est validé que pour les opérations qui le lisent, comme select/EXT).
+
+    Les registres pendants donnaient un IndexError brut profond (mille
+    lignes sous l'appel utilisateur) au lieu d'une erreur nommée — une
+    faute de frappe dans --spec plantait tout le pipeline sans diagnostic.
+    """
+    n_base = n_inputs + len(consts)
+    for i, inst in enumerate(prog):
+        lim = n_base + i
+        op = inst[0]
+        refs = (inst[1], inst[2])
+        if op == SELECT or EXT_ARITY.get(op) == 3:
+            refs = refs + (inst[3],)
+        for r in refs:
+            if r >= lim:
+                raise ValueError(
+                    f"registre {r} hors limites à l'instruction {i} ({op!r}) : "
+                    f"seuls {lim} registres sont définis "
+                    f"({n_inputs} entrée(s) + {len(consts)} constante(s) + {i} temporaire(s))")
+
+
 def prog_on_tests_generic(prog, consts, n_inputs, tests, width=64):
     """Sémantique de RÉFÉRENCE de `prog_on_tests` : dispatch `ir_eval` pour
     chaque point, sans fast-path. Utilisée comme oracle différentiel par les
     tests du fast-path (perf) — ne pas optimiser sans re-miroiter."""
+    validate_regs(prog, consts, n_inputs)
     n_base = n_inputs + len(consts)
     regs = [[(t[i] if i < n_inputs else consts[i - n_inputs]) for t in tests]
             for i in range(n_base)]
@@ -344,6 +369,7 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
     domine le coût de `diff_check` (oracle 1, appelé sur chaque candidat).
     Sémantique strictement identique (miroir exact de `ir_eval`) ; toute
     autre opération passe par le chemin générique inchangé."""
+    validate_regs(prog, consts, n_inputs)
     n_base = n_inputs + len(consts)
     regs = [[(t[i] if i < n_inputs else consts[i - n_inputs]) for t in tests]
             for i in range(n_base)]
@@ -473,14 +499,20 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
     sign_lit = f"({sign_for(width)} : BitVec {width})"
     n_base = 1 + (1 if n_inputs == 2 else 0) + len(consts)
     reads = [0] * (n_base + len(prog))
-    for inst in prog:
+    for _i, inst in enumerate(prog):
         op = inst[0]
         deps = [inst[1], inst[2]]
         if op == SELECT or (op in EXT_ARITY and EXT_ARITY[op] == 3):
             deps.append(inst[3])
         for d in deps:
-            if d >= n_base:
-                reads[d] += 1
+            if d < n_base:
+                continue
+            if d >= len(reads):
+                raise ValueError(
+                    f"registre {d} hors limites à l'instruction {_i} ({op!r}) : "
+                    f"seuls {len(reads)} registres sont définis "
+                    f"({n_base} de base + {len(prog)} temporaire(s))")
+            reads[d] += 1
     shared = (len(prog) >= 3
               and any(reads[n_base + i] > 1 for i in range(len(prog))))
     names = ["x"]

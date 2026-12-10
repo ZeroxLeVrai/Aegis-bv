@@ -3,6 +3,24 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.1.1a1 — pré-alpha
+
+- Bug : un registre pendant dans une spec (faute de frappe `--spec`, IR
+  malformé) levait un `IndexError` brut profond (`prog_to_lean`,
+  `prog_on_tests`) au lieu d'une erreur nommée — `validate_regs` vérifie
+  désormais chaque référence (`r < entrées + constantes + temporaires
+  définis`) aux trois points d'entrée et lève une `ValueError` qui nomme
+  l'instruction fautive et le nombre de registres définis.
+- Perf : `_semantic_merge` n'extrayait plus chaque e-classe avec une
+  re-dérivation complète de la carte de coûts DAG (`O(classes²)` par passe
+  de saturation) — une seule carte + mémos d'arbres partagés :
+  **~2,3×** sur la passe (mesuré, classes extraites identiques).
+- Perf : le tie-break d'extraction ne sérialise plus chaque arbre candidat
+  (`str(tree)`) — la sérialisation n'a lieu que sur égalité exacte de
+  (coût DAG, coût arbre, taille).
+- Perf : `tree_to_prog` — registre de constantes indexé par dict (`O(1)`
+  par nœud constant au lieu de `consts.index(v)` en `O(k)`).
+
 ## 0.1.1a0 — pré-alpha
 
 - Le schéma de version marque explicitement le statut : `0.1.1a0` est une
