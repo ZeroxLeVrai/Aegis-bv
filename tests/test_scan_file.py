@@ -178,13 +178,18 @@ class TestScanDedup(unittest.TestCase):
         import json
         from contextlib import redirect_stdout
         import cli
+        from ir import prog_to_lean
 
         calls = {"n": 0}
-        real_optimize = cli.optimize
 
-        def counting_optimize(*a, **kw):
+        def fake_optimize(prog, consts, n_inputs, **kw):
             calls["n"] += 1
-            return real_optimize(*a, **kw)
+            lean_txt = prog_to_lean(prog, consts, n_inputs, None, 64)
+            return {"status": "CANDIDATE", "cost": kw.get("max_cost", 6) - 1,
+                    "spec_cost": 5, "stage": "constmul", "prog": prog,
+                    "consts": consts, "lean": None, "lean_s": 0.0,
+                    "seconds": 0.1, "width": 64, "targ_lean": lean_txt,
+                    "cand_lean": lean_txt}
 
         def fake_certify_batch(group, path, timeout=900, width=64):
             with open(path, "w", encoding="utf-8") as f:
@@ -204,7 +209,7 @@ class TestScanDedup(unittest.TestCase):
             js = os.path.join(tmp, "scan_report.json")
             buf = io.StringIO()
             with mock.patch.object(cli, "optimize",
-                                   side_effect=counting_optimize), \
+                                   side_effect=fake_optimize), \
                     mock.patch.object(cli, "certify_batch",
                                       side_effect=fake_certify_batch), \
                     redirect_stdout(buf):
