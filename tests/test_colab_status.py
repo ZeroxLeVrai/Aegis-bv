@@ -17,27 +17,27 @@ for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import colab_v13  # noqa: E402
+import colab_setup  # noqa: E402
 
 
 class TestShellStrictness(unittest.TestCase):
     def test_failing_command_raises(self):
         with self.assertRaises(subprocess.CalledProcessError):
-            colab_v13.sh("exit 3")
+            colab_setup.sh("exit 3")
 
     def test_missing_command_raises(self):
         with self.assertRaises(subprocess.CalledProcessError):
-            colab_v13.sh("commande_inexistante_v13_test")
+            colab_setup.sh("commande_inexistante_v13_test")
 
     def test_successful_command_returns(self):
-        r = colab_v13.sh("true")
+        r = colab_setup.sh("true")
         self.assertEqual(r.returncode, 0)
 
 
 class TestVersionChecks(unittest.TestCase):
     def test_missing_lean_is_not_ok(self):
-        with mock.patch.object(colab_v13.shutil, "which", return_value=None):
-            self.assertFalse(colab_v13._lean_version_ok())
+        with mock.patch.object(colab_setup.shutil, "which", return_value=None):
+            self.assertFalse(colab_setup._lean_version_ok())
 
     def test_wrong_lean_version_is_not_ok(self):
         def fake_run(*a, **k):
@@ -46,11 +46,11 @@ class TestVersionChecks(unittest.TestCase):
             r.stderr = ""
             r.returncode = 0
             return r
-        with mock.patch.object(colab_v13.shutil, "which",
+        with mock.patch.object(colab_setup.shutil, "which",
                                return_value="/usr/bin/lean"), \
-                mock.patch.object(colab_v13.subprocess, "run",
+                mock.patch.object(colab_setup.subprocess, "run",
                                   side_effect=fake_run):
-            self.assertFalse(colab_v13._lean_version_ok())
+            self.assertFalse(colab_setup._lean_version_ok())
 
     def test_correct_lean_version_is_ok(self):
         def fake_run(*a, **k):
@@ -59,21 +59,21 @@ class TestVersionChecks(unittest.TestCase):
             r.stderr = ""
             r.returncode = 0
             return r
-        with mock.patch.object(colab_v13.shutil, "which",
+        with mock.patch.object(colab_setup.shutil, "which",
                                return_value="/usr/bin/lean"), \
-                mock.patch.object(colab_v13.subprocess, "run",
+                mock.patch.object(colab_setup.subprocess, "run",
                                   side_effect=fake_run):
-            self.assertTrue(colab_v13._lean_version_ok())
+            self.assertTrue(colab_setup._lean_version_ok())
 
     def test_install_all_raises_on_bad_lean(self):
-        with mock.patch.object(colab_v13, "_lean_version_ok",
+        with mock.patch.object(colab_setup, "_lean_version_ok",
                                return_value=False), \
-                mock.patch.object(colab_v13, "sh",
+                mock.patch.object(colab_setup, "sh",
                                   side_effect=subprocess.CalledProcessError(
                                       1, "elan")), \
                 self.assertRaises((RuntimeError,
                                    subprocess.CalledProcessError)):
-            colab_v13.install_all()
+            colab_setup.install_all()
 
 
 class TestRunDemoStatuses(unittest.TestCase):
@@ -82,10 +82,10 @@ class TestRunDemoStatuses(unittest.TestCase):
             json.dump({"result": {"status": status}}, f)
         buf = io.StringIO()
         with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}), \
-                mock.patch.object(sys, "argv", ["colab_v13.py"]), \
+                mock.patch.object(sys, "argv", ["colab_setup.py"]), \
                 mock.patch("cli.main", return_value=code), \
                 redirect_stdout(buf):
-            return colab_v13.run_demo("demo", ["--expr", "(x + x)"])
+            return colab_setup.run_demo("demo", ["--expr", "(x + x)"])
 
     def test_failed_is_not_success(self):
         tmp = tempfile.mkdtemp(prefix="v13_colab_")
@@ -139,7 +139,7 @@ class TestRunDemoStatuses(unittest.TestCase):
                 json.dump({"result": {"status": "FAILED"}}, f)
             with mock.patch("cli.main", return_value=0), \
                     redirect_stdout(buf):
-                colab_v13.run_demo("demo", ["--expr", "(x + x)"])
+                colab_setup.run_demo("demo", ["--expr", "(x + x)"])
             out = buf.getvalue()
             self.assertIn("ne prouve PAS", out)
             self.assertNotIn("déjà optimal", out)
@@ -149,29 +149,29 @@ class TestRunDemoStatuses(unittest.TestCase):
 
 
 class TestBoot(unittest.TestCase):
-    """Amorce Colab une-commande (colab_boot.py)."""
+    """Amorce Colab une-commande (boot.py)."""
 
     def test_have_repo_detects_launcher(self):
-        import colab_boot
+        import boot
         tmp = tempfile.mkdtemp(prefix="v13_boot_")
         try:
-            self.assertFalse(colab_boot.have_repo(tmp))
-            with open(os.path.join(tmp, "menu_v13.py"), "w") as f:
+            self.assertFalse(boot.have_repo(tmp))
+            with open(os.path.join(tmp, "menu.py"), "w") as f:
                 f.write("#\n")
-            self.assertTrue(colab_boot.have_repo(tmp))
+            self.assertTrue(boot.have_repo(tmp))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_boot_targets_the_right_repo(self):
-        import colab_boot
-        self.assertIn("ZeroxLeVrai", colab_boot.REPO)
-        self.assertTrue(colab_boot.BRANCH)  # branche texte non vide
-        self.assertIsInstance(colab_boot.DIR, str)
+        import boot
+        self.assertIn("ZeroxLeVrai", boot.REPO)
+        self.assertTrue(boot.BRANCH)  # branche texte non vide
+        self.assertIsInstance(boot.DIR, str)
 
     def test_final_table_renders_failed_and_proved(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            colab_v13._final_table(
+            colab_setup._final_table(
                 [("demo", True, ("PROVED", 2, "rust", 1.2), 3.0),
                  ("fail", False, ("FAILED", None, None, None), 1.0)], 4.0)
         out = buf.getvalue()

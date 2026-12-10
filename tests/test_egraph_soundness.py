@@ -197,5 +197,58 @@ class TestRewritesVerifiedByBitwuzla(unittest.TestCase):
         self._check(spec[0], spec[1], 2, p2, c2)
 
 
+class TestExtractDagExactDeadBranch(unittest.TestCase):
+    """extract_dag_exact : une branche morte plus chère ne doit pas gonfler
+    le coût extrait — seules les e-classes atteintes depuis la racine avec
+    les choix courants sont payées."""
+
+    @staticmethod
+    def _tree_dag_cost(t):
+        memo = {}
+
+        def rec(t):
+            if t[0] in ("var", "const"):
+                return 0
+            if t in memo:
+                return memo[t]
+            memo[t] = op_cost(t[0]) + sum(rec(c) for c in t[1:])
+            return memo[t]
+
+        return rec(t)
+
+    def test_dead_branch_not_charged(self):
+        from egraph import extract_dag_exact
+        g = EGraph(64)
+        x0 = g.add(("var", 0))          # classe {var0, const3} après union
+        x1 = g.add(("var", 1))
+        c7 = g.add(("const", 7))
+        c3 = g.add(("const", 3))
+        m_dead = g.add(("mul", c3, c7))      # branche morte (via le and)
+        m_cheap = g.add(("mul", x0, c7))     # représentant bon marché
+        a_exp = g.add(("and", m_dead, x1))   # branche chère
+        g.union(c3, x0)
+        root = g.union(m_cheap, a_exp)
+        tree = extract_dag_exact(g, root)
+        self.assertEqual(self._tree_dag_cost(tree), 5,
+                         f"branche morte facturée : {tree!r}")
+        self.assertEqual(tree, ("mul", ("var", 0), ("const", 7)))
+
+    def test_dead_branch_graph_still_sound_vs_greedy(self):
+        from egraph import extract_dag_exact
+        g = EGraph(64)
+        x0 = g.add(("var", 0))
+        c7 = g.add(("const", 7))
+        c3 = g.add(("const", 3))
+        m_dead = g.add(("mul", c3, c7))
+        m_cheap = g.add(("mul", x0, c7))
+        a_exp = g.add(("and", m_dead, x0))
+        g.union(c3, x0)
+        root = g.union(m_cheap, a_exp)
+        tree = extract_dag_exact(g, root, max_states=2)  # repli glouton
+        greedy = extract(g, root)
+        self.assertLessEqual(self._tree_dag_cost(tree),
+                             self._tree_dag_cost(greedy))
+
+
 if __name__ == "__main__":
     unittest.main()

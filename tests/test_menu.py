@@ -13,51 +13,51 @@ for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import menu_v13  # noqa: E402
+import menu  # noqa: E402
 
 
 class TestAboutBanner(unittest.TestCase):
     def test_about_announces_mode_6(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            menu_v13.mode_about()
+            menu.mode_about()
         self.assertIn("MODE 6", buf.getvalue())
 
     def test_menu_has_six_entries(self):
-        self.assertEqual(len(menu_v13.MODES), 6)
+        self.assertEqual(len(menu.MODES), 6)
         for key in "123456":
-            self.assertIn(key, menu_v13.MODES)
+            self.assertIn(key, menu.MODES)
 
 
 class TestAskInt(unittest.TestCase):
     def test_negative_rejected(self):
         with mock.patch("builtins.input", side_effect=["-5", "7"]):
-            self.assertEqual(menu_v13.ask_int("n : "), 7)
+            self.assertEqual(menu.ask_int("n : "), 7)
 
     def test_negative_with_default_retry(self):
         with mock.patch("builtins.input", side_effect=["-3", ""]):
-            self.assertEqual(menu_v13.ask_int("n : ", default=9), 9)
+            self.assertEqual(menu.ask_int("n : ", default=9), 9)
 
     def test_invalid_then_valid(self):
         with mock.patch("builtins.input", side_effect=["abc", "12"]):
-            self.assertEqual(menu_v13.ask_int("n : "), 12)
+            self.assertEqual(menu.ask_int("n : "), 12)
 
     def test_hex_accepted(self):
         with mock.patch("builtins.input", side_effect=["0x1F"]):
-            self.assertEqual(menu_v13.ask_int("n : "), 31)
+            self.assertEqual(menu.ask_int("n : "), 31)
 
 
 class TestScannerClassification(unittest.TestCase):
     def test_k0_k1_classified_without_engine(self):
         def boom(*_a, **_k):
             raise AssertionError("moteur appelé pour un cas trivial")
-        self.assertEqual(menu_v13.scan_constant(0, engine_fn=boom)[0], "ZERO")
-        self.assertEqual(menu_v13.scan_constant(1, engine_fn=boom)[0],
+        self.assertEqual(menu.scan_constant(0, engine_fn=boom)[0], "ZERO")
+        self.assertEqual(menu.scan_constant(1, engine_fn=boom)[0],
                          "IDENTITY")
 
     def test_found_candidate_reported_as_candidate(self):
         prog = [("shl", 0, 2, 0, 3), ("add", 3, 0, 0, 0)]
-        status, cost, out = menu_v13.scan_constant(
+        status, cost, out = menu.scan_constant(
             45, engine_fn=lambda *a, **k: (prog, None, "FOUND"),
             verify_fn=lambda *a, **k: (True, None))
         self.assertEqual(status, "EQUIVALENT_PROVED")
@@ -69,9 +69,9 @@ class TestMenuTextHonesty(unittest.TestCase):
     def test_scan_menu_says_candidate(self):
         buf = io.StringIO()
         with mock.patch("builtins.input", side_effect=["1", "1"]), \
-                mock.patch("menu_v13.scan_constant", return_value=("ZERO", 0, None)), \
+                mock.patch("menu.scan_constant", return_value=("ZERO", 0, None)), \
                 redirect_stdout(buf):
-            menu_v13.mode_scan_consts()
+            menu.mode_scan_consts()
         out = buf.getvalue().lower()
         self.assertIn("candidat", out)
         self.assertIn("bornée", out)

@@ -134,67 +134,12 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
-- v25.0.0-alpha.1 (actuelle, « Next-Gen Verified Superoptimizer ») :
-  division et modulo entiers par constante via les nombres magiques exacts
-  de Granlund–Montgomery — nouveaux opérateurs IR `udiv`/`urem`/`mulhu`
-  (coûts 20/20/5) dans ir/smt/emitcode/frontends, nouvel étage `const_div`
-  avec une condition de validité O(1) rigoureusement dérivée (théorème
-  d'exactitude à deux résidus, validé exhaustivement en w=8 et largement
-  échantillonné en 16/32/64) couvrant le schéma « simple » ET le schéma
-  « increment », plus les puissances de 2 sur 8–128 bits ; extraction
-  e-graph exacte par coût DAG (`extract_dag_exact`, branch-and-bound avec
-  repli glouton) ; `--bench-vs-llvm` gain matériel avant/après via llvm-mca
-  (fail-soft) ; optimiseur de crates Rust `cargo-aegis` (CARGO_TARGET_DIR
-  isolé, certificat Lean, émission Rust optionnelle) ; GitHub Action
-  réutilisable officielle (`action.yml`) ; playground web temps réel
-  (`app.py`, 100 % stdlib, localhost uniquement, presets + C99/Rust/Lean
-  côte à côte). Correctifs v24.1.1 inclus : relance boost sur épuisement
-  du solveur, `SmtWatchdog._kill` propre, et `--rewrite-ir` n'écrase plus
-  `--scan-file` quand les chemins diffèrent.
-- v24.1.0 (Solid Gold Edition) : correctifs critiques issus des benchmarks
-  Colab — les preuves Lean 4 sur DAG partagé émettent désormais des
-  `let`-bindings au lieu de substitutions dupliquées exponentiellement (temps
-  `bv_decide` de `mul_315` ramené de ~71 s à quelques secondes), collision de
-  noms de registres SSA corrigée lors de la fusion SLP de deux pointeurs
-  distincts (`--vectorize-mem` réécrit maintenant des fichiers `.ll`
-  entiers, `define void` inclus), et chemin rapide de preuve `logic` étendu
-  de 128 à 256/512 bits (contrôle différentiel puis Lean `bv_decide`
-  direct, sans la lenteur de Bitwuzla aux grandes largeurs). Déblocage
-  RAM/CPU : `SEEN_BITS_MAX` porté de 22 à 30 dans le moteur Rust
-  (`AtomicSeenTable` jusqu'à 1 milliard de slots ≈ 8 Go), taille de la table
-  `seen` bornée par le budget de nœuds, et `--retry-noseen` autorisé à gros
-  budget de nœuds. Nouveaux profils de puissance matérielle :
-  `--profile {eco,balanced,max,extreme}` avec surcharges
-  `--max-ram-mb/--node-budget/--smt-budget` (détection matérielle sans
-  dépendance, télémétrie traduite). Mine d'or formelle Lean 4 optionnelle :
-  `--lean-db` (strictement opt-in, désactivé par défaut) propose des
-  identités BitVec canoniques issues de la stdlib Lean 4 / `lean-mlir` /
-  *Hacker's Delight* — les candidats ne sont jamais crus : ils sont
-  intégralement re-vérifiés par la chaîne d'oracles ; `--sync-lean-db`
-  importe des packs JSON externes à la demande.
-- v24.0.0 : classement par coût matériel réel via `llvm-mca`
-  (`--mca-cpu`, fail-soft), largeurs vectorielles 256 (AVX2) et 512
-  (AVX-512) prouvées par Lean 4 `BitVec 256/512` avant toute émission
-  d'intrinsics (fail-closed), coalescing mémoire SLP scalaire→`<4 x i32>`
-  (`--vectorize-mem`, noyau certifié Lean 4), `const_mul` récursif dans la
-  saturation de l'e-graph (expressions composées comme `(x*45)+(y*73)`),
-  moteur Rust multi-thread (`--threads`), banque de contre-exemples Lean
-  (`cex_bank.json`), preuve multi-largeur en lot (`--prove-all-widths`),
-  redirection dynamique de compatibilité `v13.*` (22 shims statiques
-  supprimés).
-- v23.0.0 : réécriture IR in-place certifiée (`--rewrite-ir`),
-  cache persistant des chaînes `const_mul`, preuve rapide 128-bit `logic`
-  (contrôle différentiel puis Lean `bv_decide` directement), prune rapide
-  du moteur Rust multi-largeur, gestion corrigée des feuilles constantes
-  `lut3`.
-- v22.2.0 : correctifs critiques issus des benchmarks (arbres
-  `lut3` multi-instructions, encodage de localisation SMT à `m=2`),
-  `--fast` par défaut dans l'UI, diagnostiqueur d'échec actionnable,
-  encadré bilingue aligné.
-- Ensuite : protocole de benchmark comparatif à entrées/budgets identiques
-  vs Souper/Minotaur, CEGIS adaptatif avec banque de contre-exemples,
-  intégration d'un vérificateur de certificats LRAT, couverture du lifting
-  SIMD.
+- v25.0.0-alpha.1 (actuelle, « Next-Gen Verified Superoptimizer ») : voir
+  la section v25 ci-dessus — division/modulo par constante
+  (Granlund–Montgomery), extraction e-graph exacte par coût DAG,
+  `--bench-vs-llvm`, `cargo-aegis`, GitHub Action réutilisable, playground
+  web ; correctifs v24.1.1 inclus.
+- Versions historiques (v17 → v24.1) : voir [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
@@ -217,7 +162,6 @@ aegis-bv --spec spec.txt --width 32 --max-cost 5
 aegis-bv --ll input.ll --ll-flags
 aegis-bv --expr "(x * 5) & 0xF" --consts 0,1 --free-consts 1 --width 64
 aegis-bv --expr "(x + x) & 0xFF" --width 128 --prove-optimal
-aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll
 aegis-bv --expr "(x * 45) + (y * 73)" --consts 0,1,45,73 --width 64
 aegis-bv --expr "(x & 1) | ((x >> 1) & 1)" --width 256 --emit-simd-c out.c
 aegis-bv --scan-file input.ll --rewrite-ir input.opt.ll --vectorize-mem
@@ -327,7 +271,6 @@ optimisation scalaire prouvée, la règle est en plus prouvée aux largeurs
 8/16/32/64 et enregistrée dans `learned_rules.json` avec les seules
 largeurs réellement prouvées OK (fail-closed — aucune revendication
 d'universalité).
-intégralement re-vérifiée par les oracles Bitwuzla + Lean 4.
 
 ## Test rapide — UNE commande (Colab)
 
