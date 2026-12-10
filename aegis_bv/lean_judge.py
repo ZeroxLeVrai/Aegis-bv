@@ -72,22 +72,22 @@ set_option linter.unusedVariables false
 # bv_decide intégral — on ne fait qu'augmenter ses budgets.
 BV_BOOST_CFG = "{ timeout := 120, acNf := true }"
 
-# P1.3 + P1.2 — header du chemin nat : le fichier ne contient AUCUNE tactique
-# bv_decide (transfert toNat + omega uniquement), donc `Std.Tactic.BVDecide`
-# y est un import inutile ; on importe `Std.Tactic.Omega` à la place. P1.2 :
-# UN SEUL `set_option maxRecDepth` par fichier — la valeur nat (1000000)
-# REMPLACE celle du header au lieu de s'y ajouter (le kernel ignore cette
-# option : elle ne sert qu'à l'élaboration, d'où la valeur haute conservée
-# pour les longues chaînes `have … := by omega`).
+# P1.2 — header du chemin nat : UN SEUL `set_option maxRecDepth` par
+# fichier — la valeur nat (1000000) REMPLACE celle du header au lieu de
+# s'y ajouter (le kernel ignore cette option : elle ne sert qu'à
+# l'élaboration, d'où la valeur haute conservée pour les longues chaînes
+# `have … := by omega`).
+# P1.3 — REJETÉ après CI : remplacer `import Std.Tactic.BVDecide` par
+# `import Std.Tactic.Omega` fait échouer Instantanément toute preuve nat
+# sur Lean 4.28.0 (échec CI test_div3_lean_ok en 0,48 s — module non
+# résolu) ; `omega` reste disponible via le cœur/le ré-export de
+# BVDecide, l'import « inutile » ne coûte qu'un warning inexistant.
 LEAN_HEADER_NAT = LEAN_HEADER.replace(
-    "import Std.Tactic.BVDecide", "import Std.Tactic.Omega").replace(
     "set_option maxRecDepth 4096", "set_option maxRecDepth 1000000")
 
-# Suite MIXTE (théorèmes nat ET bv_decide dans le même fichier) : les deux
-# imports sont nécessaires — oméga pour les nat, bv_decide pour les autres.
+# Suite MIXTE (théorèmes nat ET bv_decide dans le même fichier) : même
+# header que nat ici — les deux types de théorèmes partagent LEAN_HEADER.
 LEAN_HEADER_MIXED = LEAN_HEADER.replace(
-    "import Std.Tactic.BVDecide",
-    "import Std.Tactic.BVDecide\nimport Std.Tactic.Omega").replace(
     "set_option maxRecDepth 4096", "set_option maxRecDepth 1000000")
 
 

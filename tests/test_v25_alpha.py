@@ -397,8 +397,8 @@ class TestConstDivSynth(unittest.TestCase):
         res = const_div.synthesize([("udiv", 0, 1, 0, 0)], [3], 1, width=64)
         targ = prog_to_lean([("udiv", 0, 1, 0, 0)], [3], 1, None, 64)
         cand = prog_to_lean(res[0], res[1], 1, None, 64)
-        status, _info, _dt = certify("v25_div3", targ, cand, 1, width=64)
-        self.assertEqual(status, "OK")
+        status, info, _dt = certify("v25_div3", targ, cand, 1, width=64)
+        self.assertEqual(status, "OK", msg=f"Lean : {str(info)[:600]}")
 
     @unittest.skipUnless(HAVE_BW, "bitwuzla absent (PATH)")
     def test_div7_bitwuzla_unsat(self):
