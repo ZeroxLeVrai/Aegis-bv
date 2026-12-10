@@ -23,13 +23,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 PRESETS = [
     {"id": "souper", "label": "Souper InstCombine — x * 315",
-     "spec": "mul:0,1", "consts": "315", "n_inputs": 1, "width": 64},
+     "spec": "mul:0,3", "consts": "315", "n_inputs": 1, "width": 64},
     {"id": "minotaur", "label": "Minotaur — (x ^ y) ^ y ≡ x",
-     "spec": "xor:0,1;xor:2,1", "consts": "", "n_inputs": 2, "width": 64},
+     "spec": "xor:0,1;xor:4,1", "consts": "", "n_inputs": 2, "width": 64},
     {"id": "granlund", "label": "Granlund-Montgomery — x / 3",
-     "spec": "udiv:0,1", "consts": "3", "n_inputs": 1, "width": 64},
+     "spec": "udiv:0,3", "consts": "3", "n_inputs": 1, "width": 64},
     {"id": "compose", "label": "Composée — (x * 45) + (y * 73)",
-     "spec": "mul:0,2;mul:1,3;add:4,5", "consts": "45,73",
+     "spec": "mul:0,4;mul:1,5;add:6,7", "consts": "45,73",
      "n_inputs": 2, "width": 64},
 ]
 
@@ -89,7 +89,7 @@ aucun statut sans preuve complète.</div>
   <div id="presets"></div>
   <div class="row">
     <div><label>Spec IR (op:r1,r2;…)</label>
-      <textarea id="spec">mul:0,1</textarea></div>
+      <textarea id="spec">mul:0,3</textarea></div>
     <div><label>Constantes (séparées par des virgules)</label>
       <input type="text" id="consts" value="315"></div>
   </div>
@@ -191,10 +191,17 @@ def _optimize(payload):
     lean_db = bool(payload.get("lean_db", False))
 
     spec_prog = parse_spec_ir(spec)
+    mask = (1 << width) - 1
+    consts = [c & mask for c in consts]
+    if 0 not in consts:
+        consts = [0] + consts
+    if 1 not in consts:
+        consts = [consts[0], 1] + consts[1:]
     plan = resolve_resource_plan(profile=profile)
     res = optimize(spec_prog, consts, n_inputs, name="playground",
-                   max_cost=6, node_budget=plan["node_budget"],
-                   smt_time_budget=plan["smt_budget"], use_cache=False,
+                   max_cost=max(6, prog_cost(spec_prog)),
+                   node_budget=plan["node_budget"],
+                   smt_time_budget=min(plan["smt_budget"], 30), use_cache=False,
                    verbose=False, width=width, fast=True,
                    use_lean_db=lean_db)
     out = {"status": res["status"], "spec_cost": None, "cost": None,

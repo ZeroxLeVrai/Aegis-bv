@@ -224,6 +224,7 @@ def _run_scan(args):
                        smt_time_budget=(plan["smt_budget"] if plan else 300),
                        use_cache=not args.no_cache, verbose=False, lean="defer",
                        width=64, engine_threads=per_threads,
+                       seen_bits=(plan["seen_bits"] if plan else None),
                        use_lean_db=bool(getattr(args, "lean_db", False)))
         return (b, name, res)
 
@@ -591,6 +592,7 @@ def main(argv=None):
                    mca_cpu=getattr(args, "mca_cpu", None),
                    node_budget=plan["node_budget"],
                    smt_time_budget=plan["smt_budget"],
+                   seen_bits=plan["seen_bits"],
                    use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
@@ -666,7 +668,15 @@ def main(argv=None):
     entries = [(name, prog_to_lean(spec_prog, consts, n_inputs, None, args.width),
                 prog_to_lean(res["prog"], res["consts"], n_inputs, None, args.width), n_inputs,
                 f"coût={actual_cost} étage={res['stage']} width={args.width}")]
-    code = build_suite(entries, args.width)
+    # La preuve n'est jamais affaiblie : si le pipeline a déjà prouvé avec la
+    # config renforcée (BV_BOOST_CFG / acNf dans le fichier renvoyé), on
+    # construit directement la suite boostée — pas de tentative standard
+    # condamnée à refaire le même épuisement du solveur SAT interne.
+    res_lean = str(res.get("lean") or "")
+    if "BV_BOOST_CFG" in res_lean or "acNf := true" in res_lean:
+        code = build_suite(entries, args.width, boost=True)
+    else:
+        code = build_suite(entries, args.width)
     out_dir = os.path.dirname(os.path.abspath(out))
     fd, tmp_path = tempfile.mkstemp(prefix="aegis_check_", suffix=".lean", dir=out_dir)
     os.close(fd)

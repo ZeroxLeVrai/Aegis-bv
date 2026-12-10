@@ -66,7 +66,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              smt_bonus_s=5, use_cache=True, verbose=True, lean="inline",
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
-             fast=False, mca_cpu=None, use_lean_db=False):
+             fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -248,7 +248,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             node_budget=node_budget,
             retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
             timeout=engine_timeout, demanded=dem, threads=engine_threads,
-            width=width)
+            seen_bits=seen_bits, width=width)
 
     def smt_job(cap, budget):
         # V24.1 : fail-soft — Bitwuzla absent (module non installé) n'est pas
