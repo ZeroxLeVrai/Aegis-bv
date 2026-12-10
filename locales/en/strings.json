@@ -232,5 +232,10 @@
   "cargo.rust_none": "no Rust function emittable (proof OK but emission refused, fail-closed)",
   "cargo.done": "cargo-aegis done in {s}s",
   "diagnose.proof_too_deep": "Lean kernel rejected the proof term (deep recursion, width {width}, mode {mode}): try `--proof-mode split`, or keep the generated file with `--keep-lean-files`",
-  "diagnose.proof_not_attempted": "A constdiv candidate was found but Lean was never invoked (width {width}): force the BitVec path with `--proof-mode bv`"
+  "diagnose.proof_not_attempted": "A constdiv candidate was found but Lean was never invoked (width {width}): force the BitVec path with `--proof-mode bv`",
+  "cli.flag_arch": "--arch UARCH: rank already-PROVED candidates with the analytical micro-architectural twin (x86_64_zen4, x86_64_golden_cove, arm64_neoverse_v2, riscv64_u74). APPROXIMATE model, never a proof, never changes a status.",
+  "cli.uarch_line": "  uarch    : {arch} — {before} -> {cycles} cycles, critical path {crit}, {uops} uops, {energy} pJ (analytical model)",
+  "cli.uarch_none": "  uarch    : unavailable for this program ({codes}) — no measurement invented",
+  "omega_brain.error.source_unreadable": "omega-brain: source file unreadable",
+  "omega_brain.reason.proof_hash_missing": "The Lean proof artifact hash is missing or malformed."
 }

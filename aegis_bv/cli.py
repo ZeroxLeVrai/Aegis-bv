@@ -449,7 +449,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.1.1a1"
+        _ver = "0.2.0a0"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -556,6 +556,15 @@ def main(argv=None):
                     help="P2.3 : conserve les fichiers .lean générés même "
                          "en échec (diagnostic d'un rejet kernel ; équivaut "
                          "à AEGIS_KEEP_LEAN=1)")
+    ap.add_argument("--arch", default=None,
+                    choices=("x86_64_zen4", "x86_64_golden_cove",
+                             "arm64_neoverse_v2", "riscv64_u74"),
+                    help=tr("cli.flag_arch"))
+    ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
+                    help="Omega v26 : boucle méta-cognitive sur un fichier "
+                         "IR source (JSON du rapport sur stdout ; code 0 "
+                         "uniquement si évidence validée, 1 non prouvé, "
+                         "2 structurel)")
     ap.add_argument("--lang", default=None, choices=("en", "fr"),
                     help="langue de l'interface (en/fr) ; défaut : sélection "
                          "interactive ou fr")
@@ -576,6 +585,21 @@ def main(argv=None):
         os.environ["AEGIS_KEEP_LEAN"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
+    # Ω v26 : orchestrateur méta-cognitif — mode dédié, sortie immédiate.
+    if args.omega_brain:
+        try:
+            with open(args.omega_brain, "r", encoding="utf-8") as handle:
+                source_ir = handle.read()
+        except OSError:
+            print(tr("omega_brain.error.source_unreadable"), file=sys.stderr)
+            return 2
+        from pipeline import run_omega_brain, omega_exit_code
+        report = run_omega_brain(source_ir, args.width,
+                                 max_rounds=None, max_candidates=None,
+                                 max_wall_seconds=None,
+                                 memory_path=None, seed=0)
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        return omega_exit_code(report)
     # V24.1 : --sync-lean-db — import ON-DEMAND d'un pack JSON externe,
     # puis sortie immédiate (jamais appelé implicitement).
     if args.sync_lean_db is not None:
@@ -685,6 +709,7 @@ def main(argv=None):
                    smt_time_budget=plan["smt_budget"],
                    seen_bits=plan["seen_bits"],
                    proof_mode=args.proof_mode,
+                   arch=getattr(args, "arch", None),
                    use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
@@ -693,6 +718,16 @@ def main(argv=None):
                  gain=f"{gain:.0f}", stage=res["stage"]))
         print(tr("cli.proof_line", lean_s=res["lean_s"]))
         print(tr("cli.minimality_note"))
+        ua = res.get("uarch")
+        if ua and ua.get("ok"):
+            print(tr("cli.uarch_line", arch=ua["arch"],
+                     cycles=ua["after"]["cycles"],
+                     crit=ua["after"]["critical_path"],
+                     uops=ua["after"]["uops"],
+                     energy=ua["after"]["energy_pj"],
+                     before=ua["before"]["cycles"]))
+        elif ua:
+            print(tr("cli.uarch_none", codes=",".join(ua.get("codes") or [])))
         if getattr(args, "bench_vs_llvm", False):
             # V25 : gain matériel exact avant/après via llvm-mca (fail-soft).
             try:

@@ -17,6 +17,8 @@ import cache as cache_mod
 import const_div
 import const_mul
 import engine
+import tcb_guard
+import uarch_twin
 from egraph import optimize_ir, record_rule
 from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
                 simd_width_ok,
@@ -98,7 +100,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
-             proof_mode="auto"):
+             proof_mode="auto", arch=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -150,6 +152,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
             return fail(f"opération {p[0]} invalide à width={width}")
+    # Ω v26 — intégrité de l'IR spec (fail-closed, après le garde SIMD pour
+    # conserver le diagnostic existant sur les ops SIMD hors largeur).
+    _tcb_spec = tcb_guard.validate_ir(spec_prog, consts, n_inputs, width)
+    stage_stats["tcb_ir_spec"] = _tcb_spec
+    if not _tcb_spec["ok"]:
+        return fail("tcb_guard IR spec : " + ", ".join(_tcb_spec["codes"]))
 
     def lean_verify(code, path, arity):
         return run_lean(code, path, arity)
@@ -355,6 +363,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
     best = None
+    # Ω it.3 : candidats PROUVÉS collectés pour le classement uarch (--arch).
+    proved_candidates = []
     targ_lean = cand_lean = None
     # V20 (opt-in AEGIS_LATENCY_TIEBREAK=1) : à COÛT ÉGAL, préférer le DAG au
     # chemin critique le plus court (ILP). Le coût reste la clé PRIMAIRE :
@@ -383,6 +393,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         def cand_key(x):
             return x[3]
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
+        # Ω v26 — intégrité TCB du candidat : un IR malformé n'atteint
+        # jamais le juge (fail-closed, le candidat est simplement écarté).
+        _tcb_cand = tcb_guard.validate_ir(cand, cconsts, n_inputs, width)
+        if not _tcb_cand["ok"]:
+            log("tcb_guard IR candidat refusé : " + ", ".join(_tcb_cand["codes"]))
+            continue
         cur_cexs = list(cexs)
         ok = False
         nfacts = None
@@ -505,14 +521,29 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 except Exception:
                     pass
         if status == "OK":
-            best = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
-                    "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
-                                       width=width, nat_facts=nfacts,
-                                       nat_mode=nat_mode),
-                    "lean_s": round(ldt, 1)}
-            stage_stats["proof_mode"] = nat_mode
-            break
+            proved = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
+                      "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
+                                         width=width, nat_facts=nfacts,
+                                         nat_mode=nat_mode),
+                      "lean_s": round(ldt, 1), "proof_mode": nat_mode}
+            # Ω it.3 : le classement micro-architectural n'intervient QU'APRÈS
+            # validation complète par la chaîne d'oracles. Sans --arch, le
+            # comportement est octet pour octet celui de la v25.
+            if arch is None:
+                best = proved
+                stage_stats["proof_mode"] = nat_mode
+                break
+            proved_candidates.append(proved)
+            if len(proved_candidates) >= int(
+                    os.environ.get("AEGIS_UARCH_MAX_PROOFS", "3")):
+                break
+            continue
         log(f"✗ Lean {status} : {str(info)[:200]}")
+
+    if arch is not None and proved_candidates:
+        best = uarch_select_proved(proved_candidates, spec_prog, consts,
+                                   n_inputs, width, arch)
+        stage_stats["proof_mode"] = best.get("proof_mode")
 
     if best is None:
         return fail()
@@ -549,8 +580,399 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             "latency": prog_latency(best["prog"], best["consts"],
                                     n_inputs, width),
             "spec_latency": spec_latency, "width": width,
-            "seconds": round(time.time() - t0, 1)}
+            "seconds": round(time.time() - t0, 1),
+            **({"uarch": uarch_report(spec_prog, consts, best["prog"],
+                                      best["consts"], n_inputs, width, arch)}
+               if arch else {})}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Ω it.3 — uarch_twin : classement multi-objectif APRÈS preuve uniquement.
+# Aucun statut n'est modifié : on ne fait que choisir PARMI des candidats
+# déjà PROVED, et exposer des mesures honnêtes (modèle analytique approché).
+# ═══════════════════════════════════════════════════════════════════════════
+
+def uarch_select_proved(proved, spec_prog, consts, n_inputs, width, arch,
+                        weights=None):
+    """Choisit le meilleur candidat PARMI des candidats déjà prouvés."""
+    if not proved:
+        return None
+    items = [(p["prog"], p["consts"], n_inputs, width) for p in proved]
+    try:
+        rows = uarch_twin.evaluate_bulk(items, arch=arch)
+    except Exception:
+        return proved[0]
+    best, best_key = proved[0], None
+    for p, m in zip(proved, rows):
+        key = (uarch_twin.score_candidate(m, weights), m.get("asm_sha256") or "")
+        if best_key is None or key < best_key:
+            best, best_key = p, key
+    return best
+
+
+def uarch_report(spec_prog, consts, cand_prog, cand_consts, n_inputs, width,
+                 arch, weights=None):
+    """Mesures avant/après + score + front de Pareto (purement informatif)."""
+    try:
+        rows = uarch_twin.evaluate_bulk(
+            [(spec_prog, consts, n_inputs, width),
+             (cand_prog, cand_consts, n_inputs, width)], arch=arch)
+    except Exception as exc:
+        return {"ok": False, "codes": ["uarch_exception:" + type(exc).__name__]}
+    before, after = rows
+    payload = {"ok": bool(after.get("ok")), "arch": arch,
+               "before": before, "after": after,
+               "score_before": uarch_twin.score_candidate(before, weights),
+               "score_after": uarch_twin.score_candidate(after, weights),
+               "pareto": uarch_twin.pareto_front(
+                   [{"name": "spec", "metrics": before},
+                    {"name": "cand", "metrics": after}]),
+               "model": "analytical_approximation"}
+    return payload
 
 
 def optimize_expr(spec_text, consts, n_inputs, name="opt", **kw):
     return optimize(parse_spec_ir(spec_text), consts, n_inputs, name=name, **kw)
+
+
+# =====================================================================
+# Intégration Omega v26 — orchestrateur méta-cognitif (fail-closed).
+# La glue d'adaptation vit ici, pas dans le cœur. Le juge reste la seule
+# source de verdict ; l'adaptateur copie les champs, il n'invente rien.
+# =====================================================================
+import omega_brain as _ob
+
+# ── TCB Guard : audit SYSTÉMATIQUE de chaque preuve Lean + pont omega_brain ──
+# Aucun statut n'est jamais promu : les enveloppes ne font que DÉGRADER
+# (OK -> FAIL) quand l'artefact ou l'audit d'axiomes est refusé.
+# ═══════════════════════════════════════════════════════════════════════════
+
+_tcb_orig_run_lean = run_lean
+_tcb_orig_certify_ex = certify_ex
+_tcb_hooks_installed = False
+_OMEGA_PROOF_DIR = None
+
+
+def _tcb_ledger():
+    """Registre SQLite (WAL) — désactivable par AEGIS_TCB_LEDGER=0."""
+    if os.environ.get("AEGIS_TCB_LEDGER") == "0":
+        return None
+    try:
+        return tcb_guard.default_store()
+    except Exception:
+        return None
+
+
+def _omega_proof_dir():
+    global _OMEGA_PROOF_DIR
+    if _OMEGA_PROOF_DIR is None:
+        import tempfile as _tf
+        _OMEGA_PROOF_DIR = _tf.mkdtemp(prefix="aegis_omega_proofs_")
+    return _OMEGA_PROOF_DIR
+
+
+def _tcb_audit_run_lean(lean_code, path, arity=1, keep=False, timeout=300):
+    """Enveloppe auditée de run_lean : hash + axiomes avant toute suppression."""
+    keep_eff = bool(keep) or os.environ.get("AEGIS_KEEP_LEAN") == "1"
+    status, info, dt = _tcb_orig_run_lean(lean_code, path, arity,
+                                          keep=True, timeout=timeout)
+    if status == "OK":
+        verdict = tcb_guard.audit_lean_proof(
+            path, info if isinstance(info, str) else "",
+            lean_code=lean_code, store=_tcb_ledger())
+        if not verdict["ok"]:
+            status = "FAIL"
+            info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
+    if not keep_eff:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+    return status, info, dt
+
+
+def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
+                          timeout=300, width=64, nat_facts=None,
+                          proof_mode="auto"):
+    """Enveloppe auditée de certify_ex : l'artefact doit être le code exécuté."""
+    if path is None:
+        path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
+    status, info, dt, mode = _tcb_orig_certify_ex(
+        name, target_lean, cand_lean, arity, path=path, timeout=timeout,
+        width=width, nat_facts=nat_facts, proof_mode=proof_mode)
+    if status == "OK":
+        variants = [build_lean(name, target_lean, cand_lean, arity, width=width,
+                               nat_facts=nat_facts, nat_mode=mode)]
+        if mode is None:
+            variants.append(build_lean(name, target_lean, cand_lean, arity,
+                                       width=width, boost=True))
+        verdict = tcb_guard.audit_lean_proof(
+            path, info if isinstance(info, str) else "", theorem=name,
+            lean_code=variants, width=width, store=_tcb_ledger())
+        if not verdict["ok"]:
+            status = "FAIL"
+            info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
+    return status, info, dt, mode
+
+
+def _install_tcb_hooks():
+    """Rebind les noms de module résolus par optimize() — aucun autre edit."""
+    global run_lean, certify_ex, _tcb_hooks_installed
+    if _tcb_hooks_installed:
+        return True
+    run_lean = _tcb_audit_run_lean
+    certify_ex = _tcb_audit_certify_ex
+    _tcb_hooks_installed = True
+    return True
+
+
+_install_tcb_hooks()
+
+
+# ── Pont omega_brain : enveloppes IR canoniques (5-tuples SSA) ───────────────
+def _omega_envelope(prog, consts, n_inputs, width):
+    """Candidat Ω = JSON canonique d'une enveloppe IR (texte opaque pour Ω)."""
+    return tcb_guard.canonical_json({
+        "prog": [list(p) for p in prog], "consts": [int(c) for c in consts],
+        "n_inputs": int(n_inputs), "width": int(width)})
+
+
+def _omega_decode(text):
+    """Décode une enveloppe ; lève ValueError sur toute entrée non conforme."""
+    import json as _json
+    payload = _json.loads(text)
+    if not isinstance(payload, dict):
+        raise ValueError("envelope_type")
+    prog = [tuple(p) for p in payload["prog"]]
+    return prog, [int(c) for c in payload["consts"]], \
+        int(payload["n_inputs"]), int(payload["width"])
+
+
+def _omega_diff_176(spec_prog, spec_consts, cand_prog, cand_consts,
+                    n_inputs, width):
+    """Contrôle différentiel sur EXACTEMENT 176 lanes (16 base + 160 aléatoires)."""
+    import random as _random
+    base = list(base_tests(n_inputs, width))[:16]
+    while len(base) < 16:
+        base.append((0, 0))
+    rng = _random.Random(DIFF_SEED ^ (width * 97) ^ n_inputs)
+    lanes = base + [(rng.getrandbits(width),
+                     rng.getrandbits(width) if n_inputs == 2 else 0)
+                    for _ in range(160)]
+    got = prog_on_tests(cand_prog, cand_consts, n_inputs, lanes, width)
+    exp = prog_on_tests(spec_prog, spec_consts, n_inputs, lanes, width)
+    for t, g, e in zip(lanes, got, exp):
+        if g != e:
+            return False, (t[0], t[1] if n_inputs == 2 else 0)
+    return True, None
+
+
+def _omega_golden_judge(spec_prog, spec_consts, cand_prog, cand_consts,
+                        n_inputs, width=64, *, name="omega", timeout_s=120,
+                        proof_mode="auto", nat_facts=None):
+    """Juge Ω sur IR 5-tuples : diff 176 lanes -> Bitwuzla -> Lean 4 audité.
+
+    Seul ce chemin peut produire un verdict prouvé. Bitwuzla inconclusif
+    n'est PAS marqué passed : Ω ne promouvra pas (fail-closed strict).
+    """
+    source_text = _omega_envelope(spec_prog, spec_consts, n_inputs, width)
+    candidate_text = _omega_envelope(cand_prog, cand_consts, n_inputs, width)
+    verdict = {
+        "status": "REJECTED", "width": width, "lanes": tcb_guard.REQUIRED_LANES,
+        "source_sha256": tcb_guard.sha256_text(source_text),
+        "candidate_sha256": tcb_guard.sha256_text(candidate_text),
+        "diff_check": {"lanes": tcb_guard.REQUIRED_LANES, "passed": False},
+        "bitwuzla": {"passed": False, "status": "SKIPPED"},
+        "lean": {"passed": False},
+    }
+    ledger = _tcb_ledger()
+    for prog, consts in ((spec_prog, spec_consts), (cand_prog, cand_consts)):
+        check = tcb_guard.validate_ir(prog, consts, n_inputs, width)
+        if ledger is not None:
+            ledger.record_ir(check)
+        if not check["ok"]:
+            verdict["status"] = "REJECTED"
+            verdict["codes"] = check["codes"]
+            return verdict
+
+    ok, cex = _omega_diff_176(spec_prog, spec_consts, cand_prog, cand_consts,
+                              n_inputs, width)
+    verdict["diff_check"]["passed"] = bool(ok)
+    if not ok:
+        verdict["status"] = "FAILED"
+        verdict["counterexample"] = list(cex) if cex is not None else None
+        return verdict
+
+    try:
+        smt_status, smt_cex = symbolic_equiv_ir_status(
+            cand_prog, spec_prog, cand_consts, n_inputs,
+            timeout_s=max(1, int(timeout_s)), spec_consts=spec_consts,
+            width=width)
+    except Exception as exc:
+        smt_status, smt_cex = "CRASH", None
+        verdict["smt_error"] = type(exc).__name__
+    verdict["bitwuzla"] = {"passed": smt_status == "UNSAT", "status": smt_status}
+    if smt_status == "SAT":
+        verdict["status"] = "FAILED"
+        verdict["counterexample"] = list(smt_cex) if smt_cex is not None else None
+        return verdict
+
+    targ_lean = prog_to_lean(spec_prog, spec_consts, n_inputs, None, width)
+    cand_lean = prog_to_lean(cand_prog, cand_consts, n_inputs, None, width)
+    path = os.path.join(_omega_proof_dir(), f"aegis_{name}.lean")
+    status, info, dt, mode = certify_ex(
+        name, targ_lean, cand_lean, n_inputs, path=path,
+        timeout=max(30, int(timeout_s)), width=width, nat_facts=nat_facts,
+        proof_mode=proof_mode)
+    if status != "OK":
+        verdict["status"] = "FAILED" if status in ("FAIL", "CEX") else "UNKNOWN"
+        verdict["lean"] = {"passed": False, "status": status}
+        return verdict
+
+    variants = [build_lean(name, targ_lean, cand_lean, n_inputs, width=width,
+                           nat_facts=nat_facts, nat_mode=mode)]
+    if mode is None:
+        variants.append(build_lean(name, targ_lean, cand_lean, n_inputs,
+                                   width=width, boost=True))
+    audit = tcb_guard.audit_lean_proof(
+        path, info if isinstance(info, str) else "", theorem=name,
+        lean_code=variants, width=width, store=ledger)
+    if not audit["ok"]:
+        verdict["status"] = "FAILED"
+        verdict["lean"] = {"passed": False, "codes": audit["codes"]}
+        return verdict
+
+    verdict["status"] = "PROVED"
+    verdict["lean"] = {
+        "passed": True, "kind": "toNat_omega" if mode in ("nat", "split") else "bv_decide",
+        "sorry_free": True, "axioms": audit["axioms"], "proof_path": path,
+        "proof_sha256": audit["sha256"], "proof_mode": mode, "seconds": round(dt, 3),
+    }
+    return verdict
+
+
+def _omega_judge_text(source, candidate, width):
+    """Adaptateur au contrat omega_brain (texte -> IR -> juge -> verdict)."""
+    try:
+        spec, sc, n, w = _omega_decode(source)
+        cand, cc, cn, cw = _omega_decode(candidate)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return {"status": "REJECTED", "width": width, "codes": ["envelope_invalid"]}
+    if w != width or cw != width or n != cn:
+        return {"status": "REJECTED", "width": width, "codes": ["envelope_scope"]}
+    return _omega_golden_judge(spec, sc, cand, cc, n, width)
+
+
+# ── Adaptateurs des générateurs aux VRAIES signatures du dépôt ───────────────
+def _omega_gen_egraph(source, width, limit, rng, hints):
+    spec, consts, n, w = _omega_decode(source)
+    got = optimize_ir(spec, consts, n, width=w)
+    if got is None:
+        return []
+    prog, cconsts, cost = got
+    if cost >= prog_cost(spec):
+        return []
+    return [_omega_envelope(prog, cconsts, n, w)]
+
+
+def _omega_gen_smt(source, width, limit, rng, hints):
+    spec, consts, n, w = _omega_decode(source)
+    budget = int((hints or {}).get("smt_budget", 30))
+    free = int((hints or {}).get("free_consts", 0))
+    try:
+        prog, cconsts, cost, status = synthesize_with_consts(
+            spec, consts, n, max_instrs=max(1, min(int(limit), 6)),
+            time_budget=budget, free_consts=free, width=w, verbose=False)
+    except ImportError:
+        return []
+    if prog is None or cost >= prog_cost(spec):
+        return []
+    return [_omega_envelope(prog, cconsts, n, w)]
+
+
+def _omega_gen_sliced(source, width, limit, rng, hints):
+    from slicer import slice_prog, reassemble
+    spec, consts, n, w = _omega_decode(source)
+    slices = slice_prog(spec, consts, n, max_ops=3)
+    changed = False
+    for s in slices:
+        got = optimize_ir(s["prog"], s["consts"], s["n_inputs"], width=w)
+        if got is not None and got[2] < prog_cost(s["prog"]):
+            s["prog"], s["consts"] = got[0], got[1]
+            changed = True
+    if not changed:
+        return []
+    prog, cconsts = reassemble(slices, consts, n)
+    if prog_cost(prog) >= prog_cost(spec):
+        return []
+    return [_omega_envelope(prog, cconsts, n, w)]
+
+
+def _omega_diagnose(source, width):
+    from diagnose import diagnose_failure
+    try:
+        spec, consts, n, w = _omega_decode(source)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return {"codes": [], "hints": {}}
+    diag = diagnose_failure(spec, consts, n, w, max(1, prog_cost(spec)), 0, {})
+    code = diag.get("code")
+    return {"codes": [code] if code else [],
+            "hints": {"hint_key": diag.get("hint_key"),
+                      "suggestion": diag.get("suggestion"),
+                      "free_consts": 1 if code == "MISSING_MAGIC_CONST" else 0}}
+
+
+def _omega_slicer(source, width):
+    from slicer import slice_prog
+    try:
+        spec, consts, n, w = _omega_decode(source)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return []
+    return [_omega_envelope(s["prog"], s["consts"], s["n_inputs"], w)
+            for s in slice_prog(spec, consts, n, max_ops=3)]
+
+
+def run_omega_brain(source_ir, width, *, max_rounds=None, max_candidates=None,
+                    max_wall_seconds=None, memory_path=None, seed=0):
+    """Contrat CLI : texte source (enveloppe JSON) -> rapport Ω fail-closed.
+
+    La sortie est systématiquement re-vérifiée par tcb_guard : un rapport
+    « PROVED » dont l'évidence ne tient pas est DÉGRADÉ en NOT_PROVED
+    (jamais l'inverse) et l'audit est historisé dans le registre.
+    """
+    base = _ob.BrainBudget()
+    overrides = {}
+    if max_rounds is not None:
+        overrides["max_rounds"] = max_rounds
+    if max_candidates is not None:
+        overrides["max_candidates"] = max_candidates
+    if max_wall_seconds is not None:
+        overrides["max_wall_seconds"] = max_wall_seconds
+    budget, _ = _ob.budget_from_mapping(overrides, base)
+    adapters = _ob.AdapterSet(
+        judge=_omega_judge_text,
+        generators={"egraph": _omega_gen_egraph, "smt": _omega_gen_smt,
+                    "sliced": _omega_gen_sliced},
+        diagnose=_omega_diagnose, slicer=_omega_slicer, budget_provider=None)
+    brain = _ob.OmegaBrain(adapters, budget=budget, memory_path=memory_path,
+                           seed=seed)
+    report = brain.run(str(source_ir), width)
+    check = tcb_guard.verify_report(report)
+    report["tcb_guard"] = check
+    if report.get("status") in _ob.SUCCESS_STATUSES and not check["ok"]:
+        report["status"] = "NOT_PROVED"
+        report["outcome"] = "not_proved"
+        report["reason"] = "tcb_guard_rejected"
+    ledger = _tcb_ledger()
+    if ledger is not None:
+        ledger.record_report(dict(check, audit_head=report.get("audit_head")))
+    return report
+
+
+def omega_exit_code(report):
+    """0 uniquement si évidence validée ET tcb_guard OK ; sinon 1 ou 2."""
+    if report.get("outcome") == "verified" and \
+            (report.get("tcb_guard") or {}).get("ok"):
+        return 0
+    return 1 if report.get("outcome") == "not_proved" else 2

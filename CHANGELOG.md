@@ -3,6 +3,47 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.2.0a0 — pré-alpha
+
+- Nouveau module `aegis_bv/omega_brain.py` : orchestrateur méta-cognitif Ω
+  (boucle fermée générateurs → juge → mémoire SQLite), budgets stricts,
+  chaîne d'audit SHA-256 intègre, rapport fail-closed (un statut de succès
+  sans évidence complète est impossible par construction).
+- Nouveau module `aegis_bv/tcb_guard.py` : garde-fou TCB — audit
+  systématique de chaque preuve Lean (artefact octet-pour-octet égal au
+  code exécuté, axiomes dans l'allowlist, zéro sorry), validation IR
+  anti-DoS, noyau natif Rust (SHA-256 + validation + coût) compilé à la
+  volée et contre-vérifié différentiellement : au moindre désaccord avec
+  le Python de référence, le noyau est désactivé et tout est recalculé.
+  Registre SQLite WAL (`AEGIS_TCB_LEDGER=0` pour désactiver) — jamais une
+  autorité de verdict.
+- Nouveau module `aegis_bv/uarch_twin.py` : jumeau micro-architectural
+  (x86-64 / arm64 / riscv, scalaire 8-64 bits et vectoriel 128/256/512)
+  avec noyau Rust différentiel (fusion shift+add type `lea`, estimation
+  cycles/uops/ports) — estimation uniquement, jamais une source de
+  verdict de preuve.
+- Pipeline : gardes TCB sur la spec ET chaque candidat avant toute preuve ;
+  sélection et rapport `uarch` optionnels derrière `--arch` (plafond
+  `AEGIS_UARCH_MAX_PROOFS`, défaut 3) ; les gardes existants (SIMD,
+  diagnostic) passent en premier — diagnostics inchangés.
+- CLI : `--arch`, `--omega-brain CHEMIN` (rapport JSON + code de sortie
+  0/1/2, fail-closed : 0 uniquement si évidence validée ET tcb_guard OK).
+- Bugs de parité corrigés dans les noyaux Rust embarqués (Qwen it.1-3) :
+  parse error silencieuse qui tuait le noyau TCB, parseur 12 vs 13 champs,
+  tie-break spill divergent, KeyError/panic sur add fusionné, garde de
+  release divergente, entrées ABI en mode vectoriel, classes de métriques
+  fausses (copie vec émise comme spillld), listing x86 sémantiquement
+  infidèle (opérande perdue, confirmé par émulateur).
+- `aegis_bv/tcb_guard.py` : les bornes IR (`consts_too_large` +
+  `registers_too_large`) sont désormais TOUTES signalées (refus sans
+  parcours) en Python comme dans le noyau natif ; sortie native hors
+  bornes → noyau désactivé + recalcul Python intégral ; l'audit d'une
+  preuve est historisé sous l'empreinte de la preuve ATTENDUE (un
+  artefact substitué reste rattaché à la preuve qu'il prétend être).
+- Vocabulaire fail-closed clarifié : `SUCCESS_STATUSES` (rapports) ne
+  contient plus que `PROVED` — `OK` est un statut d'audit local et n'est
+  jamais relu comme un succès de preuve.
+
 ## 0.1.1a1 — pré-alpha
 
 - Bug : un registre pendant dans une spec (faute de frappe `--spec`, IR
