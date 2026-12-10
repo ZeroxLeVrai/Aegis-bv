@@ -1,8 +1,17 @@
 # Changelog
 
-Historique des versions antérieures à v25 (extraits des README, conservés
-pour référence). La version courante est documentée dans
+Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
+
+## v25.0.0 — « Next-Gen Verified Superoptimizer »
+
+- Sortie de la v25.0.0 (fin de l'alpha) : division/modulo par constante
+  (Granlund–Montgomery), extraction e-graph exacte par coût DAG désormais
+  descendante et mémoïsée (branchement uniquement sur les e-classes
+  atteintes depuis la racine — plus d'épuisement de budget d'états sur les
+  expressions composées), coalescing mémoire SLP multi-groupes dans une
+  même fonction (plusieurs groupes par opcode, spans sans chevauchement),
+  `cargo-aegis`, GitHub Action réutilisable, playground web temps réel.
 
 ## v24.1.0 — Solid Gold Edition
 

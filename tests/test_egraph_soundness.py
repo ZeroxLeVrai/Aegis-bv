@@ -197,6 +197,31 @@ class TestRewritesVerifiedByBitwuzla(unittest.TestCase):
         self._check(spec[0], spec[1], 2, p2, c2)
 
 
+class TestExtractDagExactCompose(unittest.TestCase):
+    """V25.0 : extract_dag_exact ne doit plus s'essouffler sur les
+    expressions composées — optimize_ir sur (x*45)+(y*73) retourne un
+    candidat de coût 10 (< 11) rapidement, sans retomber sur le glouton."""
+
+    def test_compose_xy45_73_cost10(self):
+        import io
+        import time
+        from contextlib import redirect_stdout
+        from egraph import optimize_ir
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,4;mul:1,5;add:6,7")
+        consts = [0, 1, 45, 73]
+        t0 = time.time()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            r = optimize_ir(spec, consts, 2, width=64)
+        self.assertIsNotNone(r, "optimize_ir doit trouver un candidat")
+        _prog, _csts, cost = r
+        self.assertLess(cost, 11)
+        self.assertEqual(cost, 10)
+        self.assertLess(time.time() - t0, 5.0,
+                        "extract_dag_exact ne doit plus épuiser max_states")
+
+
 class TestExtractDagExactDeadBranch(unittest.TestCase):
     """extract_dag_exact : une branche morte plus chère ne doit pas gonfler
     le coût extrait — seules les e-classes atteintes depuis la racine avec

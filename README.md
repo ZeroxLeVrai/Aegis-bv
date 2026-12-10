@@ -14,7 +14,7 @@ discovers a cheaper equivalent program from scratch (CEGIS) and certifies the
 equivalence with Lean 4 `bv_decide`, followed by a `#print axioms` audit on a
 strict whitelist. No Mathlib, no `sorry`.
 
-## Aegis-bv v25 — « Next-Gen Verified Superoptimizer » (25.0.0-alpha.1)
+## Aegis-bv v25.0.0 — « Next-Gen Verified Superoptimizer » (25.0.0)
 
 v25 turns Aegis-bv into a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -26,7 +26,7 @@ everything fail-closed, everything Lean 4-certified.
 
 **Footprint & capabilities** (feature comparison only — no superiority claim):
 
-| Aspect        | Aegis-bv v25                     | Minotaur                | Souper              |
+| Aspect        | Aegis-bv v25.0.0                  | Minotaur                | Souper              |
 |---------------|----------------------------------|-------------------------|---------------------|
 | Footprint     | pure Python stdlib (+ embedded Rust engine built on the fly) | full LLVM toolchain | LLVM + solver build |
 | Install       | `pip install .`                  | LLVM pass + toolkit     | build from source   |
@@ -127,7 +127,7 @@ separate protocol, and no superiority claim is made here.
 
 ## Roadmap
 
-- v25.0.0-alpha.1 (current, « Next-Gen Verified Superoptimizer »): see the
+- v25.0.0 (current, « Next-Gen Verified Superoptimizer »): see the
   v25 section above — Granlund–Montgomery constant division/modulo, exact
   DAG e-graph extraction, `--bench-vs-llvm`, `cargo-aegis`, reusable GitHub
   Action, web playground; v24.1.1 fixes included.

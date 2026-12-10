@@ -15,7 +15,7 @@ spécification, le pipeline CEGIS **découvre from scratch** un programme
 `bv_decide` natif + audit `#print axioms` en liste blanche. Zéro Mathlib,
 zéro `sorry`.
 
-## Aegis-bv v25 — « Next-Gen Verified Superoptimizer » (25.0.0-alpha.1)
+## Aegis-bv v25.0.0 — « Next-Gen Verified Superoptimizer » (25.0.0)
 
 La v25 transforme Aegis-bv en écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -29,7 +29,7 @@ certifié Lean 4.
 **Empreinte & capacités** (comparaison de fonctionnalités uniquement —
 aucune revendication de supériorité) :
 
-| Aspect               | Aegis-bv v25                     | Minotaur                | Souper              |
+| Aspect               | Aegis-bv v25.0.0                  | Minotaur                | Souper              |
 |----------------------|----------------------------------|-------------------------|---------------------|
 | Empreinte            | Python pur stdlib (+ moteur Rust embarqué compilé à la volée) | toolchain LLVM complète | LLVM + solveur      |
 | Installation         | `pip install .`                  | pass LLVM + toolkit     | build from source   |
@@ -134,7 +134,7 @@ de supériorité n'est faite ici.
 
 ## Feuille de route
 
-- v25.0.0-alpha.1 (actuelle, « Next-Gen Verified Superoptimizer ») : voir
+- v25.0.0 (actuelle, « Next-Gen Verified Superoptimizer ») : voir
   la section v25 ci-dessus — division/modulo par constante
   (Granlund–Montgomery), extraction e-graph exacte par coût DAG,
   `--bench-vs-llvm`, `cargo-aegis`, GitHub Action réutilisable, playground

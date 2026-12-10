@@ -286,6 +286,61 @@ class TestMemVec(unittest.TestCase):
         for op in ("sub", "add", "xor"):
             self.assertTrue(mem_vec.certify_kernel(op))
 
+    def test_two_contiguous_groups_same_function(self):
+        """2 groupes contigus distincts (%a puis %b) dans la MÊME fonction :
+        les deux sont fusionnés, sans collision SSA (l'ancien `break`
+        plafonnait à 1 groupe par (fonction, opcode) et le span global
+        engloutissait les GEP de l'autre groupe)."""
+        import re
+        two = """define void @two(ptr align 16 %a, ptr align 16 %b, i32 %k) {
+entry:
+  %pa0 = getelementptr inbounds i32, ptr %a, i64 0
+  %pa1 = getelementptr inbounds i32, ptr %a, i64 1
+  %pa2 = getelementptr inbounds i32, ptr %a, i64 2
+  %pa3 = getelementptr inbounds i32, ptr %a, i64 3
+  %xa0 = load i32, ptr %pa0
+  %xa1 = load i32, ptr %pa1
+  %xa2 = load i32, ptr %pa2
+  %xa3 = load i32, ptr %pa3
+  %r0 = add i32 %xa0, %k
+  %r1 = add i32 %xa1, %k
+  %r2 = add i32 %xa2, %k
+  %r3 = add i32 %xa3, %k
+  store i32 %r0, ptr %pa0
+  store i32 %r1, ptr %pa1
+  store i32 %r2, ptr %pa2
+  store i32 %r3, ptr %pa3
+  %pb0 = getelementptr inbounds i32, ptr %b, i64 0
+  %pb1 = getelementptr inbounds i32, ptr %b, i64 1
+  %pb2 = getelementptr inbounds i32, ptr %b, i64 2
+  %pb3 = getelementptr inbounds i32, ptr %b, i64 3
+  %xb0 = load i32, ptr %pb0
+  %xb1 = load i32, ptr %pb1
+  %xb2 = load i32, ptr %pb2
+  %xb3 = load i32, ptr %pb3
+  %q0 = add i32 %xb0, %k
+  %q1 = add i32 %xb1, %k
+  %q2 = add i32 %xb2, %k
+  %q3 = add i32 %xb3, %k
+  store i32 %q0, ptr %pb0
+  store i32 %q1, ptr %pb1
+  store i32 %q2, ptr %pb2
+  store i32 %q3, ptr %pb3
+  ret void
+}
+"""
+        groups = mem_vec.find_fusable_groups(two)
+        self.assertEqual([g["base"] for g in groups], ["%a", "%b"])
+        spans = sorted((g["start"], g["end"]) for g in groups)
+        self.assertLess(spans[0][1], spans[1][0], "spans chevauchants")
+        new, fused = mem_vec.vectorize_mem(two, certify=False)
+        self.assertEqual(fused, [("add", "%a"), ("add", "%b")])
+        self.assertEqual(new.count("load <4 x i32>"), 2)
+        defs = re.findall(r"^\s*(%[\w.$-]+)\s*=", new, re.M)
+        self.assertEqual([d for d in set(defs) if defs.count(d) > 1], [],
+                         "collision SSA : registre défini deux fois")
+        self.assertNotIn("getelementptr inbounds i32", new)
+
 
 # ─────────────────────────── Partie 3.8 : redirection v13 ─────────────────
 

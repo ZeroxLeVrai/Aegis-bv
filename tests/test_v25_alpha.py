@@ -708,10 +708,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_version_25_alpha(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "25.0.0-alpha.1")
+        self.assertEqual(aegis_bv.__version__, "25.0.0")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "25.0.0-alpha.1"', f.read())
+            self.assertIn('version = "25.0.0"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
