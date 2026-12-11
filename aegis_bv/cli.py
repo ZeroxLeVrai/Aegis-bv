@@ -557,9 +557,13 @@ def main(argv=None):
                          "en échec (diagnostic d'un rejet kernel ; équivaut "
                          "à AEGIS_KEEP_LEAN=1)")
     ap.add_argument("--strict-tcb", action="store_true",
-                    help="0.2.0 : refuse tout PROVED sans audit TCB "
-                         "(équivalent à AEGIS_STRICT_TCB=1) — garde-fou "
-                         "anti-bypass des enveloppes d'audit")
+                    help="0.2.0 : mode chaîne complète (choix documenté) — "
+                         "REFUSE tout PROVED fast-path et tout PROVED sans "
+                         "audit TCB (équivalent à AEGIS_STRICT_TCB=1). Seul, "
+                         "il implique une recherche exhaustive ; combiné à "
+                         "--fast explicite, tout PROVED fast-path est REFUSÉ "
+                         "(FAILED reason=strict_fast_path_refused, sortie 2) "
+                         "— relancer sans --fast")
     ap.add_argument("--arch", default=None,
                     choices=("x86_64_zen4", "x86_64_golden_cove",
                              "arm64_neoverse_v2", "riscv64_u74"),
@@ -709,7 +713,14 @@ def main(argv=None):
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
-                   fast=(not args.exhaustive),
+                   # --strict-tcb : la recherche complète est OBLIGATOIRE
+                   # (un PROVED fast-path ne démontre pas la chaîne
+                   # différentielle). --fast explicite + --strict-tcb est
+                   # gardé tel quel : le pipeline REFUSE alors tout PROVED
+                   # fast-path (verdict=REJECTED, reason=
+                   # strict_fast_path_refused, code de sortie 2).
+                   fast=(args.fast or (not args.exhaustive
+                                       and not args.strict_tcb)),
                    mca_cpu=getattr(args, "mca_cpu", None),
                    node_budget=plan["node_budget"],
                    smt_time_budget=plan["smt_budget"],

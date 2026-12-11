@@ -657,6 +657,80 @@ class TestSqliteLedger(GuardCase):
         self.assertTrue(tg.default_db_path().startswith(self.tmp.name))
 
 
+class TestStrictTcbRefusal(GuardCase):
+    """--strict-tcb doit pouvoir REFUSER un PROVED (review 0.2.0, bloquant 3)
+    : un fast-path (recherche Rust/SMT tronquée) et un PROVED sans audit TCB
+    sont refusés avec un motif explicite ; sans le mode strict, aucun refus."""
+
+    def setUp(self):
+        super().setUp()
+        import pipeline
+        self.pipeline = pipeline
+        self._old = os.environ.get("AEGIS_STRICT_TCB")
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._old is None:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        else:
+            os.environ["AEGIS_STRICT_TCB"] = self._old
+
+    def test_fast_path_proved_is_refused(self):
+        st = {"fast_skipped": True, "tcb_audits": 3}
+        self.assertEqual(self.pipeline._tcb_strict_refusal(st, 3),
+                         "strict_fast_path_refused")
+
+    def test_zero_audit_proved_is_refused(self):
+        st = {"fast_skipped": False}
+        self.assertEqual(self.pipeline._tcb_strict_refusal(st, 0),
+                         "strict_no_tcb_audit")
+
+    def test_full_chain_proved_is_accepted(self):
+        st = {"fast_skipped": False, "tcb_audits": 2}
+        self.assertIsNone(self.pipeline._tcb_strict_refusal(st, 2))
+
+    def test_no_strict_env_no_refusal(self):
+        os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertIsNone(
+            self.pipeline._tcb_strict_refusal({"fast_skipped": True}, 0))
+
+    def test_audit_record_pending_label_not_reject(self):
+        """Un audit non final (artefact absent) est émis PENDING — REJECT est
+        réservé aux décisions négatives définitives (bloquant 1)."""
+        import io
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            self.pipeline._tcb_record_audit(
+                "certify_ex", "aegis_x", "OK", None, ["artifact_absent"],
+                0.5, pending="PENDING")
+        line = fake.getvalue()
+        self.assertIn("audit=PENDING(artifact_absent)", line)
+        self.assertNotIn("REJECT", line)
+
+    def test_audit_record_reject_reserved_to_final_negative(self):
+        import io
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            self.pipeline._tcb_record_audit(
+                "certify_ex", "aegis_x", "OK", False, ["sorry_axiom"], 0.5)
+        line = fake.getvalue()
+        self.assertIn("audit=REJECT sorry_axiom", line)
+
+    def test_failed_result_emits_pipeline_rejected_line(self):
+        """Bloquant 2 : la ligne [TCB] pipeline est émise AUSSI sur FAILED
+        (sinon impossible de savoir si le TCB a intercepté quelque chose)."""
+        import io
+        spec = parse_spec_ir("mul:0,4")
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                         name="tcb_fail_line", width=64,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in fake.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcb_fail_line")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=", lines[0])
+
+
 class TestPipelineIntegration(GuardCase):
     def setUp(self):
         super().setUp()
@@ -703,7 +777,7 @@ class TestPipelineIntegration(GuardCase):
         cand = prog_to_lean([("shl", 0, 2, 0, 1)], [0, 1], 1, None, 64)
 
         def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
-                      nat_facts=None, proof_mode="auto"):
+                      nat_facts=None, proof_mode="auto", keep=False):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(lean_judge.build_lean(n, t, c, a, width=width) + "\n-- x\n")
             return ("OK", _lean_out(n), 0.01, None)
@@ -722,7 +796,7 @@ class TestPipelineIntegration(GuardCase):
         consts = [0, 1]
 
         def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
-                      nat_facts=None, proof_mode="auto"):
+                      nat_facts=None, proof_mode="auto", keep=False):
             code = lean_judge.build_lean(n, t, c, a, width=width)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(code)

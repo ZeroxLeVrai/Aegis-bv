@@ -87,7 +87,15 @@ One-command Colab demo:
   allowlisted axioms, and zero `sorry`; malformed IR is rejected before
   proof. A native Rust guard may accelerate validation, but disagreement
   with the Python reference disables it. Disabling the native kernel only
-  affects performance; verification is never relaxed.
+  affects performance; verification is never relaxed. Every `run_lean` /
+  `certify_ex` call prints one `[TCB]` line on stderr (`audit=OK`, `REJECT`
+  for a final negative decision, `PENDING`/`SKIP` for non-final states),
+  and the pipeline prints a `[TCB] pipeline … verdict=PROVED|REJECTED`
+  summary on both PROVED and FAILED. `--strict-tcb` (or
+  `AEGIS_STRICT_TCB=1`) refuses a PROVED with zero TCB audits, and refuses
+  a fast-path PROVED (search truncated by `--fast`): alone it implies an
+  exhaustive search; combined with an explicit `--fast`, a fast-path PROVED
+  is rejected (`FAILED`, exit code 2, reason `strict_fast_path_refused`).
 - **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
   memory cooperate through bounded budgets and a SHA-256 integrity chain,
   with a fail-closed JSON report and exit codes `0/1/2`.
