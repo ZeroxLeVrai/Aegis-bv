@@ -136,6 +136,17 @@ class TestInstructionSelection(Base):
                             "arm64_neoverse_v2", use_native=False)
             self.assertIn(mn, r["asm"])
 
+    def test_arm_generic_lut3_not_preserves_source_registers(self):
+        import re
+        r = ut.evaluate([("lut3", 0, 1, 2, 0x1E)], [0, 1], 2, 128,
+                        "arm64_neoverse_v2", use_native=False)
+        not_ops = re.findall(r"^not (\w+)\.16b, (\w+)\.16b$",
+                             r["asm"], re.MULTILINE)
+        self.assertTrue(not_ops)
+        destinations = {dst for dst, _ in not_ops}
+        sources = {src for _, src in not_ops}
+        self.assertFalse(destinations & sources)
+
     def test_zero_idiom(self):
         r = ut.evaluate([("xor", 0, 0, 0, 0)], [0, 1], 1, 64,
                         "x86_64_zen4", use_native=False)
@@ -194,6 +205,15 @@ class TestParityNative(Base):
     @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")
     def test_native_compiles(self):
         self.assertTrue(ut.native_available())
+
+    @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")
+    def test_arm_generic_lut3_native_parity(self):
+        prog, consts, n, width = [("lut3", 0, 1, 2, 0x1E)], [0, 1], 2, 128
+        ref = ut._analyse(prog, consts, n, width, "arm64_neoverse_v2")
+        got = ut.evaluate(prog, consts, n, width, "arm64_neoverse_v2")
+        self.assertTrue(got["ok"], got.get("codes"))
+        for key in ("asm_sha256", "cycles", "uops", "max_regs"):
+            self.assertEqual(got[key], ref[key], key)
 
     @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")
     def test_parity_all_widths_all_arches(self):

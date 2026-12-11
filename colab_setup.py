@@ -27,7 +27,7 @@ DEMOS = [
     ("mul73", ["--spec", "mul:0,4", "--consts", "0,1,3,73", "--max-cost", "4", "--smt-instrs", "4"]),
     ("mul45", ["--spec", "mul:0,6", "--consts", "0,1,2,3,5,45", "--max-cost", "4", "--smt-instrs", "4"]),
     ("isolate", ["--expr", "(x ^ (x & (x - 1)))", "--arity", "1", "--max-cost", "3", "--smt-instrs", "3"]),
-    ("avg_floor", ["--expr", "((x & y) + ((x ^ y) >> 1))", "--arity", "2", "--max-cost", "4", "--smt-instrs", "4"]),
+    ("udiv3", ["--spec", "udiv:0,3", "--consts", "0,1,3", "--max-cost", "10"]),
 ]
 
 

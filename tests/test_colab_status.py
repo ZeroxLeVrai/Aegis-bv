@@ -77,6 +77,12 @@ class TestVersionChecks(unittest.TestCase):
 
 
 class TestRunDemoStatuses(unittest.TestCase):
+    def test_fourth_demo_is_certifiable_udiv3(self):
+        name, args = colab_setup.DEMOS[3]
+        self.assertEqual(name, "udiv3")
+        self.assertIn("--spec", args)
+        self.assertIn("udiv:0,3", args)
+
     def _run_demo(self, tmp, status, code):
         with open(os.path.join(tmp, "demo.json"), "w") as f:
             json.dump({"result": {"status": status}}, f)

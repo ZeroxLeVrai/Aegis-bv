@@ -79,8 +79,7 @@ def reassemble(slices, orig_consts, orig_n_inputs):
     orig_n_base = orig_n_inputs + len(orig_consts)
     # 2) map original → nouveau (base = identité)
     gmap = {r: r for r in range(orig_n_base)}
-    for k in range(len(orig_consts), len(consts)):
-        pass  # nouvelles constantes : accessibles via n_base, pas d'original
+    # Les nouvelles constantes sont accessibles via n_base, sans registre original.
     prog = []
     for s in slices:
         li = s["inputs"]

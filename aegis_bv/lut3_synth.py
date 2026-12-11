@@ -16,7 +16,7 @@ du pipeline re-vérifient tout (règle 2).
 import random
 from itertools import combinations
 
-from ir import ir_eval, prog_cost, SELECT, SHIFTS
+from ir import ir_eval, prog_cost, SELECT, SHIFTS, shift_amt
 from ops_ext import EXT_ARITY
 
 
@@ -36,7 +36,9 @@ def _eval_at(prog, consts, n_inputs, vals, width):
     for inst in prog:
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
         if op in SHIFTS or op == "vshl32":
-            amt = consts[r2 - n_inputs] & (31 if op == "vshl32" else width - 1)
+            if not n_inputs <= r2 < n_inputs + len(consts):
+                raise ValueError("shift amount register must reference a constant")
+            amt = shift_amt(inst, consts, n_inputs, width)
             regs.append(ir_eval(op, regs[r1], amt, 0, width))
         else:
             regs.append(ir_eval(op, regs[r1], regs[r2], regs[r3], width,
