@@ -403,6 +403,25 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
         elif op == "lshr":
             s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
             out = [a[t] >> s for t in rng]
+        elif op == "ashr":
+            # Miroir exact de ir_eval : (a - bit_de_signe<<width) >> s, masqué.
+            s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
+            hw = width - 1
+            out = [((a[t] - ((a[t] >> hw) << width)) >> s) & m for t in rng]
+        elif op == "rotl":
+            s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
+            if s == 0:
+                out = [a[t] & m for t in rng]
+            else:
+                inv = width - s
+                out = [((a[t] << s) | (a[t] >> inv)) & m for t in rng]
+        elif op == "rotr":
+            s = shift_amt(inst, consts, n_inputs, width) & (width - 1)
+            if s == 0:
+                out = [a[t] & m for t in rng]
+            else:
+                inv = width - s
+                out = [((a[t] >> s) | (a[t] << inv)) & m for t in rng]
         elif op == "icmpeq":
             out = [1 if a[t] == b[t] else 0 for t in rng]
         elif op == "icmpult":

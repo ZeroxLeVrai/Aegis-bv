@@ -556,6 +556,10 @@ def main(argv=None):
                     help="P2.3 : conserve les fichiers .lean générés même "
                          "en échec (diagnostic d'un rejet kernel ; équivaut "
                          "à AEGIS_KEEP_LEAN=1)")
+    ap.add_argument("--strict-tcb", action="store_true",
+                    help="0.2.0 : refuse tout PROVED sans audit TCB "
+                         "(équivalent à AEGIS_STRICT_TCB=1) — garde-fou "
+                         "anti-bypass des enveloppes d'audit")
     ap.add_argument("--arch", default=None,
                     choices=("x86_64_zen4", "x86_64_golden_cove",
                              "arm64_neoverse_v2", "riscv64_u74"),
@@ -583,6 +587,8 @@ def main(argv=None):
         _set_lang(args.lang)
     if args.keep_lean_files:
         os.environ["AEGIS_KEEP_LEAN"] = "1"
+    if args.strict_tcb:
+        os.environ["AEGIS_STRICT_TCB"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
     # Ω v26 : orchestrateur méta-cognitif — mode dédié, sortie immédiate.
