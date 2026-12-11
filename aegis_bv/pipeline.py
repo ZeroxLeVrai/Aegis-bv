@@ -351,11 +351,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     dem = demanded
     if dem == "auto":
-        dem = prog_demanded_bits(spec_prog, consts, n_inputs, width)
+        # Fail-soft : demanded-bits est une OPTIMISATION de recherche — un
+        # calcul impossible retombe sur None (masque complet), jamais un crash.
+        try:
+            dem = prog_demanded_bits(spec_prog, consts, n_inputs, width)
+        except Exception:
+            dem = None
         if dem == MASK:
             dem = None
-        else:
+        elif dem is not None:
             log(f"demanded-bits auto : 0x{dem:x}")
+        else:
+            log("demanded-bits auto : indisponible (masque complet)")
     elif isinstance(dem, int):
         dem &= MASK
 
@@ -368,17 +375,27 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
         # reliquat du budget global (jamais de dépassement).
-        return engine.run_engine(
-            spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
-            node_budget=node_budget,
-            retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
-            timeout=engine_timeout, demanded=dem, threads=engine_threads,
-            seen_bits=seen_bits, width=width)
+        # Fail-soft (review « marche parfois ») : une exception du moteur
+        # (compilation rustc, OSError…) ne doit JAMAIS tuer le run — l'étage
+        # est un GÉNÉRATEUR de candidats, les oracles revalident tout ; on
+        # perd au pire une optimisation, jamais une preuve.
+        try:
+            return engine.run_engine(
+                spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
+                node_budget=node_budget,
+                retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
+                timeout=engine_timeout, demanded=dem, threads=engine_threads,
+                seen_bits=seen_bits, width=width)
+        except Exception as exc:
+            return (None, 0, "CRASH:" + type(exc).__name__)
 
     def smt_job(cap, budget):
         # V24.1 : fail-soft — Bitwuzla absent (module non installé) n'est pas
         # une erreur du pipeline : l'étage est simplement indisponible. Aucun
         # candidat n'en sort, aucune preuve n'est affaiblie.
+        # Fail-soft étendu (review « marche parfois ») : tout crash Bitwuzla
+        # (OSError, segfault du binaire, watch-dog) écarte l'étage — jamais
+        # un traceback Python à la place d'un statut honnête.
         try:
             return synthesize_with_consts(
                 spec_prog, consts, n_inputs, max_instrs=cap, time_budget=budget,
@@ -386,6 +403,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 width=width, sketch_prefix=sketch, demanded=dem)
         except ImportError:
             return (None, None, 0, "NO_SMT")
+        except Exception as exc:
+            return (None, None, 0, "CRASH:" + type(exc).__name__)
 
     def take_rust(res):
         prog_r, cost_r, rust_status = res
@@ -415,25 +434,43 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     do_rust = rust_ok and rust_cap >= 1
     do_smt = smt_cap >= 1
 
+    # Fail-soft compilation (review « marche parfois ») : un échec rustc
+    # (OOM, disque, concurrence) écarte l'étage Rust — jamais un traceback.
+    def _compile_engine_soft():
+        try:
+            engine.compile_engine()
+            return True
+        except Exception as exc:
+            log(f"étage rust : compilation impossible "
+                f"({type(exc).__name__}) — étage écarté")
+            return False
+
+    raced = False
     if do_rust and do_smt and race:
         # ── A7 : course parallèle Rust ∥ Bitwuzla ──
-        engine.compile_engine()
-        log("course parallèle : Rust ∥ Bitwuzla")
-        # Un candidat déjà connu (e-graph/constmul) sera certifié quoi qu'il
-        # arrive : la course SMT ne cherche qu'à le BATTRE → budget bonus,
-        # aligné sur le chemin séquentiel (jamais de preuve affaiblie).
-        smt_budget = (smt_time_budget if best_known is None
-                      else min(smt_time_budget, smt_bonus_s))
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            fr = ex.submit(rust_job)
-            fs = ex.submit(smt_job, smt_cap, smt_budget)
-            take_rust(fr.result())
-            take_smt(fs.result())
-    else:
+        if _compile_engine_soft():
+            raced = True
+            log("course parallèle : Rust ∥ Bitwuzla")
+            # Un candidat déjà connu (e-graph/constmul) sera certifié quoi
+            # qu'il arrive : la course SMT ne cherche qu'à le BATTRE →
+            # budget bonus, aligné sur le chemin séquentiel (jamais de
+            # preuve affaiblie).
+            smt_budget = (smt_time_budget if best_known is None
+                          else min(smt_time_budget, smt_bonus_s))
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fr = ex.submit(rust_job)
+                fs = ex.submit(smt_job, smt_cap, smt_budget)
+                take_rust(fr.result())
+                take_smt(fs.result())
+        else:
+            do_rust = False
+    if not raced:
         if do_rust:
-            engine.compile_engine()
-            take_rust(rust_job())
+            if _compile_engine_soft():
+                take_rust(rust_job())
+            else:
+                do_rust = False
         elif not rust_ok:
             log(f"étage rust : ignoré (width={width} — chemin e-graph + SMT)")
         if do_smt:
@@ -543,9 +580,19 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     ok = False
         else:
             for _ in range(MAX_CEX_ITER):
-                ok, cex = verify_candidate(
-                    cand, cconsts, spec_prog, consts, n_inputs, cur_cexs,
-                    width, timeout_s=min(smt_time_budget, 20))
+                # Fail-soft oracle (review « marche parfois ») : un crash
+                # Bitwuzla pendant la vérification écarte ce CANDIDAT
+                # (statuts au pire plus bas — jamais de preuve affaiblie :
+                # un candidat non vérifié n'est simplement pas prouvé).
+                try:
+                    ok, cex = verify_candidate(
+                        cand, cconsts, spec_prog, consts, n_inputs, cur_cexs,
+                        width, timeout_s=min(smt_time_budget, 20))
+                except Exception as exc:
+                    ok = False
+                    log(f"oracle 1+2 : exception ({type(exc).__name__}) "
+                        f"— candidat écarté")
+                    break
                 if ok:
                     break
                 if cex is None or cex in cur_cexs:

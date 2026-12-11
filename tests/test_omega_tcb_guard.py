@@ -657,6 +657,92 @@ class TestSqliteLedger(GuardCase):
         self.assertTrue(tg.default_db_path().startswith(self.tmp.name))
 
 
+class TestStageFailSoft(GuardCase):
+    """Fail-soft des étages GÉNÉRATEURS (review « marche parfois ») : un
+    crash moteur Rust, Bitwuzla ou demanded-bits ne doit JAMAIS propager
+    d'exception — statut honnête à la place. Les étages juges (diff_check,
+    Lean, audits TCB) restent stricts : écarter un candidat ne peut que
+    BAISSER un statut, jamais produire un PROVED non mérité."""
+
+    def setUp(self):
+        super().setUp()
+        import pipeline
+        self.pipeline = pipeline
+
+    def test_engine_crash_is_fail_soft(self):
+        import contextlib
+        import io
+        import engine
+        spec = parse_spec_ir("add:0,1")
+        out = io.StringIO()
+        with mock.patch.object(engine, "compile_engine", return_value=None), \
+                mock.patch.object(engine, "run_engine",
+                                  side_effect=RuntimeError("boom moteur")), \
+                contextlib.redirect_stdout(out), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1], 1, name="tsofteng",
+                                         max_cost=3, width=64, race=False,
+                                         use_cache=False, verbose=True)
+        self.assertEqual(res["status"], "FAILED")
+        self.assertIn("CRASH:RuntimeError", out.getvalue())
+
+    def test_smt_crash_is_fail_soft(self):
+        import io
+        spec = parse_spec_ir("add:0,1")
+        with mock.patch.object(self.pipeline, "synthesize_with_consts",
+                               side_effect=ValueError("bitwuzla boom")), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1], 1, name="tsoftsmt",
+                                         max_cost=3, width=64, race=False,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "FAILED")
+
+    def test_oracle_crash_rejects_candidate_without_crashing(self):
+        import contextlib
+        import io
+        import lean_judge
+        out = io.StringIO()
+        spec = parse_spec_ir("mul:0,4")
+        with mock.patch.object(lean_judge, "run_lean",
+                               side_effect=AssertionError("ne doit pas "
+                                                          "être appelé")), \
+                mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                  side_effect=RuntimeError("bitwuzla crash")), \
+                contextlib.redirect_stdout(out), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                         name="tsoftoracle", max_cost=12,
+                                         width=64, fast=True, use_cache=False,
+                                         verbose=True)
+        self.assertEqual(res["status"], "FAILED")
+        self.assertIn("oracle 1+2 : exception (RuntimeError)", out.getvalue())
+        self.assertIn("verdict=REJECTED", err.getvalue())
+
+    def test_demanded_bits_crash_falls_back_to_full_mask(self):
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+
+        def fake_lean(code, path, arity=1, keep=False, timeout=300):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(code)
+            return ("OK", "'tsoftdem' depends on axioms: "
+                          "[propext, Classical.choice, Quot.sound]\n", 0.01)
+
+        with mock.patch.object(self.pipeline, "prog_demanded_bits",
+                               side_effect=RuntimeError("dem boom")), \
+                mock.patch.object(lean_judge, "run_lean",
+                                  side_effect=fake_lean), \
+                mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                  return_value=("UNSAT", None)), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                         name="tsoftdem", max_cost=12,
+                                         width=64, demanded="auto", fast=True,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "PROVED")
+
+
 class TestStrictTcbRefusal(GuardCase):
     """--strict-tcb doit pouvoir REFUSER un PROVED (review 0.2.0, bloquant 3)
     : un fast-path (recherche Rust/SMT tronquée) et un PROVED sans audit TCB
