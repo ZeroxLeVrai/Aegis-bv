@@ -100,6 +100,13 @@ One-command Colab demo:
   a fast-path PROVED (search truncated by `--fast`): alone it implies an
   exhaustive search; combined with an explicit `--fast`, a fast-path PROVED
   is rejected (`FAILED`, exit code 2, reason `strict_fast_path_refused`).
+  Strict mode applies to both fresh proofs and cache hits: a cache entry
+  produced under a truncated (fast) search — or of unknown production mode,
+  for entries written before this field existed — is refused under strict
+  mode (`--fresh-cache` rebuilds it exhaustively). Cache entries now record
+  the producing search mode: an exhaustively produced hit is reported as
+  `CACHED_EXHAUSTIVE`, and every cache hit prints a
+  `[TCB] pipeline … verdict=CACHED|CACHED_EXHAUSTIVE` line.
 - **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
   memory cooperate through bounded budgets and a SHA-256 integrity chain,
   with a fail-closed JSON report and exit codes `0/1/2`.

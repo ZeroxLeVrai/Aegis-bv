@@ -108,13 +108,18 @@ def _invalidate(fp):
 
 
 def build_entry(name, spec_prog, spec_consts, cand_prog, cand_consts, n_inputs,
-                lean_code, cost=None, width=64):
+                lean_code, cost=None, width=64, search_mode=None):
     import hashlib
     return {"name": name, "prog": [list(p) for p in cand_prog], "consts": list(cand_consts),
             "cost": cost if cost is not None else prog_cost(cand_prog), "lean": lean_code,
             "lean_sha": hashlib.sha256(lean_code.encode()).hexdigest(),
             "ir_semantics_version": IR_SEMANTICS_VERSION, "cost_model_version": COST_MODEL_VERSION,
             "proof_status": "LEAN_OK", "n_inputs": n_inputs, "width": width,
+            # Mode de RECHERCHE du run producteur ("fast"/"exhaustive") —
+            # None pour les entrées antérieures à ce champ. Un cache hit sans
+            # cette information est un angle mort en mode strict (review :
+            # un PROVED fast-path servi du cache passerait sans audit).
+            "search_mode": search_mode,
             "spec_prog": [list(p) for p in spec_prog], "spec_consts": list(spec_consts)}
 
 

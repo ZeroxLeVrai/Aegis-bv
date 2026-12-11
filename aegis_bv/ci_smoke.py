@@ -60,7 +60,7 @@ def main():
     for name, spec_text, consts, arity, res in pendings:
         if res["status"] == "CANDIDATE":
             entries.append((name, res["targ_lean"], res["cand_lean"], arity))
-        elif res["status"] == "CACHED":
+        elif res["status"] in ("CACHED", "CACHED_EXHAUSTIVE"):
             entry = cache._load().get(cache.fingerprint(parse_spec_ir(spec_text), consts, arity))
             if entry is not None:
                 entries.append((name, prog_to_lean(parse_spec_ir(spec_text), consts, arity),
@@ -75,7 +75,7 @@ def main():
                 print(f"    ✗ {name} : {str(info)[:300]}")
     if suite_status == "PARTIAL":
         for (name, spec_text, consts, arity, res) in pendings:
-            if batch.get(name, (None,))[0] == "OK" or res["status"] not in ("CANDIDATE", "CACHED"):
+            if batch.get(name, (None,))[0] == "OK" or res["status"] not in ("CANDIDATE", "CACHED", "CACHED_EXHAUSTIVE"):
                 continue
             spec = parse_spec_ir(spec_text)
             cfg = LeanConfig(use_slt=False, use_sshr=False)

@@ -208,7 +208,43 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if entry is not None:
             log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en "
                 f"{entry.get('replay_s', '?')}s")
-            return {"status": "CACHED", "cost": entry["cost"],
+            # C1/C2 (review cache×strict) : un cache hit n'est PAS un angle
+            # mort. La garde stricte s'applique AUSSI ici — un PROVED
+            # fast-path servi du cache est refusé comme un PROVED fast-path
+            # frais — et la ligne [TCB] pipeline est émise, sinon il est
+            # impossible de savoir si la garde a tourné ou été sautée.
+            # `search_mode` (écrit depuis ce fix) distingue une entrée
+            # produite en recherche exhaustive (CACHED_EXHAUSTIVE) d'une
+            # entrée fast ; les entrées antérieures n'ont pas ce champ
+            # (mode inconnu → refusées en strict, CACHED sinon + mention).
+            entry_mode = entry.get("search_mode")
+            stage_stats["fast_skipped"] = bool(fast) or entry_mode == "fast"
+            stage_stats["diff_status"] = "CACHED"
+            stage_stats["lean_status"] = "OK"
+            tcb_audits = _tcb_audit_count - tcb_audits0
+            stage_stats["tcb_audits"] = tcb_audits
+            _strict_reason = _tcb_strict_refusal(stage_stats, tcb_audits)
+            if _strict_reason is None and \
+                    os.environ.get("AEGIS_STRICT_TCB") == "1" and \
+                    entry_mode not in ("fast", "exhaustive"):
+                # Entrée sans search_mode (antérieure au champ) : le mode
+                # qui a produit la preuve est inconnu — un strict ne peut
+                # pas démontrer la chaîne complète, donc il refuse.
+                _strict_reason = "strict_cache_mode_unknown"
+            if _strict_reason is not None:
+                stage_stats["strict_refused"] = True
+                return fail("AEGIS_STRICT_TCB : CACHED refusé ("
+                            + _strict_reason + ") — supprimer le cache "
+                            "(--fresh-cache) ou relancer sans --fast")
+            import sys as _sys
+            _sys.stderr.write(
+                f"[TCB] pipeline {name} | diff=CACHED rust=CACHED bz=CACHED "
+                f"lean=OK(cached,mode={entry_mode or 'unknown'}) "
+                f"| audits={tcb_audits} "
+                f"| verdict={'CACHED_EXHAUSTIVE' if entry_mode == 'exhaustive' else 'CACHED'} "
+                f"| t={round(time.time() - t0, 1)}s\n")
+            return {"status": "CACHED_EXHAUSTIVE" if entry_mode == "exhaustive"
+                    else "CACHED", "cost": entry["cost"],
                     "spec_cost": spec_cost, "stage": "cache",
                     "prog": [tuple(p) for p in entry["prog"]],
                     "consts": entry["consts"], "lean": entry["lean"],
@@ -643,7 +679,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if use_cache:
         cache_mod.store(fp, cache_mod.build_entry(
             name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
-            best["lean"], cost=best["cost"], width=width))
+            best["lean"], cost=best["cost"], width=width,
+            search_mode="fast" if fast else "exhaustive"))
     # Apprentissage : UNIQUEMENT après preuve OK — ne casse jamais la preuve.
     try:
         record_rule(name, spec_prog, consts, best["prog"], best["consts"],

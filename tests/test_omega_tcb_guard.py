@@ -695,6 +695,123 @@ class TestStrictTcbRefusal(GuardCase):
         self.assertIsNone(
             self.pipeline._tcb_strict_refusal({"fast_skipped": True}, 0))
 
+    def _fake_lean(self, code, path, arity=1, keep=False, timeout=300):
+        import lean_judge
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(code)
+        th = [l for l in code.splitlines() if l.startswith("theorem")]
+        name = th[-1].split()[1].rstrip("(") if th else "unknown"
+        return ("OK", f"'{name}' depends on axioms: "
+                      "[propext, Classical.choice, Quot.sound]\n", 0.05)
+
+    def _warm_cache(self, name="tcachewarm"):
+        """Premier run (fast, Lean+Bitwuzla simulés) : PROVED + cache écrit.
+        Le strict est neutralisé pendant la CHAUFFE (le setUp de la classe
+        le pose) — seul le run testé doit subir la garde."""
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+        strict_saved = os.environ.pop("AEGIS_STRICT_TCB", None)
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                      return_value=("UNSAT", None)), \
+                    mock.patch("sys.stderr", new=io.StringIO()):
+                first = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                               name=name, max_cost=12,
+                                               width=64, fast=True,
+                                               use_cache=True, verbose=False)
+        finally:
+            if strict_saved is not None:
+                os.environ["AEGIS_STRICT_TCB"] = strict_saved
+        self.assertEqual(first["status"], "PROVED")
+        return spec
+
+    def test_cache_hit_with_fast_strict_is_refused(self):
+        """T1 (review cache×strict) : cache chaud + --fast --strict-tcb ⇒
+        REJECTED strict_fast_path_refused — le cache ne court-circuite
+        JAMAIS la garde stricte (le trou fail-open constaté en démo)."""
+        import io
+        import lean_judge
+        spec = self._warm_cache()
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachewarm", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachewarm")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=strict_fast_path_refused)",
+                      lines[0])
+
+    def test_cache_hit_without_strict_is_cached_with_tcb_line(self):
+        """T2 : cache chaud SANS strict ⇒ CACHED (exit 0 côté CLI) et la
+        ligne [TCB] pipeline est PRÉSENTE (sinon on ne sait pas si la garde
+        a tourné)."""
+        import io
+        import lean_judge
+        spec = self._warm_cache()
+        strict_saved = os.environ.pop("AEGIS_STRICT_TCB", None)
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachewarm", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            if strict_saved is not None:
+                os.environ["AEGIS_STRICT_TCB"] = strict_saved
+        self.assertIn(res["status"], ("CACHED", "CACHED_EXHAUSTIVE"))
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachewarm")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=CACHED", lines[0])
+
+    def test_cold_cache_fast_strict_is_refused(self):
+        """T3 : cache FROID + --fast --strict-tcb ⇒ le PROVED fast-path est
+        refusé à la jonction PROVED (garde existante, non cache)."""
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                      return_value=("UNSAT", None)), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachecold", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachecold")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=strict_fast_path_refused)",
+                      lines[0])
+
     def test_audit_record_pending_label_not_reject(self):
         """Un audit non final (artefact absent) est émis PENDING — REJECT est
         réservé aux décisions négatives définitives (bloquant 1)."""
