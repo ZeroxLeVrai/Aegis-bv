@@ -572,7 +572,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Omega v26 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.2.0a0 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -598,7 +598,7 @@ def main(argv=None):
         os.environ["AEGIS_STRICT_TCB"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
-    # Ω v26 : orchestrateur méta-cognitif — mode dédié, sortie immédiate.
+    # Ω 0.2.0a0 : orchestrateur méta-cognitif — mode dédié, sortie immédiate.
     if args.omega_brain:
         try:
             with open(args.omega_brain, "r", encoding="utf-8") as handle:

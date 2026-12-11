@@ -44,4 +44,5 @@ packages = ["aegis_bv", "v13"]
 py-modules = ["menu", "colab_setup", "boot", "app"]
 
 [tool.setuptools.package-data]
-aegis_bv = ["engine.rs", "README.md"]
+aegis_bv = ["engine.rs", "README.md", "tcb_guard_kernel.rs",
+            "uarch_twin_kernel.rs"]

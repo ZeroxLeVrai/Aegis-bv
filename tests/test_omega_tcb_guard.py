@@ -870,6 +870,29 @@ class TestStrictTcbRefusal(GuardCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("verdict=CACHED", lines[0])
 
+    def test_exhaustive_run_ignores_fast_cache_and_replaces_it(self):
+        import io
+        import lean_judge
+        spec = self._warm_cache(name="tcacheexhaustive")
+        os.environ.pop("AEGIS_STRICT_TCB", None)
+        with mock.patch.object(lean_judge, "run_lean",
+                               side_effect=self._fake_lean), \
+                mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                  side_effect=self._fake_lean), \
+                mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                  return_value=("UNSAT", None)), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            result = self.pipeline.optimize(
+                spec, [0, 1, 2, 5, 7, 9], 1, name="tcacheexhaustive",
+                max_cost=12, width=64, fast=False, use_cache=True,
+                verbose=False)
+            cached = self.pipeline.optimize(
+                spec, [0, 1, 2, 5, 7, 9], 1, name="tcacheexhaustive",
+                max_cost=12, width=64, fast=False, use_cache=True,
+                verbose=False)
+        self.assertEqual(result["status"], "PROVED")
+        self.assertEqual(cached["status"], "CACHED_EXHAUSTIVE")
+
     def test_cold_cache_fast_strict_is_refused(self):
         """T3 : cache FROID + --fast --strict-tcb ⇒ le PROVED fast-path est
         refusé à la jonction PROVED (garde existante, non cache)."""

@@ -170,14 +170,11 @@ def _aux_thms(name, sig, width, arity, cand_nat):
     for i, (var, mul, div) in enumerate(_auto_strip_terms(cand_nat)):
         if arity == 2 and var == "y":
             aux_sig = f"{sig} (hlt : y.toNat < 2 ^ {width})"
-            call = f"{name}_hst{i}_aux y hlt2"
         else:
             aux_sig = f"{sig} (hlt : x.toNat < 2 ^ {width})"
-            call = f"{name}_hst{i}_aux x hlt"
         t = f"({var}.toNat * {mul} / {div})"
         out.append(f"theorem {name}_hst{i}_aux {aux_sig} :\n"
                    f"    {t} % {div} = {t} := by omega\n")
-        del call
     return "\n".join(out)
 
 

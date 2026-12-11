@@ -438,9 +438,6 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
         elif op in EXT_OPS:
             c, imm = regs[r3], inst[4]
             out = [ext_eval(op, a[t], b[t], c[t], imm, width) for t in rng]
-        elif op == SELECT:
-            c = regs[r3]
-            out = [ir_eval(op, a[t], b[t], c[t], width) for t in rng]
         else:
             out = [ir_eval(op, a[t], b[t], 0, width) for t in rng]
         regs.append(out)

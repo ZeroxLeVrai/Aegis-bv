@@ -192,7 +192,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
             return fail(f"opération {p[0]} invalide à width={width}")
-    # Ω v26 — intégrité de l'IR spec (fail-closed, après le garde SIMD pour
+    # Ω 0.2.0a0 — intégrité de l'IR spec (fail-closed, après le garde SIMD pour
     # conserver le diagnostic existant sur les ops SIMD hors largeur).
     _tcb_spec = tcb_guard.validate_ir(spec_prog, consts, n_inputs, width)
     stage_stats["tcb_ir_spec"] = _tcb_spec
@@ -205,6 +205,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if use_cache:
         entry = cache_mod.lookup(fp, name, spec_prog, consts, n_inputs, lean_verify,
                                  width=width)
+        if entry is not None and not fast and \
+                entry.get("search_mode") != "exhaustive":
+            entry = None
         if entry is not None:
             log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en "
                 f"{entry.get('replay_s', '?')}s")
@@ -513,7 +516,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         def cand_key(x):
             return x[3]
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
-        # Ω v26 — intégrité TCB du candidat : un IR malformé n'atteint
+        # Ω 0.2.0a0 — intégrité TCB du candidat : un IR malformé n'atteint
         # jamais le juge (fail-closed, le candidat est simplement écarté).
         _tcb_cand = tcb_guard.validate_ir(cand, cconsts, n_inputs, width)
         if not _tcb_cand["ok"]:
@@ -800,7 +803,7 @@ def optimize_expr(spec_text, consts, n_inputs, name="opt", **kw):
 
 
 # =====================================================================
-# Intégration Omega v26 — orchestrateur méta-cognitif (fail-closed).
+# Intégration Omega 0.2.0a0 — orchestrateur méta-cognitif (fail-closed).
 # La glue d'adaptation vit ici, pas dans le cœur. Le juge reste la seule
 # source de verdict ; l'adaptateur copie les champs, il n'invente rien.
 # =====================================================================

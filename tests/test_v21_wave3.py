@@ -21,6 +21,7 @@ from ops_ext import (lut3_eval, pmaddwd_eval, vpmovmskb_eval,  # noqa: E402
 import emit_simd  # noqa: E402
 import optimal  # noqa: E402
 import llvm_flags  # noqa: E402
+import lut3_synth  # noqa: E402
 
 HAVE_LEAN = shutil.which("lean") is not None
 try:
@@ -31,6 +32,10 @@ except Exception:
 
 
 class TestExtSemantics(unittest.TestCase):
+    def test_lut3_synth_rejects_nonconstant_shift_register(self):
+        with self.assertRaises(ValueError):
+            lut3_synth._eval_at([("shl", 0, 0, 0, 0)], [], 1, [1], 64)
+
     def test_lut3_matches_minterm_reference(self):
         rng = random.Random(7)
         for imm in (0x00, 0xFF, 0xF0, 0xCC, 0xAA, 0x96, 0x69, 0x1E):
