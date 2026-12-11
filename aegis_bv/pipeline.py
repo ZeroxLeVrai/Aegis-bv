@@ -114,6 +114,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     spec_cost = prog_cost(spec_prog)
     spec_latency = prog_latency(spec_prog, consts, n_inputs, width)
     fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
+    # Observabilité TCB : référence du compteur d'audits à l'entrée —
+    # un PROVED sorti avec 0 audit depuis t0 serait un bypass (impossible
+    # par construction fail-closed, mais on le rend vérifiable, pas cru).
+    tcb_audits0 = _tcb_audit_count
 
     # V22.2 : suivi des étages pour le diagnostiqueur d'échec (diagnose.py).
     # Aucun effet sur la recherche : simple observation, consommée par
@@ -326,6 +330,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if prog_s is not None and cost_s < spec_cost:
             log(f"étage bitwuzla : coût {cost_s}")
             candidates.append(("bitwuzla", prog_s, consts_s, cost_s))
+        elif prog_s is not None:
+            # FOUND mais non strictement meilleur : ce n'est ni un bug ni une
+            # « recherche incomplète » — le candidat ne bat pas la spec.
+            # Sans cette ligne, FOUND+FAILED était illisible (avg_floor).
+            log(f"étage bitwuzla : candidat trouvé à coût {cost_s} "
+                f"(spec : {spec_cost}) — non strictement meilleur, non retenu")
         elif verbose and smt_status != "NO_CANDIDATE":
             log(f"étage bitwuzla : recherche incomplète ({smt_status})")
 
@@ -548,6 +558,25 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if best is None:
         return fail()
 
+    # ── Observabilité TCB (verdict pipeline ≠ verdict TCB) ────────────────
+    # Résumé honnête des oracles réellement sollicités : diff/rust/bz
+    # SKIPPED signifie « fast-path légitime, prouvé par Lean seul » — écrit,
+    # pas implicite. Un PROVED avec 0 audit TCB depuis t0 est un bypass :
+    # refusé en mode strict (AEGIS_STRICT_TCB=1 / --strict-tcb).
+    tcb_audits = _tcb_audit_count - tcb_audits0
+    stage_stats["tcb_audits"] = tcb_audits
+    if os.environ.get("AEGIS_STRICT_TCB") == "1" and tcb_audits == 0:
+        return fail("AEGIS_STRICT_TCB : PROVED sans aucun audit TCB (bypass)")
+    import sys as _sys
+    _sys.stderr.write(
+        f"[TCB] pipeline {name} | "
+        f"diff={'SKIPPED(fast)' if stage_stats.get('fast_skipped') else 'OK'} "
+        f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
+        f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
+        f"lean={stage_stats.get('lean_status') or 'OK'} "
+        f"| audits={tcb_audits} | verdict=PROVED "
+        f"| t={round(time.time() - t0, 1)}s\n")
+
     if lean == "defer":
         return {"status": "CANDIDATE", "cost": best["cost"],
                 "spec_cost": spec_cost, "stage": best["stage"],
@@ -651,6 +680,28 @@ _tcb_orig_run_lean = run_lean
 _tcb_orig_certify_ex = certify_ex
 _tcb_hooks_installed = False
 _OMEGA_PROOF_DIR = None
+# Contrat d'observabilité TCB : compteur + dernier audit. Sans trace par
+# invocation, trois états produisent le même « PROVED » externe —
+# (1) TCB exécuté, oracles OK ; (2) fallback silencieux ; (3) bypass.
+# Une garantie non observable n'est pas une garantie : chaque appel
+# run_lean/certify_ex écrit UNE ligne [TCB] sur stderr (jamais stdout :
+# le protocole CLI et les parseurs de tests y restent seuls).
+_tcb_audit_count = 0
+_tcb_last_audit = None
+
+
+def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt):
+    global _tcb_audit_count, _tcb_last_audit
+    _tcb_audit_count += 1
+    _tcb_last_audit = {"kind": kind, "name": name, "lean_status": lean_status,
+                       "audit_ok": audit_ok, "codes": list(codes or []),
+                       "seconds": round(dt, 3)}
+    label = ("OK" if audit_ok is True
+             else "REJECT " + ",".join(codes or []) if audit_ok is False
+             else f"SKIP(lean={lean_status})")
+    import sys as _sys
+    _sys.stderr.write(f"[TCB] {kind} {name} | lean={lean_status} "
+                      f"| audit={label} | t={dt:.3f}s\n")
 
 
 def _tcb_ledger():
@@ -683,6 +734,11 @@ def _tcb_audit_run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         if not verdict["ok"]:
             status = "FAIL"
             info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
+        _tcb_record_audit("run_lean", os.path.basename(path), "OK",
+                          verdict["ok"], verdict["codes"], dt)
+    else:
+        _tcb_record_audit("run_lean", os.path.basename(path), status,
+                          None, [], dt)
     if not keep_eff:
         try:
             if os.path.exists(path):
@@ -713,6 +769,10 @@ def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
         if not verdict["ok"]:
             status = "FAIL"
             info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
+        _tcb_record_audit("certify_ex", name, "OK",
+                          verdict["ok"], verdict["codes"], dt)
+    else:
+        _tcb_record_audit("certify_ex", name, status, None, [], dt)
     return status, info, dt, mode
 
 
