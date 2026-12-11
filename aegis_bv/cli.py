@@ -299,7 +299,7 @@ def _run_scan(args):
                             b["n_inputs"]))
             sources[name] = (b["prog"], b["consts"], res["prog"],
                              res["consts"], b["n_inputs"])
-        elif res["status"] == "CACHED":
+        elif res["status"] in ("CACHED", "CACHED_EXHAUSTIVE"):
             fp = cache_mod.fingerprint(b["prog"], b["consts"], b["n_inputs"])
             entry = cache_mod._load().get(fp)
             if entry is not None:
@@ -557,9 +557,16 @@ def main(argv=None):
                          "en échec (diagnostic d'un rejet kernel ; équivaut "
                          "à AEGIS_KEEP_LEAN=1)")
     ap.add_argument("--strict-tcb", action="store_true",
-                    help="0.2.0 : refuse tout PROVED sans audit TCB "
-                         "(équivalent à AEGIS_STRICT_TCB=1) — garde-fou "
-                         "anti-bypass des enveloppes d'audit")
+                    help="0.2.0 : mode chaîne complète (choix documenté) — "
+                         "REFUSE tout PROVED fast-path et tout PROVED sans "
+                         "audit TCB (équivalent à AEGIS_STRICT_TCB=1). Seul, "
+                         "il implique une recherche exhaustive ; combiné à "
+                         "--fast explicite, tout PROVED fast-path est REFUSÉ "
+                         "(FAILED reason=strict_fast_path_refused, sortie 2) "
+                         "— relancer sans --fast. S'applique aux preuves "
+                         "fraîches ET aux cache hits : une entrée de cache "
+                         "produite en mode fast (ou de mode inconnu) est "
+                         "refusée en strict — utiliser --fresh-cache")
     ap.add_argument("--arch", default=None,
                     choices=("x86_64_zen4", "x86_64_golden_cove",
                              "arm64_neoverse_v2", "riscv64_u74"),
@@ -709,7 +716,14 @@ def main(argv=None):
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
-                   fast=(not args.exhaustive),
+                   # --strict-tcb : la recherche complète est OBLIGATOIRE
+                   # (un PROVED fast-path ne démontre pas la chaîne
+                   # différentielle). --fast explicite + --strict-tcb est
+                   # gardé tel quel : le pipeline REFUSE alors tout PROVED
+                   # fast-path (verdict=REJECTED, reason=
+                   # strict_fast_path_refused, code de sortie 2).
+                   fast=(args.fast or (not args.exhaustive
+                                       and not args.strict_tcb)),
                    mca_cpu=getattr(args, "mca_cpu", None),
                    node_budget=plan["node_budget"],
                    smt_time_budget=plan["smt_budget"],
@@ -718,7 +732,7 @@ def main(argv=None):
                    arch=getattr(args, "arch", None),
                    use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
-    if res["status"] in ("PROVED", "CACHED", "CANDIDATE"):
+    if res["status"] in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
         print(tr("cli.cost_line", spec_cost=spec_cost, cost=res["cost"],
                  gain=f"{gain:.0f}", stage=res["stage"]))
@@ -765,7 +779,7 @@ def main(argv=None):
             if diag.get("suggestion"):
                 print(tr("diagnose.suggestion_cmd", cmd=diag["suggestion"]))
     print(tr("cli.time_line", s=res["seconds"]))
-    if res["status"] not in ("PROVED", "CACHED", "CANDIDATE") or res["prog"] is None:
+    if res["status"] not in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE", "CANDIDATE") or res["prog"] is None:
         print(tr("cli.no_artifact", status=res["status"]))
         _write_json(args, name, spec_cost, res, "NO_ARTIFACT", False); return 2
     actual_cost = prog_cost(res["prog"])
@@ -773,7 +787,7 @@ def main(argv=None):
         print(tr("cli.cost_mismatch", engine_cost=res["cost"], ir_cost=actual_cost))
         _write_json(args, name, spec_cost, res, "COST_MISMATCH", False); return 3
     if (getattr(args, "prove_all_widths", False) and args.width in (8, 16, 32, 64)
-            and res["status"] in ("PROVED", "CACHED")):
+            and res["status"] in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE")):
         # V24 : preuve multi-largeur en lot — uniquement après une optimisation
         # scalaire prouvée ; seules les largeurs réellement prouvées OK par
         # Lean 4 sont enregistrées (fail-closed, cf. B5).

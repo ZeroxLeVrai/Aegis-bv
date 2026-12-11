@@ -657,6 +657,286 @@ class TestSqliteLedger(GuardCase):
         self.assertTrue(tg.default_db_path().startswith(self.tmp.name))
 
 
+class TestStageFailSoft(GuardCase):
+    """Fail-soft des étages GÉNÉRATEURS (review « marche parfois ») : un
+    crash moteur Rust, Bitwuzla ou demanded-bits ne doit JAMAIS propager
+    d'exception — statut honnête à la place. Les étages juges (diff_check,
+    Lean, audits TCB) restent stricts : écarter un candidat ne peut que
+    BAISSER un statut, jamais produire un PROVED non mérité."""
+
+    def setUp(self):
+        super().setUp()
+        import pipeline
+        self.pipeline = pipeline
+
+    def test_engine_crash_is_fail_soft(self):
+        import contextlib
+        import io
+        import engine
+        spec = parse_spec_ir("add:0,1")
+        out = io.StringIO()
+        with mock.patch.object(engine, "compile_engine", return_value=None), \
+                mock.patch.object(engine, "run_engine",
+                                  side_effect=RuntimeError("boom moteur")), \
+                contextlib.redirect_stdout(out), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1], 1, name="tsofteng",
+                                         max_cost=3, width=64, race=False,
+                                         use_cache=False, verbose=True)
+        self.assertEqual(res["status"], "FAILED")
+        self.assertIn("CRASH:RuntimeError", out.getvalue())
+
+    def test_smt_crash_is_fail_soft(self):
+        import io
+        spec = parse_spec_ir("add:0,1")
+        with mock.patch.object(self.pipeline, "synthesize_with_consts",
+                               side_effect=ValueError("bitwuzla boom")), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1], 1, name="tsoftsmt",
+                                         max_cost=3, width=64, race=False,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "FAILED")
+
+    def test_oracle_crash_rejects_candidate_without_crashing(self):
+        import contextlib
+        import io
+        import lean_judge
+        out = io.StringIO()
+        spec = parse_spec_ir("mul:0,4")
+        with mock.patch.object(lean_judge, "run_lean",
+                               side_effect=AssertionError("ne doit pas "
+                                                          "être appelé")), \
+                mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                  side_effect=RuntimeError("bitwuzla crash")), \
+                contextlib.redirect_stdout(out), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                         name="tsoftoracle", max_cost=12,
+                                         width=64, fast=True, use_cache=False,
+                                         verbose=True)
+        self.assertEqual(res["status"], "FAILED")
+        self.assertIn("oracle 1+2 : exception (RuntimeError)", out.getvalue())
+        self.assertIn("verdict=REJECTED", err.getvalue())
+
+    def test_demanded_bits_crash_falls_back_to_full_mask(self):
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+
+        def fake_lean(code, path, arity=1, keep=False, timeout=300):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(code)
+            return ("OK", "'tsoftdem' depends on axioms: "
+                          "[propext, Classical.choice, Quot.sound]\n", 0.01)
+
+        with mock.patch.object(self.pipeline, "prog_demanded_bits",
+                               side_effect=RuntimeError("dem boom")), \
+                mock.patch.object(lean_judge, "run_lean",
+                                  side_effect=fake_lean), \
+                mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                  return_value=("UNSAT", None)), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                         name="tsoftdem", max_cost=12,
+                                         width=64, demanded="auto", fast=True,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "PROVED")
+
+
+class TestStrictTcbRefusal(GuardCase):
+    """--strict-tcb doit pouvoir REFUSER un PROVED (review 0.2.0, bloquant 3)
+    : un fast-path (recherche Rust/SMT tronquée) et un PROVED sans audit TCB
+    sont refusés avec un motif explicite ; sans le mode strict, aucun refus."""
+
+    def setUp(self):
+        super().setUp()
+        import pipeline
+        self.pipeline = pipeline
+        self._old = os.environ.get("AEGIS_STRICT_TCB")
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._old is None:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        else:
+            os.environ["AEGIS_STRICT_TCB"] = self._old
+
+    def test_fast_path_proved_is_refused(self):
+        st = {"fast_skipped": True, "tcb_audits": 3}
+        self.assertEqual(self.pipeline._tcb_strict_refusal(st, 3),
+                         "strict_fast_path_refused")
+
+    def test_zero_audit_proved_is_refused(self):
+        st = {"fast_skipped": False}
+        self.assertEqual(self.pipeline._tcb_strict_refusal(st, 0),
+                         "strict_no_tcb_audit")
+
+    def test_full_chain_proved_is_accepted(self):
+        st = {"fast_skipped": False, "tcb_audits": 2}
+        self.assertIsNone(self.pipeline._tcb_strict_refusal(st, 2))
+
+    def test_no_strict_env_no_refusal(self):
+        os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertIsNone(
+            self.pipeline._tcb_strict_refusal({"fast_skipped": True}, 0))
+
+    def _fake_lean(self, code, path, arity=1, keep=False, timeout=300):
+        import lean_judge
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(code)
+        th = [l for l in code.splitlines() if l.startswith("theorem")]
+        name = th[-1].split()[1].rstrip("(") if th else "unknown"
+        return ("OK", f"'{name}' depends on axioms: "
+                      "[propext, Classical.choice, Quot.sound]\n", 0.05)
+
+    def _warm_cache(self, name="tcachewarm"):
+        """Premier run (fast, Lean+Bitwuzla simulés) : PROVED + cache écrit.
+        Le strict est neutralisé pendant la CHAUFFE (le setUp de la classe
+        le pose) — seul le run testé doit subir la garde."""
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+        strict_saved = os.environ.pop("AEGIS_STRICT_TCB", None)
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                      return_value=("UNSAT", None)), \
+                    mock.patch("sys.stderr", new=io.StringIO()):
+                first = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                               name=name, max_cost=12,
+                                               width=64, fast=True,
+                                               use_cache=True, verbose=False)
+        finally:
+            if strict_saved is not None:
+                os.environ["AEGIS_STRICT_TCB"] = strict_saved
+        self.assertEqual(first["status"], "PROVED")
+        return spec
+
+    def test_cache_hit_with_fast_strict_is_refused(self):
+        """T1 (review cache×strict) : cache chaud + --fast --strict-tcb ⇒
+        REJECTED strict_fast_path_refused — le cache ne court-circuite
+        JAMAIS la garde stricte (le trou fail-open constaté en démo)."""
+        import io
+        import lean_judge
+        spec = self._warm_cache()
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachewarm", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachewarm")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=strict_fast_path_refused)",
+                      lines[0])
+
+    def test_cache_hit_without_strict_is_cached_with_tcb_line(self):
+        """T2 : cache chaud SANS strict ⇒ CACHED (exit 0 côté CLI) et la
+        ligne [TCB] pipeline est PRÉSENTE (sinon on ne sait pas si la garde
+        a tourné)."""
+        import io
+        import lean_judge
+        spec = self._warm_cache()
+        strict_saved = os.environ.pop("AEGIS_STRICT_TCB", None)
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachewarm", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            if strict_saved is not None:
+                os.environ["AEGIS_STRICT_TCB"] = strict_saved
+        self.assertIn(res["status"], ("CACHED", "CACHED_EXHAUSTIVE"))
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachewarm")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=CACHED", lines[0])
+
+    def test_cold_cache_fast_strict_is_refused(self):
+        """T3 : cache FROID + --fast --strict-tcb ⇒ le PROVED fast-path est
+        refusé à la jonction PROVED (garde existante, non cache)."""
+        import io
+        import lean_judge
+        spec = parse_spec_ir("mul:0,4")
+        os.environ["AEGIS_STRICT_TCB"] = "1"
+        try:
+            with mock.patch.object(lean_judge, "run_lean",
+                                   side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "_tcb_orig_run_lean",
+                                      side_effect=self._fake_lean), \
+                    mock.patch.object(self.pipeline, "symbolic_equiv_ir_status",
+                                      return_value=("UNSAT", None)), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err:
+                res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
+                                             name="tcachecold", max_cost=12,
+                                             width=64, fast=True,
+                                             use_cache=True, verbose=False)
+        finally:
+            os.environ.pop("AEGIS_STRICT_TCB", None)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in err.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcachecold")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=strict_fast_path_refused)",
+                      lines[0])
+
+    def test_audit_record_pending_label_not_reject(self):
+        """Un audit non final (artefact absent) est émis PENDING — REJECT est
+        réservé aux décisions négatives définitives (bloquant 1)."""
+        import io
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            self.pipeline._tcb_record_audit(
+                "certify_ex", "aegis_x", "OK", None, ["artifact_absent"],
+                0.5, pending="PENDING")
+        line = fake.getvalue()
+        self.assertIn("audit=PENDING(artifact_absent)", line)
+        self.assertNotIn("REJECT", line)
+
+    def test_audit_record_reject_reserved_to_final_negative(self):
+        import io
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            self.pipeline._tcb_record_audit(
+                "certify_ex", "aegis_x", "OK", False, ["sorry_axiom"], 0.5)
+        line = fake.getvalue()
+        self.assertIn("audit=REJECT sorry_axiom", line)
+
+    def test_failed_result_emits_pipeline_rejected_line(self):
+        """Bloquant 2 : la ligne [TCB] pipeline est émise AUSSI sur FAILED
+        (sinon impossible de savoir si le TCB a intercepté quelque chose).
+        `add:0,1` coûte 1 avec max_cost=1 : AUCUN candidat strictement
+        meilleur n'existe → FAILED déterministe, avec ou sans Lean/Bitwuzla
+        (un PROVED exigerait un coût < 1 : programme vide impossible)."""
+        import io
+        spec = parse_spec_ir("add:0,1")
+        with mock.patch("sys.stderr", new=io.StringIO()) as fake:
+            res = self.pipeline.optimize(spec, [0, 1], 1, name="tcb_fail_line",
+                                         max_cost=1, width=64,
+                                         use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "FAILED")
+        lines = [l for l in fake.getvalue().splitlines()
+                 if l.startswith("[TCB] pipeline tcb_fail_line")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("verdict=REJECTED(reason=", lines[0])
+
+
 class TestPipelineIntegration(GuardCase):
     def setUp(self):
         super().setUp()
@@ -703,7 +983,7 @@ class TestPipelineIntegration(GuardCase):
         cand = prog_to_lean([("shl", 0, 2, 0, 1)], [0, 1], 1, None, 64)
 
         def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
-                      nat_facts=None, proof_mode="auto"):
+                      nat_facts=None, proof_mode="auto", keep=False):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(lean_judge.build_lean(n, t, c, a, width=width) + "\n-- x\n")
             return ("OK", _lean_out(n), 0.01, None)
@@ -715,6 +995,56 @@ class TestPipelineIntegration(GuardCase):
         self.assertEqual(status, "FAIL")
         self.assertIn("tcb_guard proof rejected", info)
 
+    def test_wrapper_cleanup_true_removes_artifact_after_audit(self):
+        """B3 (review 0.2.0) : cleanup=True (DÉFAUT) — l'artefact audité est
+        supprimé après l'audit (sauf AEGIS_KEEP_LEAN=1)."""
+        import io
+        name = "tclean1"
+        targ, cand = "(x + x)", "(x <<< 1)"
+        path = os.path.join(self.tmp.name, f"aegis_{name}.lean")
+
+        def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
+                      nat_facts=None, proof_mode="auto", keep=False):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(lean_judge.build_lean(n, t, c, a, width=width))
+            return ("OK", _lean_out(n), 0.01, None)
+
+        self.assertTrue(
+            "cleanup=True" in
+            self.pipeline._tcb_audit_certify_ex.__doc__ or
+            "cleanup` (défaut" in self.pipeline._tcb_audit_certify_ex.__doc__)
+        with mock.patch.object(self.pipeline, "_tcb_orig_certify_ex",
+                               side_effect=fake_orig), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            status, _info, _dt, _mode = self.pipeline._tcb_audit_certify_ex(
+                name, targ, cand, 1, path=path, width=64)
+        self.assertEqual(status, "OK")
+        self.assertFalse(os.path.exists(path))
+
+    def test_wrapper_cleanup_false_keeps_artifact(self):
+        """B3 (review 0.2.0) : cleanup=False (juge Ω) — l'artefact audité
+        SURVIT, le propriétaire ré-audit lui-même le fichier conservé."""
+        import io
+        name = "tclean2"
+        targ, cand = "(x + x)", "(x <<< 1)"
+        path = os.path.join(self.tmp.name, f"aegis_{name}.lean")
+
+        def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
+                      nat_facts=None, proof_mode="auto", keep=False):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(lean_judge.build_lean(n, t, c, a, width=width))
+            return ("OK", _lean_out(n), 0.01, None)
+
+        with mock.patch.object(self.pipeline, "_tcb_orig_certify_ex",
+                               side_effect=fake_orig), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            status, _info, _dt, _mode = self.pipeline._tcb_audit_certify_ex(
+                name, targ, cand, 1, path=path, width=64, cleanup=False)
+        self.assertEqual(status, "OK")
+        self.assertTrue(os.path.exists(path))
+        with open(path, "r", encoding="utf-8") as handle:
+            self.assertIn("theorem", handle.read())
+
     def test_golden_judge_proves_equivalent_pair(self):
         name = "tgold"
         spec = parse_spec_ir("add:0,0")
@@ -722,7 +1052,7 @@ class TestPipelineIntegration(GuardCase):
         consts = [0, 1]
 
         def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
-                      nat_facts=None, proof_mode="auto"):
+                      nat_facts=None, proof_mode="auto", keep=False):
             code = lean_judge.build_lean(n, t, c, a, width=width)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(code)

@@ -402,7 +402,7 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
 
 
 def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
-               width=64, nat_facts=None, proof_mode="auto"):
+               width=64, nat_facts=None, proof_mode="auto", keep=False):
     """Un seul théorème : (status, info, dt, mode).
 
     P0.1 : sur le chemin nat, escalade automatique nat → split → bv.
@@ -415,7 +415,12 @@ def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
     chaque mode n'est déclaré OK que si Lean l'a réellement accepté.
     `proof_mode` force un mode unique ("nat"/"split"/"bv") ;
     AEGIS_PROOF_MODE (env) fait de même, sans flag CLI.
-    Retourne mode=None sur le chemin standard (bitvecteur pur)."""
+    Retourne mode=None sur le chemin standard (bitvecteur pur).
+    `keep=True` conserve l'artefact .lean du DERNIER run exécuté —
+    utilisé par l'enveloppe d'audit TCB, qui doit hasher l'artefact
+    réellement soumis à Lean APRÈS l'exécution (sinon l'audit porterait
+    sur un fichier déjà supprimé : rejet `artifact_missing` sans valeur
+    de décision)."""
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
     nat = _needs_nat_proof(target_lean, cand_lean)
@@ -432,7 +437,7 @@ def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
             st, info, dt = run_lean(
                 build_lean(name, target_lean, cand_lean, arity, width,
                            nat_facts=nat_facts, nat_mode=mode),
-                path, arity, timeout=timeout)
+                path, arity, timeout=timeout, keep=keep)
             if st == "OK":
                 return st, info, dt, mode
             if st == "CEX":
@@ -442,11 +447,11 @@ def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
 
     st, info, dt = run_lean(
         build_lean(name, target_lean, cand_lean, arity, width),
-        path, arity, timeout=timeout)
+        path, arity, timeout=timeout, keep=keep)
     if st in ("TIMEOUT", "FAIL") and _is_solver_exhaustion(info):
         st2, info2, dt2 = run_lean(
             build_lean(name, target_lean, cand_lean, arity, width, boost=True),
-            path, arity, timeout=max(timeout, 180))
+            path, arity, timeout=max(timeout, 180), keep=keep)
         return st2, info2, dt + dt2, None
     return st, info, dt, None
 

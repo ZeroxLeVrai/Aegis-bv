@@ -87,7 +87,26 @@ One-command Colab demo:
   allowlisted axioms, and zero `sorry`; malformed IR is rejected before
   proof. A native Rust guard may accelerate validation, but disagreement
   with the Python reference disables it. Disabling the native kernel only
-  affects performance; verification is never relaxed.
+  affects performance; verification is never relaxed. Every `run_lean` /
+  `certify_ex` call prints one `[TCB]` line on stderr (`audit=OK`, `REJECT`
+  for a final negative decision, `PENDING`/`SKIP` for non-final states),
+  and the pipeline prints a `[TCB] pipeline … verdict=PROVED|REJECTED`
+  summary on both PROVED and FAILED. In that summary, `audits=N` counts
+  TCB audit records — one per audited `run_lean`/`certify_ex` invocation
+  (each such invocation prints its own `[TCB]` line); the `pipeline`
+  summary line itself is not an audit and is not counted. `--strict-tcb`
+  (or
+  `AEGIS_STRICT_TCB=1`) refuses a PROVED with zero TCB audits, and refuses
+  a fast-path PROVED (search truncated by `--fast`): alone it implies an
+  exhaustive search; combined with an explicit `--fast`, a fast-path PROVED
+  is rejected (`FAILED`, exit code 2, reason `strict_fast_path_refused`).
+  Strict mode applies to both fresh proofs and cache hits: a cache entry
+  produced under a truncated (fast) search — or of unknown production mode,
+  for entries written before this field existed — is refused under strict
+  mode (`--fresh-cache` rebuilds it exhaustively). Cache entries now record
+  the producing search mode: an exhaustively produced hit is reported as
+  `CACHED_EXHAUSTIVE`, and every cache hit prints a
+  `[TCB] pipeline … verdict=CACHED|CACHED_EXHAUSTIVE` line.
 - **Omega meta-cognitive loop** (`--omega-brain`): generators, judge and
   memory cooperate through bounded budgets and a SHA-256 integrity chain,
   with a fail-closed JSON report and exit codes `0/1/2`.

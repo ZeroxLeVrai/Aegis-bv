@@ -113,7 +113,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
     spec_latency = prog_latency(spec_prog, consts, n_inputs, width)
-    fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
     # Observabilité TCB : référence du compteur d'audits à l'entrée —
     # un PROVED sorti avec 0 audit depuis t0 serait un bypass (impossible
     # par construction fail-closed, mais on le rend vérifiable, pas cru).
@@ -124,6 +123,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # diagnose_failure() dans fail() — le statut FAILED reste FAILED.
     stage_stats = {"rust_status": None, "smt_status": None,
                    "fast_skipped": False, "sketch": bool(use_sketch),
+                   "diff_status": None, "smt_no_strict_gain": False,
+                   "strict_refused": False,
                    "max_cost": max_cost, "node_budget": node_budget,
                    "engine_timeout": engine_timeout,
                    "smt_time_budget": smt_time_budget}
@@ -131,6 +132,27 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     def log(msg):
         if verbose:
             print(f"    {msg}")
+
+    # Motif d'échec lisible pour la ligne [TCB] pipeline (verdict=REJECTED) —
+    # émise sur TOUS les FAILED : sans elle, impossible de distinguer « le TCB
+    # a intercepté quelque chose » d'un « échec purement pipeline » (review).
+    def _tcb_fail_reason():
+        if stage_stats.get("strict_refused"):
+            return ("strict_fast_path_refused" if stage_stats.get("fast_skipped")
+                    else "strict_no_tcb_audit")
+        ls = stage_stats.get("lean_status")
+        if ls == "CEX":
+            return "lean_cex"
+        if ls == "NO_LEAN":
+            return "lean_unavailable"
+        if ls in ("FAIL", "TIMEOUT"):
+            return "lean_" + str(ls).lower()
+        if stage_stats.get("smt_no_strict_gain"):
+            return "no_strict_gain"
+        ss = stage_stats.get("smt_status")
+        if ss not in (None, "OK", "FOUND", "NO_CANDIDATE", "NO_SMT"):
+            return "smt_incomplete"
+        return "no_candidate"
 
     def fail(reason=None):
         if reason:
@@ -148,10 +170,24 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 stage_stats)
         except Exception:
             pass
+        import sys as _sys
+        _sys.stderr.write(
+            f"[TCB] pipeline {name} | "
+            f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
+            f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
+            f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
+            f"lean={stage_stats.get('lean_status') or 'SKIPPED'} "
+            f"| audits={_tcb_audit_count - tcb_audits0} "
+            f"| verdict=REJECTED(reason={_tcb_fail_reason()}) "
+            f"| t={round(time.time() - t0, 1)}s\n")
         return res
 
     if width not in (8, 16, 32, 64, 128, 256, 512):
         return fail(f"largeur non supportée : {width}")
+    # B2 (review 0.2.0) : fingerprint APRÈS les gardes — cache_mod.fingerprint
+    # lèverait sinon une ValueError brute sur une width invalide (trace
+    # Python) au lieu du refus propre FAILED + diagnostic + [TCB] pipeline.
+    fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
     # V24 : validité SIMD par (op, largeur) — fail-closed (simd_width_ok).
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
@@ -172,7 +208,43 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if entry is not None:
             log(f"✓ cache ({fp[:12]}) — preuve Lean rejouée en "
                 f"{entry.get('replay_s', '?')}s")
-            return {"status": "CACHED", "cost": entry["cost"],
+            # C1/C2 (review cache×strict) : un cache hit n'est PAS un angle
+            # mort. La garde stricte s'applique AUSSI ici — un PROVED
+            # fast-path servi du cache est refusé comme un PROVED fast-path
+            # frais — et la ligne [TCB] pipeline est émise, sinon il est
+            # impossible de savoir si la garde a tourné ou été sautée.
+            # `search_mode` (écrit depuis ce fix) distingue une entrée
+            # produite en recherche exhaustive (CACHED_EXHAUSTIVE) d'une
+            # entrée fast ; les entrées antérieures n'ont pas ce champ
+            # (mode inconnu → refusées en strict, CACHED sinon + mention).
+            entry_mode = entry.get("search_mode")
+            stage_stats["fast_skipped"] = bool(fast) or entry_mode == "fast"
+            stage_stats["diff_status"] = "CACHED"
+            stage_stats["lean_status"] = "OK"
+            tcb_audits = _tcb_audit_count - tcb_audits0
+            stage_stats["tcb_audits"] = tcb_audits
+            _strict_reason = _tcb_strict_refusal(stage_stats, tcb_audits)
+            if _strict_reason is None and \
+                    os.environ.get("AEGIS_STRICT_TCB") == "1" and \
+                    entry_mode not in ("fast", "exhaustive"):
+                # Entrée sans search_mode (antérieure au champ) : le mode
+                # qui a produit la preuve est inconnu — un strict ne peut
+                # pas démontrer la chaîne complète, donc il refuse.
+                _strict_reason = "strict_cache_mode_unknown"
+            if _strict_reason is not None:
+                stage_stats["strict_refused"] = True
+                return fail("AEGIS_STRICT_TCB : CACHED refusé ("
+                            + _strict_reason + ") — supprimer le cache "
+                            "(--fresh-cache) ou relancer sans --fast")
+            import sys as _sys
+            _sys.stderr.write(
+                f"[TCB] pipeline {name} | diff=CACHED rust=CACHED bz=CACHED "
+                f"lean=OK(cached,mode={entry_mode or 'unknown'}) "
+                f"| audits={tcb_audits} "
+                f"| verdict={'CACHED_EXHAUSTIVE' if entry_mode == 'exhaustive' else 'CACHED'} "
+                f"| t={round(time.time() - t0, 1)}s\n")
+            return {"status": "CACHED_EXHAUSTIVE" if entry_mode == "exhaustive"
+                    else "CACHED", "cost": entry["cost"],
                     "spec_cost": spec_cost, "stage": "cache",
                     "prog": [tuple(p) for p in entry["prog"]],
                     "consts": entry["consts"], "lean": entry["lean"],
@@ -279,11 +351,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     dem = demanded
     if dem == "auto":
-        dem = prog_demanded_bits(spec_prog, consts, n_inputs, width)
+        # Fail-soft : demanded-bits est une OPTIMISATION de recherche — un
+        # calcul impossible retombe sur None (masque complet), jamais un crash.
+        try:
+            dem = prog_demanded_bits(spec_prog, consts, n_inputs, width)
+        except Exception:
+            dem = None
         if dem == MASK:
             dem = None
-        else:
+        elif dem is not None:
             log(f"demanded-bits auto : 0x{dem:x}")
+        else:
+            log("demanded-bits auto : indisponible (masque complet)")
     elif isinstance(dem, int):
         dem &= MASK
 
@@ -296,17 +375,27 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
         # reliquat du budget global (jamais de dépassement).
-        return engine.run_engine(
-            spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
-            node_budget=node_budget,
-            retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
-            timeout=engine_timeout, demanded=dem, threads=engine_threads,
-            seen_bits=seen_bits, width=width)
+        # Fail-soft (review « marche parfois ») : une exception du moteur
+        # (compilation rustc, OSError…) ne doit JAMAIS tuer le run — l'étage
+        # est un GÉNÉRATEUR de candidats, les oracles revalident tout ; on
+        # perd au pire une optimisation, jamais une preuve.
+        try:
+            return engine.run_engine(
+                spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
+                node_budget=node_budget,
+                retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
+                timeout=engine_timeout, demanded=dem, threads=engine_threads,
+                seen_bits=seen_bits, width=width)
+        except Exception as exc:
+            return (None, 0, "CRASH:" + type(exc).__name__)
 
     def smt_job(cap, budget):
         # V24.1 : fail-soft — Bitwuzla absent (module non installé) n'est pas
         # une erreur du pipeline : l'étage est simplement indisponible. Aucun
         # candidat n'en sort, aucune preuve n'est affaiblie.
+        # Fail-soft étendu (review « marche parfois ») : tout crash Bitwuzla
+        # (OSError, segfault du binaire, watch-dog) écarte l'étage — jamais
+        # un traceback Python à la place d'un statut honnête.
         try:
             return synthesize_with_consts(
                 spec_prog, consts, n_inputs, max_instrs=cap, time_budget=budget,
@@ -314,6 +403,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 width=width, sketch_prefix=sketch, demanded=dem)
         except ImportError:
             return (None, None, 0, "NO_SMT")
+        except Exception as exc:
+            return (None, None, 0, "CRASH:" + type(exc).__name__)
 
     def take_rust(res):
         prog_r, cost_r, rust_status = res
@@ -334,6 +425,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             # FOUND mais non strictement meilleur : ce n'est ni un bug ni une
             # « recherche incomplète » — le candidat ne bat pas la spec.
             # Sans cette ligne, FOUND+FAILED était illisible (avg_floor).
+            stage_stats["smt_no_strict_gain"] = True
             log(f"étage bitwuzla : candidat trouvé à coût {cost_s} "
                 f"(spec : {spec_cost}) — non strictement meilleur, non retenu")
         elif verbose and smt_status != "NO_CANDIDATE":
@@ -342,25 +434,43 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     do_rust = rust_ok and rust_cap >= 1
     do_smt = smt_cap >= 1
 
+    # Fail-soft compilation (review « marche parfois ») : un échec rustc
+    # (OOM, disque, concurrence) écarte l'étage Rust — jamais un traceback.
+    def _compile_engine_soft():
+        try:
+            engine.compile_engine()
+            return True
+        except Exception as exc:
+            log(f"étage rust : compilation impossible "
+                f"({type(exc).__name__}) — étage écarté")
+            return False
+
+    raced = False
     if do_rust and do_smt and race:
         # ── A7 : course parallèle Rust ∥ Bitwuzla ──
-        engine.compile_engine()
-        log("course parallèle : Rust ∥ Bitwuzla")
-        # Un candidat déjà connu (e-graph/constmul) sera certifié quoi qu'il
-        # arrive : la course SMT ne cherche qu'à le BATTRE → budget bonus,
-        # aligné sur le chemin séquentiel (jamais de preuve affaiblie).
-        smt_budget = (smt_time_budget if best_known is None
-                      else min(smt_time_budget, smt_bonus_s))
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            fr = ex.submit(rust_job)
-            fs = ex.submit(smt_job, smt_cap, smt_budget)
-            take_rust(fr.result())
-            take_smt(fs.result())
-    else:
+        if _compile_engine_soft():
+            raced = True
+            log("course parallèle : Rust ∥ Bitwuzla")
+            # Un candidat déjà connu (e-graph/constmul) sera certifié quoi
+            # qu'il arrive : la course SMT ne cherche qu'à le BATTRE →
+            # budget bonus, aligné sur le chemin séquentiel (jamais de
+            # preuve affaiblie).
+            smt_budget = (smt_time_budget if best_known is None
+                          else min(smt_time_budget, smt_bonus_s))
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fr = ex.submit(rust_job)
+                fs = ex.submit(smt_job, smt_cap, smt_budget)
+                take_rust(fr.result())
+                take_smt(fs.result())
+        else:
+            do_rust = False
+    if not raced:
         if do_rust:
-            engine.compile_engine()
-            take_rust(rust_job())
+            if _compile_engine_soft():
+                take_rust(rust_job())
+            else:
+                do_rust = False
         elif not rust_ok:
             log(f"étage rust : ignoré (width={width} — chemin e-graph + SMT)")
         if do_smt:
@@ -470,9 +580,19 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     ok = False
         else:
             for _ in range(MAX_CEX_ITER):
-                ok, cex = verify_candidate(
-                    cand, cconsts, spec_prog, consts, n_inputs, cur_cexs,
-                    width, timeout_s=min(smt_time_budget, 20))
+                # Fail-soft oracle (review « marche parfois ») : un crash
+                # Bitwuzla pendant la vérification écarte ce CANDIDAT
+                # (statuts au pire plus bas — jamais de preuve affaiblie :
+                # un candidat non vérifié n'est simplement pas prouvé).
+                try:
+                    ok, cex = verify_candidate(
+                        cand, cconsts, spec_prog, consts, n_inputs, cur_cexs,
+                        width, timeout_s=min(smt_time_budget, 20))
+                except Exception as exc:
+                    ok = False
+                    log(f"oracle 1+2 : exception ({type(exc).__name__}) "
+                        f"— candidat écarté")
+                    break
                 if ok:
                     break
                 if cex is None or cex in cur_cexs:
@@ -482,6 +602,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 log(f"↻ CEX x=0x{cex[0]:016x}")
         if not ok or cost >= spec_cost:
             continue
+        # Le différentiel (diff_check / verify_candidate SMT) a été réellement
+        # exercé sur ce candidat : consigné pour la ligne [TCB] pipeline.
+        stage_stats["diff_status"] = "OK"
         cand_lean = prog_to_lean(cand, cconsts, n_inputs, None, width)
         targ_lean = prog_to_lean(spec_prog, consts, n_inputs, None, width)
         if lean == "defer":
@@ -559,18 +682,29 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         return fail()
 
     # ── Observabilité TCB (verdict pipeline ≠ verdict TCB) ────────────────
-    # Résumé honnête des oracles réellement sollicités : diff/rust/bz
-    # SKIPPED signifie « fast-path légitime, prouvé par Lean seul » — écrit,
-    # pas implicite. Un PROVED avec 0 audit TCB depuis t0 est un bypass :
-    # refusé en mode strict (AEGIS_STRICT_TCB=1 / --strict-tcb).
+    # Résumé honnête des oracles réellement sollicités. SKIPPED signifie
+    # « étage non exécuté » — écrit, pas implicite. Un PROVED avec 0 audit
+    # TCB depuis t0 est un bypass : refusé en mode strict.
+    # Décision --strict-tcb (documentée dans --help et README) : le mode
+    # strict REFUSE un PROVED fast-path (recherche Rust/SMT tronquée par
+    # --fast) ET un PROVED sans audit TCB. Le différentiel lui-même
+    # (diff_check / verify_candidate) est TOUJOURS exercé sur un candidat
+    # prouvé — ce qui est tronqué par --fast, c'est la RECHERCHE de
+    # candidats, pas l'oracle ; un PROVED fast-path ne démontre donc pas
+    # la chaîne complète et est refusé (relancer sans --fast).
     tcb_audits = _tcb_audit_count - tcb_audits0
     stage_stats["tcb_audits"] = tcb_audits
-    if os.environ.get("AEGIS_STRICT_TCB") == "1" and tcb_audits == 0:
-        return fail("AEGIS_STRICT_TCB : PROVED sans aucun audit TCB (bypass)")
+    _strict_reason = _tcb_strict_refusal(stage_stats, tcb_audits)
+    if _strict_reason is not None:
+        stage_stats["strict_refused"] = True
+        return fail("AEGIS_STRICT_TCB : PROVED refusé (" + _strict_reason +
+                    ")" + (" — relancer sans --fast"
+                           if _strict_reason == "strict_fast_path_refused"
+                           else ""))
     import sys as _sys
     _sys.stderr.write(
         f"[TCB] pipeline {name} | "
-        f"diff={'SKIPPED(fast)' if stage_stats.get('fast_skipped') else 'OK'} "
+        f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
         f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
         f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
         f"lean={stage_stats.get('lean_status') or 'OK'} "
@@ -592,7 +726,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if use_cache:
         cache_mod.store(fp, cache_mod.build_entry(
             name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
-            best["lean"], cost=best["cost"], width=width))
+            best["lean"], cost=best["cost"], width=width,
+            search_mode="fast" if fast else "exhaustive"))
     # Apprentissage : UNIQUEMENT après preuve OK — ne casse jamais la preuve.
     try:
         record_rule(name, spec_prog, consts, best["prog"], best["consts"],
@@ -684,21 +819,49 @@ _OMEGA_PROOF_DIR = None
 # invocation, trois états produisent le même « PROVED » externe —
 # (1) TCB exécuté, oracles OK ; (2) fallback silencieux ; (3) bypass.
 # Une garantie non observable n'est pas une garantie : chaque appel
+def _tcb_strict_refusal(stage_stats, tcb_audits):
+    """Mode strict (AEGIS_STRICT_TCB=1 / --strict-tcb) : renvoie le motif de
+    refus d'un PROVED, ou None si le PROVED est acceptable.
+
+    Choix documenté (--help, README) : le strict refuse (1) un PROVED sans
+    aucun audit TCB depuis l'entrée (bypass d'enveloppe) et (2) un PROVED
+    fast-path — la recherche Rust/SMT tronquée par --fast ne démontre pas la
+    chaîne différentielle complète. Le différentiel lui-même (diff_check /
+    verify_candidate) est toujours exercé sur un candidat prouvé."""
+    if os.environ.get("AEGIS_STRICT_TCB") != "1":
+        return None
+    if stage_stats.get("fast_skipped"):
+        return "strict_fast_path_refused"
+    if not tcb_audits:
+        return "strict_no_tcb_audit"
+    return None
+
+
 # run_lean/certify_ex écrit UNE ligne [TCB] sur stderr (jamais stdout :
 # le protocole CLI et les parseurs de tests y restent seuls).
 _tcb_audit_count = 0
 _tcb_last_audit = None
 
 
-def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt):
+def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt,
+                      pending=None):
     global _tcb_audit_count, _tcb_last_audit
     _tcb_audit_count += 1
     _tcb_last_audit = {"kind": kind, "name": name, "lean_status": lean_status,
                        "audit_ok": audit_ok, "codes": list(codes or []),
-                       "seconds": round(dt, 3)}
-    label = ("OK" if audit_ok is True
-             else "REJECT " + ",".join(codes or []) if audit_ok is False
-             else f"SKIP(lean={lean_status})")
+                       "pending": pending, "seconds": round(dt, 3)}
+    if pending is not None:
+        # Audit NON final (artefact absent/non encore écrit, oracle non
+        # exécutable) : ce n'est PAS une décision négative — REJECT est
+        # réservé aux verdicts définitifs, sinon un REJECT pré-écriture
+        # suivi d'un PROVED légitime ressemble à un bypass (review 0.2.0).
+        label = f"{pending}({','.join(codes or []) or 'no_detail'})"
+    elif audit_ok is True:
+        label = "OK"
+    elif audit_ok is False:
+        label = "REJECT " + ",".join(codes or [])
+    else:
+        label = f"SKIP(lean={lean_status})"
     import sys as _sys
     _sys.stderr.write(f"[TCB] {kind} {name} | lean={lean_status} "
                       f"| audit={label} | t={dt:.3f}s\n")
@@ -750,29 +913,53 @@ def _tcb_audit_run_lean(lean_code, path, arity=1, keep=False, timeout=300):
 
 def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
                           timeout=300, width=64, nat_facts=None,
-                          proof_mode="auto"):
-    """Enveloppe auditée de certify_ex : l'artefact doit être le code exécuté."""
+                          proof_mode="auto", cleanup=True):
+    """Enveloppe auditée de certify_ex : l'artefact doit être le code exécuté.
+
+    `keep=True` est passé à certify_ex : l'artefact .lean doit SURVIVRE à
+    l'exécution pour être hashé par l'audit (sinon `artifact_missing` — un
+    rejet pré-écriture sans valeur de décision, cf. review 0.2.0). L'audit
+    porte sur l'artefact RÉELLEMENT soumis à Lean. `cleanup` (défaut :
+    True) décide de la suppression POST-audit : cleanup=True supprime
+    l'artefact après audit (sauf AEGIS_KEEP_LEAN=1) — comportement du
+    pipeline ; cleanup=False conserve l'artefact — utilisé par le juge Ω,
+    propriétaire de ses preuves dans _omega_proof_dir(), qui ré-audite
+    lui-même l'artefact conservé. Si l'artefact manque quand même (cas
+    défensif), l'audit est émis `PENDING(artifact_absent)` — non final, il
+    ne retourne JAMAIS le statut : REJECT reste une décision négative
+    définitive."""
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
     status, info, dt, mode = _tcb_orig_certify_ex(
         name, target_lean, cand_lean, arity, path=path, timeout=timeout,
-        width=width, nat_facts=nat_facts, proof_mode=proof_mode)
+        width=width, nat_facts=nat_facts, proof_mode=proof_mode, keep=True)
     if status == "OK":
-        variants = [build_lean(name, target_lean, cand_lean, arity, width=width,
-                               nat_facts=nat_facts, nat_mode=mode)]
-        if mode is None:
-            variants.append(build_lean(name, target_lean, cand_lean, arity,
-                                       width=width, boost=True))
-        verdict = tcb_guard.audit_lean_proof(
-            path, info if isinstance(info, str) else "", theorem=name,
-            lean_code=variants, width=width, store=_tcb_ledger())
-        if not verdict["ok"]:
-            status = "FAIL"
-            info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
-        _tcb_record_audit("certify_ex", name, "OK",
-                          verdict["ok"], verdict["codes"], dt)
-    else:
-        _tcb_record_audit("certify_ex", name, status, None, [], dt)
+        if os.path.isfile(path):
+            variants = [build_lean(name, target_lean, cand_lean, arity,
+                                   width=width, nat_facts=nat_facts,
+                                   nat_mode=mode)]
+            if mode is None:
+                variants.append(build_lean(name, target_lean, cand_lean, arity,
+                                           width=width, boost=True))
+            verdict = tcb_guard.audit_lean_proof(
+                path, info if isinstance(info, str) else "", theorem=name,
+                lean_code=variants, width=width, store=_tcb_ledger())
+            if not verdict["ok"]:
+                # Décision finale négative : seul cas légitime d'un REJECT.
+                status = "FAIL"
+                info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
+            _tcb_record_audit("certify_ex", name, "OK",
+                              verdict["ok"], verdict["codes"], dt)
+        else:
+            _tcb_record_audit("certify_ex", name, status, None,
+                              ["artifact_absent"], dt,
+                              pending="PENDING")
+    if cleanup and not (os.environ.get("AEGIS_KEEP_LEAN") == "1"):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
     return status, info, dt, mode
 
 
@@ -884,7 +1071,7 @@ def _omega_golden_judge(spec_prog, spec_consts, cand_prog, cand_consts,
     status, info, dt, mode = certify_ex(
         name, targ_lean, cand_lean, n_inputs, path=path,
         timeout=max(30, int(timeout_s)), width=width, nat_facts=nat_facts,
-        proof_mode=proof_mode)
+        proof_mode=proof_mode, cleanup=False)
     if status != "OK":
         verdict["status"] = "FAILED" if status in ("FAIL", "CEX") else "UNKNOWN"
         verdict["lean"] = {"passed": False, "status": status}
