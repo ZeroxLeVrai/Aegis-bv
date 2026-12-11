@@ -113,7 +113,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
     spec_latency = prog_latency(spec_prog, consts, n_inputs, width)
-    fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
     # Observabilité TCB : référence du compteur d'audits à l'entrée —
     # un PROVED sorti avec 0 audit depuis t0 serait un bypass (impossible
     # par construction fail-closed, mais on le rend vérifiable, pas cru).
@@ -183,6 +182,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     if width not in (8, 16, 32, 64, 128, 256, 512):
         return fail(f"largeur non supportée : {width}")
+    # B2 (review 0.2.0) : fingerprint APRÈS les gardes — cache_mod.fingerprint
+    # lèverait sinon une ValueError brute sur une width invalide (trace
+    # Python) au lieu du refus propre FAILED + diagnostic + [TCB] pipeline.
+    fp = cache_mod.fingerprint(spec_prog, consts, n_inputs, width)
     # V24 : validité SIMD par (op, largeur) — fail-closed (simd_width_ok).
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
@@ -830,9 +833,11 @@ def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
     `keep=True` est passé à certify_ex : l'artefact .lean doit SURVIVRE à
     l'exécution pour être hashé par l'audit (sinon `artifact_missing` — un
     rejet pré-écriture sans valeur de décision, cf. review 0.2.0). L'audit
-    porte sur l'artefact RÉELLEMENT soumis à Lean ; il est supprimé après
-    (cleanup=True, sauf AEGIS_KEEP_LEAN=1). Le juge Ω, propriétaire de ses
-    preuves dans _omega_proof_dir(), passe cleanup=False et ré-audite
+    porte sur l'artefact RÉELLEMENT soumis à Lean. `cleanup` (défaut :
+    True) décide de la suppression POST-audit : cleanup=True supprime
+    l'artefact après audit (sauf AEGIS_KEEP_LEAN=1) — comportement du
+    pipeline ; cleanup=False conserve l'artefact — utilisé par le juge Ω,
+    propriétaire de ses preuves dans _omega_proof_dir(), qui ré-audite
     lui-même l'artefact conservé. Si l'artefact manque quand même (cas
     défensif), l'audit est émis `PENDING(artifact_absent)` — non final, il
     ne retourne JAMAIS le statut : REJECT reste une décision négative

@@ -91,7 +91,11 @@ One-command Colab demo:
   `certify_ex` call prints one `[TCB]` line on stderr (`audit=OK`, `REJECT`
   for a final negative decision, `PENDING`/`SKIP` for non-final states),
   and the pipeline prints a `[TCB] pipeline … verdict=PROVED|REJECTED`
-  summary on both PROVED and FAILED. `--strict-tcb` (or
+  summary on both PROVED and FAILED. In that summary, `audits=N` counts
+  TCB audit records — one per audited `run_lean`/`certify_ex` invocation
+  (each such invocation prints its own `[TCB]` line); the `pipeline`
+  summary line itself is not an audit and is not counted. `--strict-tcb`
+  (or
   `AEGIS_STRICT_TCB=1`) refuses a PROVED with zero TCB audits, and refuses
   a fast-path PROVED (search truncated by `--fast`): alone it implies an
   exhaustive search; combined with an explicit `--fast`, a fast-path PROVED

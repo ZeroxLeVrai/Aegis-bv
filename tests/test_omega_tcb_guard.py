@@ -792,6 +792,56 @@ class TestPipelineIntegration(GuardCase):
         self.assertEqual(status, "FAIL")
         self.assertIn("tcb_guard proof rejected", info)
 
+    def test_wrapper_cleanup_true_removes_artifact_after_audit(self):
+        """B3 (review 0.2.0) : cleanup=True (DÉFAUT) — l'artefact audité est
+        supprimé après l'audit (sauf AEGIS_KEEP_LEAN=1)."""
+        import io
+        name = "tclean1"
+        targ, cand = "(x + x)", "(x <<< 1)"
+        path = os.path.join(self.tmp.name, f"aegis_{name}.lean")
+
+        def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
+                      nat_facts=None, proof_mode="auto", keep=False):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(lean_judge.build_lean(n, t, c, a, width=width))
+            return ("OK", _lean_out(n), 0.01, None)
+
+        self.assertTrue(
+            "cleanup=True" in
+            self.pipeline._tcb_audit_certify_ex.__doc__ or
+            "cleanup` (défaut" in self.pipeline._tcb_audit_certify_ex.__doc__)
+        with mock.patch.object(self.pipeline, "_tcb_orig_certify_ex",
+                               side_effect=fake_orig), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            status, _info, _dt, _mode = self.pipeline._tcb_audit_certify_ex(
+                name, targ, cand, 1, path=path, width=64)
+        self.assertEqual(status, "OK")
+        self.assertFalse(os.path.exists(path))
+
+    def test_wrapper_cleanup_false_keeps_artifact(self):
+        """B3 (review 0.2.0) : cleanup=False (juge Ω) — l'artefact audité
+        SURVIT, le propriétaire ré-audit lui-même le fichier conservé."""
+        import io
+        name = "tclean2"
+        targ, cand = "(x + x)", "(x <<< 1)"
+        path = os.path.join(self.tmp.name, f"aegis_{name}.lean")
+
+        def fake_orig(n, t, c, a, path=None, timeout=300, width=64,
+                      nat_facts=None, proof_mode="auto", keep=False):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(lean_judge.build_lean(n, t, c, a, width=width))
+            return ("OK", _lean_out(n), 0.01, None)
+
+        with mock.patch.object(self.pipeline, "_tcb_orig_certify_ex",
+                               side_effect=fake_orig), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            status, _info, _dt, _mode = self.pipeline._tcb_audit_certify_ex(
+                name, targ, cand, 1, path=path, width=64, cleanup=False)
+        self.assertEqual(status, "OK")
+        self.assertTrue(os.path.exists(path))
+        with open(path, "r", encoding="utf-8") as handle:
+            self.assertIn("theorem", handle.read())
+
     def test_golden_judge_proves_equivalent_pair(self):
         name = "tgold"
         spec = parse_spec_ir("add:0,0")
