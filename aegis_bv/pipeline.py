@@ -143,6 +143,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         ls = stage_stats.get("lean_status")
         if ls == "CEX":
             return "lean_cex"
+        if ls == "NO_LEAN":
+            return "lean_unavailable"
         if ls in ("FAIL", "TIMEOUT"):
             return "lean_" + str(ls).lower()
         if stage_stats.get("smt_no_strict_gain"):
