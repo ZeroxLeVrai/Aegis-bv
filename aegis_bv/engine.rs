@@ -142,26 +142,120 @@ impl Op {
 
     #[inline(always)]
     fn eval16(self, a: &Vec64, b: &Vec64, c: &Vec64) -> [u64; N_BASE_TESTS] {
+        // Boucles spécialisées par opérateur : sans le dispatch eval1 par
+        // lane, rustc vectorise (target-cpu=native) — sémantique identique.
         let mut out = [0u64; N_BASE_TESTS];
-        for i in 0..N_BASE_TESTS { out[i] = self.eval1(a.0[i], b.0[i], c.0[i]); }
+        match self {
+            Op::Add => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].wrapping_add(b.0[i]); } }
+            Op::Sub => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].wrapping_sub(b.0[i]); } }
+            Op::Mul => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].wrapping_mul(b.0[i]); } }
+            Op::Xor => { for i in 0..N_BASE_TESTS { out[i] = a.0[i] ^ b.0[i]; } }
+            Op::And => { for i in 0..N_BASE_TESTS { out[i] = a.0[i] & b.0[i]; } }
+            Op::Or => { for i in 0..N_BASE_TESTS { out[i] = a.0[i] | b.0[i]; } }
+            Op::Shl => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].wrapping_shl((b.0[i] & 63) as u32); } }
+            Op::Lshr => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].wrapping_shr((b.0[i] & 63) as u32); } }
+            Op::Ashr => { for i in 0..N_BASE_TESTS { out[i] = ((a.0[i] as i64).wrapping_shr((b.0[i] & 63) as u32)) as u64; } }
+            Op::Rotl => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].rotate_left((b.0[i] & 63) as u32); } }
+            Op::Rotr => { for i in 0..N_BASE_TESTS { out[i] = a.0[i].rotate_right((b.0[i] & 63) as u32); } }
+            Op::IcmpEq => { for i in 0..N_BASE_TESTS { out[i] = if a.0[i] == b.0[i] { 1 } else { 0 }; } }
+            Op::IcmpUlt => { for i in 0..N_BASE_TESTS { out[i] = if a.0[i] < b.0[i] { 1 } else { 0 }; } }
+            Op::IcmpSlt => { for i in 0..N_BASE_TESTS { out[i] = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 }; } }
+            Op::Select => { for i in 0..N_BASE_TESTS { out[i] = if a.0[i] != 0 { b.0[i] } else { c.0[i] }; } }
+        }
         out
     }
 
     #[inline(never)]
     fn eval(self, a: &Vec64, b: &Vec64, c: &Vec64, n: usize) -> Vec64 {
+        // Miroir EXACT de eval1 par lane, mais une boucle branche-libre par
+        // opérateur : le dispatch par lane empêchait toute vectorisation.
         let mut out = [0u64; N_TESTS];
-        for i in 0..n { out[i] = self.eval1(a.0[i], b.0[i], c.0[i]); }
+        match self {
+            Op::Add => { for i in 0..n { out[i] = a.0[i].wrapping_add(b.0[i]); } }
+            Op::Sub => { for i in 0..n { out[i] = a.0[i].wrapping_sub(b.0[i]); } }
+            Op::Mul => { for i in 0..n { out[i] = a.0[i].wrapping_mul(b.0[i]); } }
+            Op::Xor => { for i in 0..n { out[i] = a.0[i] ^ b.0[i]; } }
+            Op::And => { for i in 0..n { out[i] = a.0[i] & b.0[i]; } }
+            Op::Or => { for i in 0..n { out[i] = a.0[i] | b.0[i]; } }
+            Op::Shl => { for i in 0..n { out[i] = a.0[i].wrapping_shl((b.0[i] & 63) as u32); } }
+            Op::Lshr => { for i in 0..n { out[i] = a.0[i].wrapping_shr((b.0[i] & 63) as u32); } }
+            Op::Ashr => { for i in 0..n { out[i] = ((a.0[i] as i64).wrapping_shr((b.0[i] & 63) as u32)) as u64; } }
+            Op::Rotl => { for i in 0..n { out[i] = a.0[i].rotate_left((b.0[i] & 63) as u32); } }
+            Op::Rotr => { for i in 0..n { out[i] = a.0[i].rotate_right((b.0[i] & 63) as u32); } }
+            Op::IcmpEq => { for i in 0..n { out[i] = if a.0[i] == b.0[i] { 1 } else { 0 }; } }
+            Op::IcmpUlt => { for i in 0..n { out[i] = if a.0[i] < b.0[i] { 1 } else { 0 }; } }
+            Op::IcmpSlt => { for i in 0..n { out[i] = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 }; } }
+            Op::Select => { for i in 0..n { out[i] = if a.0[i] != 0 { b.0[i] } else { c.0[i] }; } }
+        }
         Vec64(out)
     }
 
     #[inline(never)]
     fn eval_checked(self, a: &Vec64, b: &Vec64, c: &Vec64, n: usize,
                     tz: u64, to: u64) -> Option<Vec64> {
+        // Idem eval + garde known-bits par lane (retour None = coupe sonore).
         let mut out = [0u64; N_TESTS];
-        for i in 0..n {
-            let v = self.eval1(a.0[i], b.0[i], c.0[i]);
-            if (v & tz) | (!v & to) != 0 { return None; }
-            out[i] = v;
+        match self {
+            Op::Add => {
+                for i in 0..n { let v = a.0[i].wrapping_add(b.0[i]);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Sub => {
+                for i in 0..n { let v = a.0[i].wrapping_sub(b.0[i]);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Mul => {
+                for i in 0..n { let v = a.0[i].wrapping_mul(b.0[i]);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Xor => {
+                for i in 0..n { let v = a.0[i] ^ b.0[i];
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::And => {
+                for i in 0..n { let v = a.0[i] & b.0[i];
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Or => {
+                for i in 0..n { let v = a.0[i] | b.0[i];
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Shl => {
+                for i in 0..n { let v = a.0[i].wrapping_shl((b.0[i] & 63) as u32);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Lshr => {
+                for i in 0..n { let v = a.0[i].wrapping_shr((b.0[i] & 63) as u32);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Ashr => {
+                for i in 0..n { let v = ((a.0[i] as i64).wrapping_shr((b.0[i] & 63) as u32)) as u64;
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Rotl => {
+                for i in 0..n { let v = a.0[i].rotate_left((b.0[i] & 63) as u32);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Rotr => {
+                for i in 0..n { let v = a.0[i].rotate_right((b.0[i] & 63) as u32);
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::IcmpEq => {
+                for i in 0..n { let v = if a.0[i] == b.0[i] { 1 } else { 0 };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::IcmpUlt => {
+                for i in 0..n { let v = if a.0[i] < b.0[i] { 1 } else { 0 };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::IcmpSlt => {
+                for i in 0..n { let v = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Select => {
+                for i in 0..n { let v = if a.0[i] != 0 { b.0[i] } else { c.0[i] };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
         }
         Some(Vec64(out))
     }
@@ -185,6 +279,35 @@ fn hash_vec(v: &Vec64, demanded: u64, n: usize) -> u64 {
     }
     while i < n { h ^= v.0[i] & demanded; h = h.wrapping_mul(0x100000001b3); i += 1; }
     h
+}
+
+// Deux empreintes (masquée + pleine) en UNE passe : try_step hachait chaque
+// vecteur DEUX fois quand demanded != u64::MAX. Sorties bit-à-bit identiques
+// à deux appels hash_vec(demanded) et hash_vec(u64::MAX).
+#[inline(always)]
+fn hash_vec_dual(v: &Vec64, demanded: u64, n: usize) -> (u64, u64) {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut hk = 0xcbf29ce484222325u64;
+    let mut i = 0;
+    while i + 8 <= n {
+        let mut acc = 0u64;
+        let mut acck = 0u64;
+        for j in 0..8 {
+            let x = v.0[i + j];
+            acc = acc.rotate_left(9) ^ (x & demanded).wrapping_mul(0x9E3779B97F4A7C15);
+            acck = acck.rotate_left(9) ^ x.wrapping_mul(0x9E3779B97F4A7C15);
+        }
+        h ^= acc; h = h.wrapping_mul(0x100000001b3);
+        hk ^= acck; hk = hk.wrapping_mul(0x100000001b3);
+        i += 8;
+    }
+    while i < n {
+        let x = v.0[i];
+        h ^= x & demanded; h = h.wrapping_mul(0x100000001b3);
+        hk ^= x; hk = hk.wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    (h, hk)
 }
 
 #[inline(always)]
@@ -469,9 +592,12 @@ fn try_step(depth: usize, new_cost: usize, max_cost: usize, inst: Inst, cfg: &Cf
         }
     } else { op.eval(a, b, c, cfg.n_active) };
 
-    let h = hash_vec(&next, cfg.demanded, cfg.n_active);
-    let hk = if cfg.demanded == u64::MAX { h }
-             else { hash_vec(&next, u64::MAX, cfg.n_active) };
+    let (h, hk) = if cfg.demanded == u64::MAX {
+        let h = hash_vec(&next, u64::MAX, cfg.n_active);
+        (h, h)
+    } else {
+        hash_vec_dual(&next, cfg.demanded, cfg.n_active)
+    };
     if observably_duplicate(cur, hk, &next, regs, rh, cfg.n_active) { return None; }
     if check_seen && cfg.use_seen && seen.check_insert(h, new_cost) { return None; }
 
