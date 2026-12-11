@@ -717,12 +717,13 @@ class TestStrictTcbRefusal(GuardCase):
 
     def test_failed_result_emits_pipeline_rejected_line(self):
         """Bloquant 2 : la ligne [TCB] pipeline est émise AUSSI sur FAILED
-        (sinon impossible de savoir si le TCB a intercepté quelque chose)."""
+        (sinon impossible de savoir si le TCB a intercepté quelque chose).
+        Largeur non supportée : FAILED déterministe, avec ou sans Lean."""
         import io
         spec = parse_spec_ir("mul:0,4")
         with mock.patch("sys.stderr", new=io.StringIO()) as fake:
             res = self.pipeline.optimize(spec, [0, 1, 2, 5, 7, 9], 1,
-                                         name="tcb_fail_line", width=64,
+                                         name="tcb_fail_line", width=100,
                                          use_cache=False, verbose=False)
         self.assertEqual(res["status"], "FAILED")
         lines = [l for l in fake.getvalue().splitlines()
