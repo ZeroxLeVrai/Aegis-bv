@@ -40,6 +40,53 @@ def _random_tests(n_inputs, n, seed, width=64):
              rng.getrandbits(width) if n_inputs == 2 else 0) for _ in range(n)]
 
 
+def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
+                          rust_cap, smt_cap, fast):
+    """Sélectionne les moteurs réellement utiles avant toute exécution.
+
+    Le plan est une heuristique de ressources, jamais une preuve d'équivalence
+    ou d'optimalité. Toute réponse PROVED continue de passer par les oracles
+    différentiel, SMT/arithmétique exact et Lean 4.
+    """
+    ops = tuple(dict.fromkeys(p[0] for p in spec_prog))
+    if "udiv" in ops or "urem" in ops:
+        family = "constdiv"
+        priority = ["constdiv", "egraph", "rust", "smt"]
+    elif any(p[0] == "mul" for p in spec_prog):
+        family = "constmul"
+        priority = ["constmul", "egraph", "rust", "smt"]
+    elif any(p[0] in ("shl", "lshr", "and", "or", "xor") for p in spec_prog):
+        family = "bitwise"
+        priority = ["egraph", "rust", "constmul", "smt"]
+    else:
+        family = "general"
+        priority = ["egraph", "rust", "smt", "constmul"]
+
+    do_rust = bool(rust_ok and rust_cap >= 1)
+    do_smt = bool(smt_cap >= 1)
+    stopped = []
+    if fast and best_known is not None:
+        stopped.append("fast_known_candidate")
+    if best_known == 1:
+        do_rust = False
+        do_smt = False
+        stopped.append("cost_model_lower_bound_1")
+    if not rust_ok:
+        stopped.append("rust_width_or_unsupported_ir")
+
+    return {
+        "family": family,
+        "priority": priority,
+        "do_rust": do_rust,
+        "do_smt": do_smt,
+        "rust_cap": rust_cap if do_rust else 0,
+        "smt_cap": smt_cap if do_smt else 0,
+        "stopped": stopped,
+        "optimality": "cost_model_lower_bound" if best_known == 1
+                       else "unknown",
+    }
+
+
 @lru_cache(maxsize=None)
 def _diff_tests_cached(n_inputs, width):
     """Vecteurs de test déterministes de `diff_check` (base + aléatoires à
@@ -161,6 +208,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                "stage": None, "prog": None, "consts": None, "lean": None,
                "lean_s": 0.0, "latency": None, "spec_latency": spec_latency,
                "width": width, "proof_mode": stage_stats.get("proof_mode"),
+               "minimality": "unknown",
                "seconds": round(time.time() - t0, 1)}
         # V22.2 : diagnostic actionnable (ne change JAMAIS le statut).
         try:
@@ -255,6 +303,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     "latency": prog_latency([tuple(p) for p in entry["prog"]],
                                             entry["consts"], n_inputs, width),
                     "spec_latency": spec_latency, "width": width,
+                    "minimality": "unknown",
                     "seconds": round(time.time() - t0, 1)}
 
     cexs = []
@@ -427,8 +476,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         elif verbose and smt_status != "NO_CANDIDATE":
             log(f"étage bitwuzla : recherche incomplète ({smt_status})")
 
-    do_rust = rust_ok and rust_cap >= 1
-    do_smt = smt_cap >= 1
+    adaptive = _adaptive_search_plan(
+        spec_prog, width, rust_ok, best_known,
+        rust_cap, smt_cap, fast)
+    rust_cap = adaptive["rust_cap"]
+    smt_cap = adaptive["smt_cap"]
+    do_rust = adaptive["do_rust"]
+    do_smt = adaptive["do_smt"]
+    stage_stats["search_plan"] = adaptive
+    if adaptive["stopped"]:
+        log("plan adaptatif : " + ", ".join(adaptive["stopped"]))
+    log("plan adaptatif : famille=" + adaptive["family"] +
+        " priorité=" + "→".join(adaptive["priority"]))
 
     # Fail-soft compilation (review « marche parfois ») : un échec rustc
     # (OOM, disque, concurrence) écarte l'étage Rust — jamais un traceback.
@@ -713,6 +772,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 "prog": best["prog"], "consts": best["consts"],
                 "lean": best["lean"], "lean_s": 0.0,
                 "proof_mode": stage_stats.get("proof_mode"),
+                "minimality": stage_stats.get("search_plan", {}).get(
+                    "optimality", "unknown"),
                 "targ_lean": targ_lean, "cand_lean": cand_lean,
                 "latency": prog_latency(best["prog"], best["consts"],
                                         n_inputs, width),
@@ -741,6 +802,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                                     n_inputs, width),
             "spec_latency": spec_latency, "width": width,
             "seconds": round(time.time() - t0, 1),
+            "minimality": stage_stats.get("search_plan", {}).get(
+                "optimality", "unknown"),
             **({"uarch": uarch_report(spec_prog, consts, best["prog"],
                                       best["consts"], n_inputs, width, arch)}
                if arch else {})}

@@ -954,6 +954,31 @@ class TestConstMulWarmup(unittest.TestCase):
         self.assertEqual(warmup.call_count, 1)
         self.assertEqual(result["status"], "FAILED")
 
+    def test_adaptive_plan_stops_at_cost_model_lower_bound(self):
+        import pipeline as pipeline_mod
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,3")
+        plan = pipeline_mod._adaptive_search_plan(
+            spec, 64, True, 1, 4, 6, False)
+        self.assertEqual(plan["family"], "constmul")
+        self.assertEqual(plan["rust_cap"], 0)
+        self.assertEqual(plan["smt_cap"], 0)
+        self.assertFalse(plan["do_rust"])
+        self.assertFalse(plan["do_smt"])
+        self.assertIn("cost_model_lower_bound_1", plan["stopped"])
+        self.assertEqual(plan["optimality"], "cost_model_lower_bound")
+
+    def test_adaptive_plan_marks_fast_known_candidate(self):
+        import pipeline as pipeline_mod
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("and:0,1")
+        plan = pipeline_mod._adaptive_search_plan(
+            spec, 64, True, 2, 0, 0, True)
+        self.assertFalse(plan["do_rust"])
+        self.assertFalse(plan["do_smt"])
+        self.assertEqual(plan["family"], "bitwise")
+        self.assertIn("fast_known_candidate", plan["stopped"])
+
     def test_egraph_uses_cache_no_subprocess_on_second_run(self):
         import engine
         import egraph as egraph_mod
