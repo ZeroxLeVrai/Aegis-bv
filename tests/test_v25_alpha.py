@@ -258,6 +258,26 @@ class TestSmtWatchdogKill(unittest.TestCase):
         wd._kill()  # jamais de proc : aucun crash
         wd._kill()
 
+    def test_kill_closes_worker_output_and_joins_reader(self):
+        from smt_synth import SmtWatchdog
+        wd = SmtWatchdog()
+        worker = [
+            sys.executable, "-c",
+            "import json, time; "
+            "print(json.dumps({'ready': True}), flush=True); "
+            "time.sleep(120)",
+        ]
+        with mock.patch.object(wd, "_worker_cmd", return_value=worker):
+            self.assertTrue(wd._spawn())
+            proc = wd.proc
+            reader = wd.reader
+            self.assertIsNotNone(proc.stdout)
+            wd._kill()
+
+        self.assertIsNone(wd.proc)
+        self.assertTrue(proc.stdout.closed)
+        self.assertFalse(reader.is_alive())
+
 
 class TestRewriteIrDistinctPath(unittest.TestCase):
     def test_scan_file_untouched_when_rewrite_ir_differs(self):

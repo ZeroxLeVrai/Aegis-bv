@@ -15,6 +15,7 @@ from ir import MASK, ir_eval, op_cost, prog_cost, prog_on_tests  # noqa: E402
 from frontend import parse_expr  # noqa: E402
 
 import unittest  # noqa: E402
+from unittest import mock  # noqa: E402
 
 try:
     # Sonde le module RÉEL : smt_synth importe bitwuzla paresseusement,
@@ -273,6 +274,34 @@ class TestExtractDagExactDeadBranch(unittest.TestCase):
         greedy = extract(g, root)
         self.assertLessEqual(self._tree_dag_cost(tree),
                              self._tree_dag_cost(greedy))
+
+
+class TestExtractDagSharedChild(unittest.TestCase):
+    def test_exact_search_uses_child_sharing_without_greedy_fallback(self):
+        from egraph import extract_dag_exact, tree_to_prog
+
+        spec = [
+            ("add", 0, 1, 0, 0),
+            ("add", 2, 0, 0, 0),
+            ("add", 3, 1, 0, 0),
+        ]
+        g = EGraph(64)
+        root = g.from_ir(spec, [1], 1)
+        x = g.add(("var", 0))
+        one = g.add(("const", 1))
+        shared = g.add(("add", x, one))
+        cheaper = g.add(("add", shared, shared))
+        g.union(root, cheaper)
+
+        with mock.patch("egraph.extract",
+                        side_effect=AssertionError("unexpected greedy fallback")):
+            tree = extract_dag_exact(g, root)
+
+        prog, consts = tree_to_prog(tree, 1, 64)
+        self.assertEqual(prog_cost(prog), 2)
+        tests = [(0, 0), (1, 0), (7, 0), ((1 << 64) - 1, 0)]
+        self.assertEqual(prog_on_tests(spec, [1], 1, tests, 64),
+                         prog_on_tests(prog, consts, 1, tests, 64))
 
 
 if __name__ == "__main__":

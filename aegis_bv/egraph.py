@@ -19,6 +19,7 @@ PARTIE B intégrée :
 """
 
 import json
+import heapq
 import os
 
 from ops_ext import EXT_OPS
@@ -648,30 +649,20 @@ def extract(g, root, cache=None, dag_memo=None, cost_memos=None):
 
 
 def extract_dag_exact(g, root, max_states=4096):
-    """Extraction EXACTE minimisant le coût DAG, descendant depuis la racine.
+    """Extraction DAG-aware bornée (nom conservé pour compatibilité).
 
-    Le coût DAG est séparable : chaque e-classe partagée est payée UNE
-    seule fois quel que soit le nombre de parents qui la référencent.
-    L'exploration part donc de `root` et ne branche QUE sur les e-classes
-    réellement atteintes selon les choix courants — une branche morte plus
-    chère n'est jamais explorée ni facturée (le goulot historique itérait
-    sur TOUTES les classes de la fermeture, épuisait `max_states` sur les
-    expressions composées comme `(x*45)+(y*73)` et retombait sur
-    l'extracteur glouton). Chaque classe est décidée une seule fois
-    (mémoïsation dans `chosen`) ; le partage est ensuite matérialisé par
-    tree_to_prog (mémoïsation par valeur). Garde anti-cycle : un nœud dont
-    une classe enfant est sur la pile d'exploration est écarté. Si
-    `max_states` est atteint (graphes pathologiques), repli automatique
-    sur l'extracteur glouton `extract` — jamais de promesse non tenue.
+    L'exploration part de `root` et évite les classes mortes. La récurrence
+    compte une seule fois les références répétées à une même classe enfant;
+    des descendants communs à deux classes enfant distinctes peuvent encore
+    être surcomptés, donc cette recherche ne garantit pas le minimum global
+    du DAG. Si `max_states` est atteint, repli sur `extract`.
     """
     root = g.find(root)
 
     class _Budget(Exception):
         pass
 
-    # Bornes inférieures par classe (min sur les nœuds, enfants d'abord)
-    # sur la fermeture descendante : filtre les classes/branches non
-    # prouvables (cycles) avant tout branchement.
+    # Fermeture descendante des classes atteignables.
     rel = set()
     stack = [root]
     while stack:
@@ -682,27 +673,47 @@ def extract_dag_exact(g, root, max_states=4096):
         for node in g.classes.get(cid, ()):
             if node[0] not in ("var", "const"):
                 stack.extend(g.find(k) for k in node[1:])
-    lb = {}
-    for cid in sorted(rel, key=lambda c: -c):
-        best = float("inf")
-        for node in g.classes.get(cid, ()):
+    # Dijkstra sur les dépendances AND : une classe est extractible depuis un
+    # nœud lorsque toutes ses classes enfant ont une borne finie. Le max des
+    # bornes enfants reste une borne inférieure même si leurs DAG se recoupent.
+    lb = {cid: float("inf") for cid in rel}
+    pending = {}
+    child_max = {}
+    parents = {cid: [] for cid in rel}
+    for cid in rel:
+        for index, node in enumerate(g.classes.get(cid, ())):
             if node[0] in ("var", "const"):
-                best = 0
-                break
-            if all(g.find(k) in lb for k in node[1:]) and not any(
-                    lb[g.find(k)] == float("inf") for k in node[1:]):
-                best = min(best, op_cost(node[0])
-                           + sum(lb[g.find(k)] for k in node[1:]))
-        lb[cid] = best
+                lb[cid] = 0
+                continue
+            children = tuple(dict.fromkeys(g.find(k) for k in node[1:]))
+            ref = (cid, index)
+            pending[ref] = len(children)
+            child_max[ref] = 0
+            for child in children:
+                parents.setdefault(child, []).append(ref)
+
+    ready = [(0, cid) for cid, cost in lb.items() if cost == 0]
+    heapq.heapify(ready)
+    while ready:
+        cost, child = heapq.heappop(ready)
+        if cost != lb[child]:
+            continue
+        for parent, index in parents.get(child, ()):
+            ref = (parent, index)
+            pending[ref] -= 1
+            child_max[ref] = max(child_max[ref], cost)
+            if pending[ref] == 0:
+                node = g.classes[parent][index]
+                candidate = op_cost(node[0]) + child_max[ref]
+                if candidate < lb[parent]:
+                    lb[parent] = candidate
+                    heapq.heappush(ready, (candidate, parent))
 
     # ── Exploration descendante, mémoïsée ──
     # solve(cid) : coût minimal de la classe cid (jamais explorée si morte).
-    # Chaque classe est décidée UNE fois (mémo `chosen`) : comme le coût
-    # DAG est séparable, le choix optimal d'une classe ne dépend pas de qui
-    # la référence — la mémoïsation est exacte et rend l'exploration
-    # quasi-linéaire au lieu d'exponentielle. Les décisions installées
-    # pointent toujours vers des classes décidées APRÈS elles (enfants
-    # d'abord) : le graphe choisi est acyclique par construction.
+    # Chaque classe est décidée une fois. Le score additif est exact seulement
+    # lorsque les fermetures des enfants ne se recouvrent pas (hors références
+    # au même enfant, dédupliquées ci-dessous).
     chosen = {}
     onstack = set()
     states = [0]
@@ -723,7 +734,7 @@ def extract_dag_exact(g, root, max_states=4096):
                 if node[0] in ("var", "const"):
                     best, best_entry = 0, (0, node)
                     break
-                child_ids = [g.find(k) for k in node[1:]]
+                child_ids = list(dict.fromkeys(g.find(k) for k in node[1:]))
                 if any(lb.get(c, float("inf")) == float("inf")
                        for c in child_ids):
                     continue

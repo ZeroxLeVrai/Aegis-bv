@@ -17,7 +17,10 @@
 
 ## Étages (dans `aegis_bv/pipeline.py`)
 - **e-graph** (`egraph.py`) : saturation par règles apprises + extraction
-  exacte du coût DAG (`extract_dag_exact`, B&B, repli glouton).
+  DAG-aware bornée (`extract_dag_exact`, B&B). Les références répétées à une
+  même classe enfant sont dédupliquées ; des descendants partagés entre
+  classes distinctes peuvent encore être surcomptés. Budget épuisé : repli
+  glouton ; aucune minimalité globale n'est revendiquée.
 - **constmul** (`const_mul.py`) : `x*C` → chaînes add/sub/shl
   (Hacker's Delight 10-2, cache persistant, BFS Rust natif).
 - **constdiv** (`const_div.py`) : `x/d`, `x%d` → magic Granlund-Montgomery

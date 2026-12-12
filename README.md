@@ -20,8 +20,8 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
-cost 20 → 6–15, widths 8/16/32/64 + pow2 up to 128), exact DAG-cost e-graph
-extraction (branch-and-bound), hardware before/after benchmarking
+cost 20 → 6–15, widths 8/16/32/64 + pow2 up to 128), bounded DAG-aware
+e-graph extraction (branch-and-bound), hardware before/after benchmarking
 (`--bench-vs-llvm` via llvm-mca), a native Rust crate optimizer
 (`cargo-aegis`), a reusable GitHub Action, and a real-time web playground —
 everything fail-closed, everything Lean 4-certified.
@@ -62,8 +62,10 @@ One-command Colab demo:
 - **Frontend**: CLI expressions, LLVM IR (`--ll`), WAT (`--wat`); supported
   widths 8, 16, 32, 64 and 128 bits.
 - **E-graph** (egg-style): sound Hacker's Delight identities, learned rules,
-  known-bits analysis; extraction with DAG-cost sharing (each child e-class
-  counted once).
+  known-bits analysis; bounded DAG-aware extraction counts repeated immediate
+  child classes once. It can still overcount deeper subgraphs shared by
+  distinct child classes; exhausting its state budget falls back to greedy
+  extraction, so global DAG minimality is not guaranteed.
 - **Rust engine** (`-O3 + LTO fat + panic=abort`, no Cargo): 16-lane L1
   evaluation first, dead-register cuts, canonical ordering, sound
   neutral/absorbing rewrites, extended cancels, lock-free shared dedup

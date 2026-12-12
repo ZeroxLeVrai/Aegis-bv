@@ -20,6 +20,7 @@ for _p in (AEGIS, ROOT):
 from ir import parse_spec_ir, prog_cost  # noqa: E402
 
 import unittest  # noqa: E402
+from unittest import mock  # noqa: E402
 
 HAVE_RUSTC = shutil.which("rustc") is not None
 
@@ -144,6 +145,44 @@ class TestProtocolParsing(unittest.TestCase):
         prog, cost, status = self._run(["garbage line"])
         self.assertIsNone(prog)
         self.assertIn(status, ("ERROR", "INVALID_SPEC"))
+
+    def test_default_search_resources_are_bounded(self):
+        import engine
+        from types import SimpleNamespace
+
+        calls = {}
+
+        def fake_run(args, **_kwargs):
+            calls["args"] = args
+            return SimpleNamespace(
+                returncode=0, stdout="STATUS BUDGET_EXHAUSTED\n", stderr="")
+
+        with mock.patch("resources.resolve_resource_plan",
+                        return_value={"seen_bits": 24}), \
+                mock.patch.object(engine.subprocess, "run", side_effect=fake_run):
+            _prog, _cost, status = engine.run_engine(
+                parse_spec_ir("add:0,1"), [0, 1], 1, max_cost=2,
+                engine_bin="fake-engine")
+
+        self.assertEqual(status, "BUDGET_EXHAUSTED")
+        self.assertNotIn("--threads", calls["args"])
+        self.assertEqual(
+            calls["args"][calls["args"].index("--seen-bits") + 1], "24")
+
+    def test_worker_exit_without_status_is_not_invalid_spec(self):
+        import engine
+        from types import SimpleNamespace
+
+        with mock.patch.object(
+                engine.subprocess, "run",
+                return_value=SimpleNamespace(returncode=-9, stdout="",
+                                              stderr="")):
+            prog, _cost, status = engine.run_engine(
+                parse_spec_ir("add:0,1"), [0, 1], 1, max_cost=2,
+                engine_bin="fake-engine")
+
+        self.assertIsNone(prog)
+        self.assertEqual(status, "ERROR")
 
 
 if __name__ == "__main__":

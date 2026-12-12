@@ -102,8 +102,8 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
     """Lance la recherche. Retourne (prog | None, cost, status).
 
     demanded   : masque u64 (Demanded-Bits) ou None — garde sonore côté Rust.
-    seen_bits  : taille de la table de dédup (0/None = adaptatif au budget).
-    threads    : borne les workers Rust (anti-sur-souscription).
+    seen_bits  : taille de la table de dédup (None = borne RAM + budget).
+    threads    : borne les workers Rust (défaut auto du moteur).
     endgame    : A1 tablebase coûts 1-2 (None = défaut moteur).
     two_waves  : A3 vague noyau 7 op puis 15 op (None = défaut moteur).
     granular   : A5 file de tâches depth 0+1 (None = défaut moteur).
@@ -112,6 +112,12 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
               BUDGET_EXHAUSTED, TIMEOUT, INVALID_SPEC, RESOURCE_LIMIT, ERROR}.
     Le coût transmis est RECALCULÉ côté Python avant d'être retourné.
     """
+    if seen_bits is None:
+        from resources import resolve_resource_plan
+        plan = resolve_resource_plan("eco")
+        need = max(0, int(node_budget)) * 2
+        budget_bits = max(10, (need - 1).bit_length()) if need else 10
+        seen_bits = min(plan["seen_bits"], budget_bits)
     if engine_bin is None:
         engine_bin = compile_engine()
     args = [engine_bin,
@@ -149,7 +155,7 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
         if line.startswith("STATUS "):
             status = line[7:].strip()
     if r.returncode != 0:
-        return (None, 0, status if status != "ERROR" else "INVALID_SPEC")
+        return (None, 0, status)
     prog, cost, length = None, None, None
     for line in r.stdout.splitlines():
         parts = line.split()
