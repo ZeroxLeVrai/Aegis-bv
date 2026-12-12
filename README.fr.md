@@ -22,7 +22,7 @@ blanche. Zéro Mathlib, zéro `sorry`.
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
 Granlund–Montgomery (`udiv`/`urem` coût 20 → 6–15, largeurs 8/16/32/64 +
-pow2 jusqu'à 128), extraction e-graph exacte par coût DAG
+pow2 jusqu'à 128), extraction e-graph DAG-aware bornée
 (branch-and-bound), benchmark matériel avant/après (`--bench-vs-llvm` via
 llvm-mca), optimiseur natif de crates Rust (`cargo-aegis`), GitHub Action
 réutilisable et playground web temps réel — tout est fail-closed, tout est
@@ -135,7 +135,7 @@ Démo Colab en une commande :
   systématiques, classement micro-architectural des candidats, noyaux natifs
   Rust différentiels et rapports fail-closed étendus.
 - 0.1.0 : division/modulo par constante
-  (Granlund–Montgomery), extraction e-graph exacte par coût DAG,
+  (Granlund–Montgomery), extraction e-graph DAG-aware bornée,
   `--bench-vs-llvm`, `cargo-aegis`, GitHub Action réutilisable, playground
   web ; correctifs antérieurs inclus.
 - Historique complet : voir [CHANGELOG.md](CHANGELOG.md).

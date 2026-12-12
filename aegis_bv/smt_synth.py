@@ -379,7 +379,9 @@ class SmtWatchdog:
         self._lock = threading.Lock()
 
     def _kill(self):
-        proc, self.proc, self.q, self.reader = self.proc, None, None, None
+        proc, self.proc, self.q, reader = (
+            self.proc, None, None, self.reader)
+        self.reader = None
         if proc is None:
             return
         # V24.1.1 : fermer stdin PROPREMENT avant le kill — le fils sort de
@@ -398,6 +400,16 @@ class SmtWatchdog:
             proc.wait(timeout=5)
         except Exception:
             pass
+        if reader is not None:
+            reader.join(timeout=1)
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
+        if reader is not None:
+            reader.join(timeout=1)
 
     def _worker_cmd(self):
         d = os.path.dirname(os.path.abspath(__file__))
@@ -417,7 +429,8 @@ class SmtWatchdog:
             self.disabled = True
             return False
         self.q = queue.Queue()
-        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader = threading.Thread(
+            target=self._read_loop, args=(self.proc, self.q), daemon=True)
         self.reader.start()
         if self._recv(self.READY_TIMEOUT_S) is None or \
                 not self.proc or self.proc.poll() is not None:
@@ -427,13 +440,13 @@ class SmtWatchdog:
             return False
         return True
 
-    def _read_loop(self):
+    def _read_loop(self, proc, response_queue):
         try:
-            for line in self.proc.stdout:
-                self.q.put(line)
+            for line in proc.stdout:
+                response_queue.put(line)
         except Exception:
             pass
-        self.q.put(None)
+        response_queue.put(None)
 
     def _recv(self, timeout):
         try:

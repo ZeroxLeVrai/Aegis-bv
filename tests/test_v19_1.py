@@ -11,6 +11,7 @@ Garde-fous de la passe audit-driven V19.1 :
 """
 
 import os
+import importlib.util
 import random
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ for _p in (AEGIS, ROOT):
 from ir import base_tests, parse_spec_ir, prog_on_tests  # noqa: E402
 
 HAVE_RUSTC = shutil.which("rustc") is not None
+HAVE_BITWUZLA = importlib.util.find_spec("bitwuzla") is not None
 
 
 @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")
@@ -192,6 +194,7 @@ class TestSmtWatchdog(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("AEGIS_SMT_INPROC", None)
 
+    @unittest.skipUnless(HAVE_BITWUZLA, "module Python Bitwuzla indisponible")
     def test_unsat_true_equivalence(self):
         # (x + x) == (x << 1) : preuve complète, via le processus isolé.
         status, cex = self.smt.symbolic_equiv_ir_status(
@@ -199,6 +202,7 @@ class TestSmtWatchdog(unittest.TestCase):
         self.assertEqual(status, "UNSAT")
         self.assertIsNone(cex)
 
+    @unittest.skipUnless(HAVE_BITWUZLA, "module Python Bitwuzla indisponible")
     def test_sat_returns_counterexample(self):
         status, cex = self.smt.symbolic_equiv_ir_status(
             [("add", 0, 0, 0, 0)], [("xor", 0, 0, 0, 0)], [1], 1, timeout_s=30)
@@ -206,6 +210,7 @@ class TestSmtWatchdog(unittest.TestCase):
         self.assertIsInstance(cex, tuple)
         self.assertEqual(len(cex), 2)
 
+    @unittest.skipUnless(HAVE_BITWUZLA, "module Python Bitwuzla indisponible")
     def test_wrapper_keeps_ok_cex_contract(self):
         ok, cex = self.smt.symbolic_equiv_ir(
             [("add", 0, 0, 0, 0)], [("shl", 0, 1, 0, 0)], [1], 1, timeout_s=30)
@@ -216,6 +221,7 @@ class TestSmtWatchdog(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIsNotNone(cex)
 
+    @unittest.skipUnless(HAVE_BITWUZLA, "module Python Bitwuzla indisponible")
     def test_inproc_opt_out(self):
         os.environ["AEGIS_SMT_INPROC"] = "1"
         with mock.patch.object(self.smt, "_get_watchdog",
@@ -262,6 +268,7 @@ class TestSmtWatchdog(unittest.TestCase):
         self.assertTrue(wd.disabled)
         wd._kill()
 
+    @unittest.skipUnless(HAVE_BITWUZLA, "module Python Bitwuzla indisponible")
     def test_real_worker_is_a_persistent_process(self):
         status, _ = self.smt.symbolic_equiv_ir_status(
             [("add", 0, 0, 0, 0)], [("shl", 0, 1, 0, 0)], [1], 1,
