@@ -1141,10 +1141,9 @@ def optimize_ir(prog, consts, n_inputs, max_rounds=MAX_ROUNDS, width=64,
     Retourne (prog2, consts2, cost2) si STRICTEMENT moins cher, sinon None."""
     cur_cost = sum(op_cost(p[0]) for p in prog)
     best = apply_learned(prog, consts, n_inputs, width)
-    # V25.1 : warmup const-mul PARALLÈLE aussi ici (pas seulement dans
-    # pipeline.optimize) — optimize_ir appelé directement (playground,
-    # tests, outils) résout toutes les constantes en threads au 1er appel,
-    # puis 0 subprocess sur mémo. Générateur pur, fail-soft.
+    # Pré-résolution des multiplicateurs constants utiles ici aussi :
+    # optimize_ir est appelé directement hors pipeline. warmup ne lance un
+    # BFS que pour les constantes réellement utilisées par un nœud mul.
     try:
         from const_mul import warmup as _cm_warmup
         _cm_warmup(prog, consts, n_inputs, width=width)

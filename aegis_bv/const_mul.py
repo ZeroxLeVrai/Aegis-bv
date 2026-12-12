@@ -122,15 +122,13 @@ def cache_store(width, target, chain):
 
 
 def warmup(spec_prog, consts, n_inputs, width=64, max_targets=12):
-    """V25.1 — pré-résout en PARALLÈLE les chaînes const-mul probables.
+    """Pré-résout en parallèle les chaînes des multiplications constantes.
 
-    Cibles : les constantes multiplicatives distinctes de `spec_prog`
-    (c > 1, non puissance de 2) D'ABORD, puis les autres constantes de la
-    spec — la saturation e-graph crée des mul par factorisation bien au-delà
-    des mul littéraux. Résolution par `_chain_for` (BFS Rust natif, repli
-    Python) en threads, mémorisée : l'e-graph, `synthesize` et les scans
-    multi-blocs consomment ensuite le mémo processus (0 subprocess sur
-    constantes déjà vues, échecs compris).
+    Seuls les multiplicateurs constants effectivement utilisés par une
+    instruction `mul` sont pré-résolus : la saturation e-graph ne crée pas de
+    nœud `mul`, elle ne peut donc pas consommer des chaînes pour les autres
+    constantes. Résolution par `_chain_for` (BFS Rust natif, repli Python) en
+    threads, mémorisée pour l'e-graph et `synthesize`.
 
     Générateur pur — chaque chaîne reste re-vérifiée par les oracles du
     pipeline. Fail-soft : retourne le nombre de chaînes résolues, jamais
@@ -139,7 +137,7 @@ def warmup(spec_prog, consts, n_inputs, width=64, max_targets=12):
         return 0
     m = (1 << width) - 1
     n_base = n_inputs + len(consts)
-    mul_targets, other = [], []
+    mul_targets = []
     seen = set()
     for inst in spec_prog:
         if inst[0] == "mul":
@@ -149,12 +147,7 @@ def warmup(spec_prog, consts, n_inputs, width=64, max_targets=12):
                     if c > 1 and (c & (c - 1)) != 0 and c not in seen:
                         seen.add(c)
                         mul_targets.append(c)
-    for c in consts:
-        c &= m
-        if c > 1 and (c & (c - 1)) != 0 and c not in seen:
-            seen.add(c)
-            other.append(c)
-    targets = (mul_targets + other)[:max_targets]
+    targets = mul_targets[:max_targets]
     if not targets:
         return 0
     pending = [t for t in targets if cache_lookup(width, t) is None]
