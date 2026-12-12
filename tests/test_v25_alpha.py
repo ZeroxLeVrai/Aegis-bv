@@ -884,8 +884,7 @@ class TestMemVecConstSplat(unittest.TestCase):
 # ─────────────── v25.1.0 : warmup const-mul + cache e-graph ───────────────
 
 class TestConstMulWarmup(unittest.TestCase):
-    """v25.1.0 : warmup parallèle + cache V23 consulté par l'e-graph —
-    plus aucun subprocess Rust redondant sur constantes déjà vues."""
+    """Warmup ciblé et cache V23 consulté par l'e-graph."""
 
     def setUp(self):
         import const_mul
@@ -917,13 +916,43 @@ class TestConstMulWarmup(unittest.TestCase):
                                side_effect=AssertionError(
                                    "warmup ne doit pas lancer de subprocess "
                                    "sans rustc (repli BFS Python)")):
-            n = self.const_mul.warmup(spec, [0, 1, 45, 73], 2, width=64)
+            n = self.const_mul.warmup(spec, [0, 1, 45, 73, 123], 2,
+                                      width=64)
             self.assertEqual(n, 2)
             self.assertEqual(sorted(calls), [45, 73])
             calls.clear()
-            n2 = self.const_mul.warmup(spec, [0, 1, 45, 73], 2, width=64)
+            n2 = self.const_mul.warmup(spec, [0, 1, 45, 73, 123], 2,
+                                       width=64)
             self.assertEqual(n2, 2)
             self.assertEqual(calls, [], "mémo processus : 0 re-résolution")
+
+    def test_warmup_skips_non_multiply_specs(self):
+        import engine
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("add:0,1")
+        with mock.patch.object(
+                engine, "compile_engine",
+                side_effect=AssertionError("aucune compilation attendue")), \
+             mock.patch.object(
+                 self.const_mul, "_chain_for",
+                 side_effect=AssertionError("aucune recherche attendue")):
+            self.assertEqual(
+                self.const_mul.warmup(
+                    spec, [0, 1, 45, 73, 123, 315], 1, width=64),
+                0)
+
+    def test_pipeline_runs_egraph_warmup_once(self):
+        import const_mul
+        import pipeline as pipeline_mod
+        from ir import parse_spec_ir
+        spec = parse_spec_ir("mul:0,3")
+        with mock.patch.object(const_mul, "warmup", return_value=0) as warmup, \
+             mock.patch.object(const_mul, "synthesize", return_value=None):
+            result = pipeline_mod.optimize(
+                spec, [0, 1, 45], 1, width=64, max_cost=0,
+                smt_instrs=0, use_cache=False, verbose=False)
+        self.assertEqual(warmup.call_count, 1)
+        self.assertEqual(result["status"], "FAILED")
 
     def test_egraph_uses_cache_no_subprocess_on_second_run(self):
         import engine
