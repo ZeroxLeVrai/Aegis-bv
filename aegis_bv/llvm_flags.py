@@ -11,8 +11,9 @@ i64 sans effet de bord), un seul phi, aucun autre prédécesseur.
 import re
 
 FLAG_RE = re.compile(
-    r"^(%[\w.]+\s*=\s*(?:add|sub|mul|shl|lshr|ashr))\s+"
-    r"((?:nsw|nuw|exact)(?:\s+(?:nsw|nuw|exact))*)\s+(i64\s+.*)$")
+    r"^(%[\w.]+\s*=\s*(?:add|sub|mul|shl|lshr|ashr|udiv|urem))\s+"
+    r"((?:nsw|nuw|exact|disjoint)(?:\s+(?:nsw|nuw|exact|disjoint))*)"
+    r"\s+(i(?:8|16|32|64|128|256)\s+.*|<[^>]+>\s+.*)$")
 
 
 def extract_flags(text):

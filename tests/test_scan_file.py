@@ -91,15 +91,15 @@ class TestScanLL(unittest.TestCase):
         got = prog_on_tests(b["prog"], b["consts"], 2, [(7, 5)])[0]
         self.assertEqual(got, 13)  # (x+1)+y avec p0=x=7, p1=y=5
 
-    def test_three_free_vars_skipped_honestly(self):
+    def test_three_free_vars_supported(self):
         ll = ("define i64 @h(i64 %x, i64 %y, i64 %z) {\n"
               "  %a = add i64 %x, %y\n"
               "  %b = add i64 %a, %z\n"
               "  ret i64 %b\n}\n")
         blocks, skipped = scan_ll_blocks(ll)
-        self.assertEqual(len(blocks), 0)
-        self.assertTrue(any("variables libres" in s["reason"]
-                            for s in skipped))
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["n_inputs"], 3)
+        self.assertEqual(blocks[0]["inputs"], ["x", "y", "z"])
 
     def test_icmp_select_block(self):
         ll = ("define i64 @h(i64 %x) {\n"

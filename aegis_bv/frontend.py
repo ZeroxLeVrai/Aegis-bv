@@ -383,26 +383,50 @@ _LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor",
            "ashr": "ashr", "udiv": "udiv", "urem": "urem"}
 _LL_ICMP_MAP = {"eq": "icmpeq", "ult": "icmpult", "slt": "icmpslt"}
 
+_LL_SCALAR_TYPES = ("i8", "i16", "i32", "i64", "i128")
+_LL_VECTOR_RE = r"<(?:4|8|16|32|64)\s+x\s+i(?:8|16|32|64)>"
+_LL_VALUE_TYPE_RE = r"(?:i(?:8|16|32|64|128)|" + _LL_VECTOR_RE + ")"
+
 _LL_INST_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr|udiv|urem)\s+i64\s+"
+    r"^%([\w.]+)\s*=\s*(add|sub|mul|xor|and|or|shl|lshr|ashr|udiv|urem)"
+    r"\s+(?:(?:nuw|nsw|exact|disjoint)\s+)*(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+"
     r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
 _LL_ICMP_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt)\s+i64\s+"
-    r"(?:%([\w.]+)|(-?\d+))\s*,\s*(?:%([\w.]+)|(-?\d+))$")
+    r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt|ne|uge|ugt|ule|sge|sgt|sle)\s+"
+    r"(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    r"\s*,\s*(?:%([\w.]+)|(-?\d+))$")
 _LL_SELECT_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*i64\s+"
-    r"(?:%([\w.]+)|(-?\d+))\s*,\s*i64\s+(?:%([\w.]+)|(-?\d+))$")
-_LL_RET_RE = re.compile(r"^ret\s+i64\s+(?:%([\w.]+)|(-?\d+))$")
+    r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    r"\s*,\s*(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))$")
+_LL_CONV_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*(zext|sext|trunc|bitcast)\s+"
+    r"(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    r"\s*to\s+(?:"
+    + _LL_VALUE_TYPE_RE + r")$")
+_LL_FREEZE_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*freeze\s+(?:"
+    + _LL_VALUE_TYPE_RE
+    + r")\s+(?:%([\w.]+)|(-?\d+)|(poison|undef))$")
+_LL_RET_RE = re.compile(
+    r"^ret\s+(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_DEFINE_RE = re.compile(
-    r"define\s+(?:(?:[\w-]+)\s+)*?i64\s+@([\w.$-]+)\s*"
+    r"define\s+(?:(?:[\w-]+)\s+)*?(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+@([\w.$-]+)\s*"
     r"\(([^)]*)\)[^{}]*\{")
 _LL_PARAM_RE = re.compile(
-    r"^(?:noundef\s+)?i64\s+(?:noundef\s+)?%([\w.]+)$")
+    r"^(?:noundef\s+)?(?:range\([^)]*\)\s*)?(?:"
+    + _LL_VALUE_TYPE_RE + r")\s+(?:noundef\s+)?(?:align\s+\d+\s+)?"
+    r"%([\w.]+)$")
 _LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
-                 "getelementptr", "load ", "store ", "zext", "sext",
-                 "trunc", "alloca", "nuw", "nsw", "exact")
+                 "getelementptr", "load ", "store ", "alloca")
 
 
 def _ll_close_brace(text, open_brace):
@@ -450,12 +474,13 @@ def parse_ll(text):
             continue
         mp = _LL_PARAM_RE.match(p)
         if not mp:
-            raise ValueError(f"paramètre LLVM non supporté (i64 attendu) : {p!r}")
+            raise ValueError(f"paramètre LLVM non supporté : {p!r}")
         names[mp.group(1)] = n_inputs
-        types[mp.group(1)] = "i64"
+        type_match = re.match(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
+        types[mp.group(1)] = type_match.group(1) if type_match else "i64"
         n_inputs += 1
-    if n_inputs > 2:
-        raise ValueError("plus de deux paramètres i64 non supporté")
+    if n_inputs > 6:
+        raise ValueError("plus de six paramètres LLVM non supporté")
 
     consts = [0, 1]
     regs = dict(names)
@@ -476,18 +501,49 @@ def parse_ll(text):
         return regs[name]
 
     def require_i64(name, const, ctx):
-        if const is None and types.get(name) != "i64":
-            raise ValueError(f"{ctx} : %{name} n'est pas un i64")
+        typ = types.get(name)
+        if const is None and typ not in (
+                "i8", "i16", "i32", "i64", "i128") \
+                and not (isinstance(typ, str) and typ.startswith("<")):
+            raise ValueError(f"{ctx} : %{name} n'a pas un type entier supporté")
 
     parsed = []
     for raw in body.splitlines():
         line = raw.split(";")[0].strip()
         if not line:
             continue
+        if re.match(r"^[\w.$-]+:\s*$", line):
+            continue
         m = _LL_RET_RE.match(line)
         if m:
             ret_operand = (m.group(1), m.group(2))
             break
+        m = _LL_CONV_RE.match(line)
+        if m:
+            dst, op, s1, c1 = m.groups()
+            if c1 is None:
+                if s1 not in regs:
+                    raise ValueError(f"conversion vers %{dst} : registre %{s1} inconnu")
+                regs[dst] = regs[s1]
+            else:
+                regs[dst] = const_reg(int(c1) & MASK)
+            dest_type = re.search(r"\bto\s+(i(?:8|16|32|64|128)|<[^>]+>)",
+                                  line)
+            types[dst] = dest_type.group(1) if dest_type else "i64"
+            continue
+        m = _LL_FREEZE_RE.match(line)
+        if m:
+            dst, s1, c1, token = m.groups()
+            if token:
+                regs[dst] = const_reg(0)
+            elif c1 is None:
+                if s1 not in regs:
+                    raise ValueError(f"freeze %{dst} : registre %{s1} inconnu")
+                regs[dst] = regs[s1]
+            else:
+                regs[dst] = const_reg(int(c1) & MASK)
+            types[dst] = "i64"
+            continue
         m = _LL_INST_RE.match(line)
         if m:
             dst, op, s1, c1, s2, c2 = m.groups()
@@ -578,8 +634,10 @@ def parse_ll(text):
                          "au moins une instruction)")
     if rname not in regs:
         raise ValueError(f"ret vers un registre inconnu : %{rname}")
-    if types.get(rname) != "i64":
-        raise ValueError(f"ret i64 vers %{rname} de type {types.get(rname)} : refus")
+    if types.get(rname) not in ("i8", "i16", "i32", "i64", "i128") \
+            and not (isinstance(types.get(rname), str)
+                     and types[rname].startswith("<")):
+        raise ValueError(f"ret vers %{rname} de type {types.get(rname)} : refus")
 
     n_base = n_inputs + len(consts)
     ret_reg = regs[rname]
@@ -629,7 +687,8 @@ def _ll_func_bodies(text):
 
 def _ll_supported(line):
     return bool(_LL_INST_RE.match(line) or _LL_ICMP_RE.match(line)
-                or _LL_SELECT_RE.match(line))
+                or _LL_SELECT_RE.match(line) or _LL_CONV_RE.match(line)
+                or _LL_FREEZE_RE.match(line))
 
 
 def _ll_line_uses(line):
@@ -655,7 +714,8 @@ def scan_ll_blocks(text):
         for p in params.split(","):
             mp = _LL_PARAM_RE.match(p.strip())
             if mp:
-                gtypes[mp.group(1)] = "i64"
+                tm = re.search(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
+                gtypes[mp.group(1)] = tm.group(1) if tm else "i64"
         seg = []
         seg_defs = {}
 
@@ -665,15 +725,23 @@ def scan_ll_blocks(text):
             seg, seg_defs = [], {}
             if not lines:
                 return
-            target = ret_name if (ret_name and ret_name in defs
-                                  and defs[ret_name] == "i64") else None
+            target = None
+            if ret_name and ret_name in defs:
+                typ = defs[ret_name]
+                if typ in ("i8", "i16", "i32", "i64", "i128") \
+                        or typ.startswith("<"):
+                    target = ret_name
             if target is None:
-                i64_defs = [d for d, t in defs.items() if t == "i64"]
-                if not i64_defs:
+                integer_defs = [
+                    d for d, typ in defs.items()
+                    if typ in ("i8", "i16", "i32", "i64", "i128")
+                    or typ.startswith("<")
+                ]
+                if not integer_defs:
                     skipped.append({"func": fname,
-                                    "reason": "segment sans valeur i64"})
+                                    "reason": "segment sans valeur entière"})
                     return
-                target = i64_defs[-1]
+                target = integer_defs[-1]
             free = []
             for ln, _s, _e in lines:
                 for u in _ll_line_uses(ln):
@@ -681,14 +749,18 @@ def scan_ll_blocks(text):
                         free.append(u)
             if ret_name and ret_name not in defs and ret_name not in free:
                 free.append(ret_name)
-            if any(gtypes.get(u) != "i64" for u in free):
+            if any(gtypes.get(u) not in (
+                    "i8", "i16", "i32", "i64", "i128")
+                    and not (isinstance(gtypes.get(u), str)
+                             and gtypes[u].startswith("<"))
+                    for u in free):
                 skipped.append({"func": fname,
-                                "reason": "variable libre non-i64 ou inconnue"})
+                                "reason": "variable libre non-entière ou inconnue"})
                 return
-            if not 1 <= len(free) <= 2:
+            if not 1 <= len(free) <= 6:
                 skipped.append({"func": fname,
                                 "reason": f"{len(free)} variables libres "
-                                          "(1 ou 2 supportées)"})
+                                          "(1 à 6 supportées)"})
                 return
             rename = {u: f"p{i}" for i, u in enumerate(free)}
 
@@ -696,10 +768,12 @@ def scan_ll_blocks(text):
                 return re.sub(r"%([\w.]+)",
                               lambda m: "%" + rename.get(m.group(1), m.group(1)),
                               ln)
-            ps = ", ".join(f"i64 %{rename[u]}" for u in free)
-            mini = (f"define i64 @blk({ps}) {{\n"
+            ps = ", ".join(
+                f"{gtypes.get(u, 'i64')} %{rename[u]}" for u in free)
+            target_type = defs.get(target, "i64")
+            mini = (f"define {target_type} @blk({ps}) {{\n"
                     + "\n".join(ren(ln) for ln, _s, _e in lines)
-                    + f"\nret i64 %{rename.get(target, target)}\n}}\n")
+                    + f"\nret {target_type} %{rename.get(target, target)}\n}}\n")
             try:
                 prog, consts, n = parse_ll(mini)
             except ValueError as e:
@@ -738,7 +812,22 @@ def scan_ll_blocks(text):
                 flush()  # incohérence d'offset : fail-closed, bloc ignoré
                 continue
             dst = _LL_ANY_DEF_RE.match(line).group(1)
-            typ = "i1" if _LL_ICMP_RE.match(line) else "i64"
+            if _LL_ICMP_RE.match(line):
+                typ = "i1"
+            elif _LL_CONV_RE.match(line):
+                tm = re.search(r"\bto\s+(i(?:8|16|32|64|128)|<[^>]+>)",
+                               line)
+                typ = tm.group(1) if tm else "i64"
+            elif _LL_FREEZE_RE.match(line):
+                tm = re.search(r"\bfreeze\s+(i(?:8|16|32|64|128)|<[^>]+>)",
+                               line)
+                typ = tm.group(1) if tm else "i64"
+            else:
+                tm = re.search(r"\b(add|sub|mul|xor|and|or|shl|lshr|ashr|udiv|urem)"
+                               r"\s+(?:(?:nuw|nsw|exact|disjoint)\s+)*"
+                               r"(i(?:8|16|32|64|128)|<[^>]+>)",
+                               line)
+                typ = tm.group(2) if tm else "i64"
             seg.append((line, abs_start, span_end))
             seg_defs[dst] = typ
             gtypes[dst] = typ

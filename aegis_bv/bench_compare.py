@@ -1,4 +1,4 @@
-"""Aegis-bv 0.3.2 — harnais de benchmark reproductible (mesures RÉELLES).
+"""Aegis-bv 0.4.0 — harnais de benchmark reproducible (mesures RÉELLES).
 
     python -m aegis_bv.bench_compare --runs 5 --json bench_v22.json --md bench_v22.md
     python -m aegis_bv.bench_compare --runs 3 --lean --threads 2
@@ -170,7 +170,7 @@ def bench_one(entry, runs, threads, use_lean, node_budget, smt_budget):
 
 def to_markdown(rows, meta, use_lean):
     lines = [
-        "# Aegis-bv 0.3.2 — benchmark reproductible",
+        "# Aegis-bv 0.4.0 — benchmark reproductible",
         "",
         f"- CPU : `{meta['cpu']}` ({meta['cores']} cœurs, threads={meta['threads']})",
         f"- Python : `{meta['python']}` · rustc : `{meta['rustc']}`",
@@ -200,7 +200,7 @@ def to_markdown(rows, meta, use_lean):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Benchmark reproductible Aegis-bv 0.3.2")
+    ap = argparse.ArgumentParser(description="Benchmark reproducible Aegis-bv 0.4.0")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--lean", action="store_true",
@@ -228,7 +228,7 @@ def main(argv=None):
 
     meta = metadata(args.threads)
     print("═" * 78)
-    print(f" Aegis-bv 0.3.2 BENCH — {len(panel)} noyaux × {args.runs} runs"
+    print(f" Aegis-bv 0.4.0 BENCH — {len(panel)} noyaux × {args.runs} runs"
           f"  (Lean : {'oui' if args.lean else 'defer'})")
     print("═" * 78)
     rows = []
@@ -247,7 +247,7 @@ def main(argv=None):
     print("─" * 78)
     print(f" total mural : {total}s   (minimalité non établie)")
 
-    payload = {"version": "aegis-bv-0.3.2", "metadata": meta,
+    payload = {"version": "aegis-bv-0.4.0", "metadata": meta,
                "lean": bool(args.lean), "runs": args.runs,
                "total_wall_s": total, "rows": rows,
                "minimality_established": False}

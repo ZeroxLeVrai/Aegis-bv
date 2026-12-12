@@ -151,7 +151,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              width=64, free_consts=0, demanded=None, engine_threads=None,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
-             proof_mode="auto", arch=None):
+             proof_mode="auto", arch=None, constant_time=False):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -244,6 +244,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
             return fail(f"opération {p[0]} invalide à width={width}")
+    if constant_time and any(p[0] in ("udiv", "urem") for p in spec_prog):
+        return fail("mode constant-time : division/remainder variable interdite")
     # Ω 0.2.0a0 — intégrité de l'IR spec (fail-closed, après le garde SIMD pour
     # conserver le diagnostic existant sur les ops SIMD hors largeur).
     _tcb_spec = tcb_guard.validate_ir(spec_prog, consts, n_inputs, width)
@@ -575,6 +577,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         def cand_key(x):
             return x[3]
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
+        if constant_time and any(p[0] in ("udiv", "urem") for p in cand):
+            log("mode constant-time : candidat à latence variable rejeté")
+            continue
         # Ω 0.2.0a0 — intégrité TCB du candidat : un IR malformé n'atteint
         # jamais le juge (fail-closed, le candidat est simplement écarté).
         _tcb_cand = tcb_guard.validate_ir(cand, cconsts, n_inputs, width)
