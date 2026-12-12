@@ -1,7 +1,6 @@
 """Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4.
 
-STATUT : PRÉ-ALPHA. Le schéma `0.2.0a0` (PEP 440) marque explicitement une
-pré-version instable : pip n'installe pas ce paquet sans `--pre`, et ni
-l'API ni les résultats ne sont garantis entre deux versions.
+Version du paquet : `0.3.1` (PEP 440). L'API et les résultats peuvent évoluer
+entre les versions mineures.
 """
-__version__ = "0.2.0a0"
+__version__ = "0.3.1"

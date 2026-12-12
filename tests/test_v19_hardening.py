@@ -301,6 +301,31 @@ class TestBootNoDataLoss(unittest.TestCase):
 
 
 class TestSmokeCacheIsolation(unittest.TestCase):
+    def test_smoke_discovery_is_serial_to_avoid_resource_contention(self):
+        import contextlib
+        import ci_smoke
+        import time
+        active = 0
+        peak = 0
+
+        def fake_optimize(*_args, **_kwargs):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            time.sleep(0.005)
+            active -= 1
+            return {"status": "FAILED", "cost": None, "stage": None,
+                    "seconds": 0.0}
+
+        with mock.patch.object(ci_smoke, "optimize",
+                               side_effect=fake_optimize), \
+                mock.patch.object(ci_smoke.cache, "clear"), \
+                mock.patch.object(ci_smoke.egraph, "_RULES_CACHE",
+                                  dict(ci_smoke.egraph._RULES_CACHE)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ci_smoke.main(), 1)
+        self.assertEqual(peak, 1)
+
     def test_aegis_cache_points_inside_smoke_dir_before_clear(self):
         import ci_smoke
         recorded = {}

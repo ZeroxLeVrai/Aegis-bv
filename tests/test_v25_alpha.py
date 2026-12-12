@@ -212,7 +212,11 @@ class TestV25Wiring(unittest.TestCase):
             calls["seen_bits"] = kw.get("seen_bits")
             return (None, None, "EXHAUSTED_NO_CANDIDATE")
 
-        with mock.patch.object(engine, "run_engine",
+        with mock.patch.object(pipeline_mod, "optimize_ir",
+                               return_value=None), \
+                mock.patch.object(pipeline_mod.const_mul, "synthesize",
+                                  return_value=None), \
+                mock.patch.object(engine, "run_engine",
                                side_effect=fake_run_engine), \
                 mock.patch.object(engine, "compile_engine",
                                   return_value="mock-bin"), \
@@ -525,6 +529,7 @@ class TestCargoAegis(unittest.TestCase):
             captured = {}
 
             def fake_run(cmd, **kw):
+                captured["cmd"] = cmd
                 captured["cwd"] = kw.get("cwd")
                 captured["env_target"] = kw["env"]["CARGO_TARGET_DIR"]
                 captured["env_flags"] = kw["env"].get("RUSTFLAGS", "")
@@ -539,6 +544,20 @@ class TestCargoAegis(unittest.TestCase):
             self.assertFalse(captured["env_target"].startswith(crate))
             self.assertTrue(os.path.isabs(captured["env_target"]))
             self.assertIsNotNone(err)
+            self.assertEqual(captured["cmd"], ["cargo", "build"])
+            self.assertIn("-C opt-level=0", captured["env_flags"])
+
+    def test_cargo_aegis_imports_from_installed_package_context(self):
+        with tempfile.TemporaryDirectory() as td:
+            code = ("import sys; "
+                    f"sys.path.insert(0, {ROOT!r}); "
+                    "import aegis_bv.cargo_aegis")
+            env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(
+                [sys.executable, "-c", code], cwd=td, env=env,
+                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_full_pipeline_with_mocked_cargo_and_lean(self):
         import lean_judge
@@ -727,12 +746,12 @@ class TestPlaygroundApi(unittest.TestCase):
 # ─────────────── Version & i18n ────────────────────────────────────────────
 
 class TestVersionAndLocales(unittest.TestCase):
-    def test_version_25_alpha(self):
+    def test_package_version_031(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.2.0a0")
+        self.assertEqual(aegis_bv.__version__, "0.3.1")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.2.0a0"', f.read())
+            self.assertIn('version = "0.3.1"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -968,6 +987,44 @@ class TestConstMulWarmup(unittest.TestCase):
         self.assertIn("cost_model_lower_bound_1", plan["stopped"])
         self.assertEqual(plan["optimality"], "cost_model_lower_bound")
 
+    def test_specialized_constmul_candidate_skips_search_but_is_proved(self):
+        import contextlib
+        import const_mul
+        import engine
+        import pipeline as pipeline_mod
+        from ir import parse_spec_ir
+
+        spec = parse_spec_ir("mul:0,3")
+        consts = [0, 1, 315]
+        candidate = const_mul.synthesize(spec, consts, 1, width=64)
+        self.assertIsNotNone(candidate)
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {"AEGIS_STRICT_TCB": "1"}), \
+                mock.patch.object(pipeline_mod, "optimize_ir",
+                                  return_value=None), \
+                mock.patch.object(pipeline_mod.const_mul, "synthesize",
+                                  return_value=candidate), \
+                mock.patch.object(pipeline_mod.const_div, "synthesize",
+                                  return_value=None), \
+                mock.patch.object(engine, "compile_engine") as compile_engine, \
+                mock.patch.object(engine, "run_engine") as run_engine, \
+                mock.patch.object(pipeline_mod, "synthesize_with_consts") as smt, \
+                mock.patch.object(pipeline_mod, "verify_candidate",
+                                  return_value=(True, None)), \
+                contextlib.redirect_stderr(stderr):
+            result = pipeline_mod.optimize(
+                spec, consts, 1, name="t_exact_mul315", max_cost=5,
+                smt_instrs=5, use_cache=False, verbose=False, lean="defer",
+                race=True)
+
+        self.assertEqual(result["status"], "CANDIDATE")
+        compile_engine.assert_not_called()
+        run_engine.assert_not_called()
+        smt.assert_not_called()
+        self.assertIn("lean=DEFERRED", stderr.getvalue())
+        self.assertIn("verdict=CANDIDATE", stderr.getvalue())
+        self.assertNotIn("verdict=PROVED", stderr.getvalue())
+
     def test_adaptive_plan_marks_fast_known_candidate(self):
         import pipeline as pipeline_mod
         from ir import parse_spec_ir
@@ -1022,7 +1079,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 0.2.0a0", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.3.1", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):

@@ -49,6 +49,18 @@ WAT_FULL = """
 
 
 class TestScanLL(unittest.TestCase):
+    def test_rustc_function_attributes_are_scanned(self):
+        ll = ("define noundef i64 @rust_mul315(i64 noundef %x) "
+              "local_unnamed_addr #0 {\n"
+              "entry:\n"
+              "  %m = mul i64 %x, 315\n"
+              "  ret i64 %m\n}\n")
+        blocks, skipped = scan_ll_blocks(ll)
+        self.assertFalse(skipped)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["func"], "rust_mul315")
+        self.assertEqual(blocks[0]["inputs"], ["x"])
+
     def test_pure_and_impure_functions_split(self):
         blocks, skipped = scan_ll_blocks(LL_FULL)
         names = [b["func"] for b in blocks]

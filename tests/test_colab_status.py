@@ -35,6 +35,24 @@ class TestShellStrictness(unittest.TestCase):
 
 
 class TestVersionChecks(unittest.TestCase):
+    def test_tool_paths_persist_for_subsequent_shells(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.object(colab_setup, "HOME", home), \
+                mock.patch.dict(os.environ, {"PATH": "/usr/bin"}):
+            with open(os.path.join(home, ".bashrc"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("# existing config\n")
+            colab_setup._persist_tool_path()
+            colab_setup._persist_tool_path()
+            for profile in (".bashrc", ".profile"):
+                with open(os.path.join(home, profile), encoding="utf-8") as f:
+                    contents = f.read()
+                self.assertEqual(contents.count("# Aegis-bv toolchain PATH"), 1)
+                self.assertIn(os.path.join(home, ".elan", "bin"), contents)
+                self.assertIn(os.path.join(home, ".cargo", "bin"), contents)
+            self.assertTrue(os.environ["PATH"].startswith(
+                os.path.join(home, ".elan", "bin")))
+
     def test_missing_lean_is_not_ok(self):
         with mock.patch.object(colab_setup.shutil, "which", return_value=None):
             self.assertFalse(colab_setup._lean_version_ok())

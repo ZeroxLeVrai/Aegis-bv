@@ -1,4 +1,4 @@
-"""Aegis-bv v24.0.0 — harnais de benchmark reproductible (mesures RÉELLES).
+"""Aegis-bv 0.3.1 — harnais de benchmark reproductible (mesures RÉELLES).
 
     python -m aegis_bv.bench_compare --runs 5 --json bench_v22.json --md bench_v22.md
     python -m aegis_bv.bench_compare --runs 3 --lean --threads 2
@@ -65,6 +65,10 @@ PANEL = [
     ("sign_mask",    "lshr:0,3;sub:1,4", [0, 1, 63], 1, 2, None),
 ]
 
+def _smt_budget_for(arity, budget):
+    """Évite qu'une synthèse SMT multi-entrée monopolise chaque run du bench."""
+    return min(budget, 5) if arity > 1 else budget
+
 
 def _version(cmd):
     exe = shutil.which(cmd[0])
@@ -126,13 +130,14 @@ def bench_one(entry, runs, threads, use_lean, node_budget, smt_budget):
     spec = parse_spec_ir(text)
     spec_cost = prog_cost(spec)
     spec_lat = prog_latency(spec, consts, arity)
+    effective_smt_budget = _smt_budget_for(arity, smt_budget)
     times, statuses, costs, lats, stages = [], [], [], [], []
     for _ in range(runs):
         t0 = time.time()
         res = optimize(spec, consts, arity, name=f"bc_{name}",
                        max_cost=mc, smt_instrs=mc,
                        node_budget=node_budget,
-                       smt_time_budget=smt_budget,
+                       smt_time_budget=effective_smt_budget,
                        smt_bonus_s=2,
                        use_cache=False, verbose=False,
                        lean="inline" if use_lean else "defer",
@@ -165,7 +170,7 @@ def bench_one(entry, runs, threads, use_lean, node_budget, smt_budget):
 
 def to_markdown(rows, meta, use_lean):
     lines = [
-        "# Aegis-bv v24.0.0 — benchmark reproductible",
+        "# Aegis-bv 0.3.1 — benchmark reproductible",
         "",
         f"- CPU : `{meta['cpu']}` ({meta['cores']} cœurs, threads={meta['threads']})",
         f"- Python : `{meta['python']}` · rustc : `{meta['rustc']}`",
@@ -195,7 +200,7 @@ def to_markdown(rows, meta, use_lean):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Benchmark reproductible Aegis-bv v24.0.0")
+    ap = argparse.ArgumentParser(description="Benchmark reproductible Aegis-bv 0.3.1")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--lean", action="store_true",
@@ -223,7 +228,7 @@ def main(argv=None):
 
     meta = metadata(args.threads)
     print("═" * 78)
-    print(f" Aegis-bv v24.0.0 BENCH — {len(panel)} noyaux × {args.runs} runs"
+    print(f" Aegis-bv 0.3.1 BENCH — {len(panel)} noyaux × {args.runs} runs"
           f"  (Lean : {'oui' if args.lean else 'defer'})")
     print("═" * 78)
     rows = []
@@ -242,7 +247,7 @@ def main(argv=None):
     print("─" * 78)
     print(f" total mural : {total}s   (minimalité non établie)")
 
-    payload = {"version": "aegis-bv-v24.0.0", "metadata": meta,
+    payload = {"version": "aegis-bv-0.3.1", "metadata": meta,
                "lean": bool(args.lean), "runs": args.runs,
                "total_wall_s": total, "rows": rows,
                "minimality_established": False}

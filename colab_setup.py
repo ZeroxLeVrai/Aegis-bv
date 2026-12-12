@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import shlex
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (_HERE, os.path.join(_HERE, "aegis_bv")):
@@ -69,9 +70,30 @@ def _rustc_version_str():
     except OSError:
         return "?"
 
+def _persist_tool_path():
+    paths = (os.path.join(HOME, ".elan", "bin"),
+             os.path.join(HOME, ".cargo", "bin"))
+    os.environ["PATH"] = os.pathsep.join(paths) + os.pathsep + os.environ.get("PATH", "")
+    block = ("# Aegis-bv toolchain PATH\n"
+             f"export PATH={shlex.quote(os.pathsep.join(paths))}:\"$PATH\"\n")
+    for profile in (".bashrc", ".profile"):
+        path = os.path.join(HOME, profile)
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                content = handle.read()
+        except FileNotFoundError:
+            content = ""
+        start = content.find("# Aegis-bv toolchain PATH")
+        if start >= 0:
+            end = content.find("\n", content.find("\n", start) + 1)
+            content = content[:start] + content[end + 1:] if end >= 0 else content[:start]
+        content = content.rstrip("\n")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write((content + "\n\n" if content else "") + block)
+
 
 def install_all():
-    os.environ["PATH"] = f"{HOME}/.elan/bin:{HOME}/.cargo/bin:" + os.environ.get("PATH", "")
+    _persist_tool_path()
     t_all = time.time()
     print("═" * 70)
     print(tr("colab.banner"))

@@ -23,6 +23,19 @@ GOOD = ll("  %a = add i64 %x, 1\n  ret i64 %a")
 
 
 class TestLLVMValid(unittest.TestCase):
+    def test_rustc_attributes_on_definition_and_parameters(self):
+        text = (
+            "define noundef i64 @rust_mul315(i64 noundef %x) "
+            "local_unnamed_addr #0 {\n"
+            "  %m = mul i64 %x, 315\n"
+            "  ret i64 %m\n"
+            "}\n")
+        prog, consts, n = parse_ll(text)
+        self.assertEqual(n, 1)
+        self.assertEqual(prog[0][0], "mul")
+        self.assertEqual(prog_on_tests(prog, consts, n, [(7, 0)])[0],
+                         7 * 315)
+
     def test_simple_add(self):
         prog, consts, n = parse_ll(GOOD)
         self.assertEqual(n, 1)
