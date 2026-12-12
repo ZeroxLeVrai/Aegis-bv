@@ -68,7 +68,7 @@ def _cargo_build(crate, timeout=CARGO_TIMEOUT_S):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cargo-aegis",
-        description="Aegis-bv 0.3.1 : superoptimer un crate Rust avec "
+        description="Aegis-bv 0.3.2 : superoptimer un crate Rust avec "
                     "certificats Lean 4 (cargo aegis)")
     ap.add_argument("path", nargs="?", default=".",
                     help="racine du crate Cargo (défaut : répertoire courant)")
@@ -99,6 +99,7 @@ def main(argv=None):
         return 2
 
     from frontend import scan_file
+    import cache as cache_mod
     blocks = []
     for ll in ll_files:
         try:
@@ -106,15 +107,22 @@ def main(argv=None):
             blocks.extend(got)
         except (OSError, ValueError):
             continue
+    unique_blocks = {}
+    for block in blocks:
+        fp = cache_mod.fingerprint(
+            block["prog"], block["consts"], block["n_inputs"], 64)
+        unique_blocks.setdefault(fp, block)
+    blocks = list(unique_blocks.values())
     if not blocks:
         print(tr("cargo.no_blocks"))
         return 0
 
     entries = []
     sources = {}
-    for b in blocks:
+    for i, b in enumerate(blocks):
         name = "aegis_" + "".join(
-            c if c.isalnum() else "_" for c in f"{b['func']}_{b['index']}")
+            c if c.isalnum() else "_"
+            for c in f"{i}_{b['func']}_{b['index']}")
         res = optimize(b["prog"], b["consts"], b["n_inputs"], name=name,
                        max_cost=args.max_cost, lean="defer", width=64,
                        verbose=False, fast=True,
@@ -152,7 +160,7 @@ def main(argv=None):
 
     if args.emit_rust:
         from emitcode import emit_rust, EmitRefused
-        parts = ["// Généré par cargo-aegis (Aegis-bv 0.3.1) — certificat : "
+        parts = ["// Généré par cargo-aegis (Aegis-bv 0.3.2) — certificat : "
                  "proofs/aegis_certified.lean", ""]
         ok = 0
         for name, (b, res) in sources.items():

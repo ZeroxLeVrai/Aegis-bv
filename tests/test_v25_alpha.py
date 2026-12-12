@@ -613,6 +613,54 @@ class TestCargoAegis(unittest.TestCase):
             # le crate lui-même n'a PAS été sali (pas de target/)
             self.assertFalse(os.path.exists(os.path.join(crate, "target")))
 
+    def test_duplicate_ir_blocks_are_deduplicated_and_names_unique(self):
+        import cargo_aegis
+        import lean_judge
+        with tempfile.TemporaryDirectory() as td:
+            crate = self._make_crate(td)
+            first = {
+                "func": "toy::same", "index": 0, "n_inputs": 1,
+                "prog": [("mul", 0, 1, 0, 0)], "consts": [0, 315],
+            }
+            duplicate = dict(first)
+            distinct = {
+                "func": "toy::same", "index": 0, "n_inputs": 1,
+                "prog": [("add", 0, 0, 0, 0)], "consts": [0, 1],
+            }
+            optimize_names = []
+
+            def fake_optimize(*args, **kwargs):
+                optimize_names.append(kwargs["name"])
+                return {
+                    "status": "CANDIDATE", "cost": 1, "prog": [],
+                    "consts": [0, 1], "targ_lean": "target",
+                    "cand_lean": "candidate",
+                }
+
+            def fake_run_lean(code, path, arity=1, keep=False, timeout=300):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(code)
+                return ("OK", "", 0.01)
+
+            ll_files = ["first.ll", "second.ll"]
+            with mock.patch.object(cargo_aegis, "_cargo_build",
+                                   return_value=(ll_files, None)), \
+                    mock.patch("frontend.scan_file",
+                               side_effect=[([first], []),
+                                            ([duplicate, distinct], [])]), \
+                    mock.patch.object(cargo_aegis, "optimize",
+                                      side_effect=fake_optimize), \
+                    mock.patch.object(lean_judge, "run_lean",
+                                      side_effect=fake_run_lean), \
+                    redirect_stdout(io.StringIO()):
+                code = cargo_aegis.main([crate])
+
+            self.assertEqual(code, 0)
+            self.assertEqual(len(optimize_names), 2)
+            self.assertEqual(len(set(optimize_names)), 2)
+            self.assertTrue(optimize_names[0].startswith("aegis_0_"))
+            self.assertTrue(optimize_names[1].startswith("aegis_1_"))
+
     def test_missing_crate_refused(self):
         import cargo_aegis
         with tempfile.TemporaryDirectory() as td:
@@ -746,12 +794,12 @@ class TestPlaygroundApi(unittest.TestCase):
 # ─────────────── Version & i18n ────────────────────────────────────────────
 
 class TestVersionAndLocales(unittest.TestCase):
-    def test_package_version_031(self):
+    def test_package_version_032(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.3.1")
+        self.assertEqual(aegis_bv.__version__, "0.3.2")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.3.1"', f.read())
+            self.assertIn('version = "0.3.2"', f.read())
 
     def test_new_locale_keys_present(self):
         en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
@@ -1079,7 +1127,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 0.3.1", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.3.2", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):
