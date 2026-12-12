@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-bv"
-version = "0.2.0a0"
+version = "0.3.1"
 description = "Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4 (bv_decide, zéro sorry)"
 readme = "README.md"
 requires-python = ">=3.10"

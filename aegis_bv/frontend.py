@@ -393,8 +393,11 @@ _LL_SELECT_RE = re.compile(
     r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*i64\s+"
     r"(?:%([\w.]+)|(-?\d+))\s*,\s*i64\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_RET_RE = re.compile(r"^ret\s+i64\s+(?:%([\w.]+)|(-?\d+))$")
-_LL_DEFINE_RE = re.compile(r"define\s+i64\s+@([\w.]+)\s*\(([^)]*)\)\s*\{")
-_LL_PARAM_RE = re.compile(r"^i64\s+%([\w.]+)$")
+_LL_DEFINE_RE = re.compile(
+    r"define\s+(?:(?:[\w-]+)\s+)*?i64\s+@([\w.$-]+)\s*"
+    r"\(([^)]*)\)[^{}]*\{")
+_LL_PARAM_RE = re.compile(
+    r"^(?:noundef\s+)?i64\s+(?:noundef\s+)?%([\w.]+)$")
 _LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",

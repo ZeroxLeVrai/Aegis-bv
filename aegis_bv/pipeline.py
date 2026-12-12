@@ -41,7 +41,7 @@ def _random_tests(n_inputs, n, seed, width=64):
 
 
 def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
-                          rust_cap, smt_cap, fast):
+                          rust_cap, smt_cap, fast, candidate_sufficient=False):
     """Sélectionne les moteurs réellement utiles avant toute exécution.
 
     Le plan est une heuristique de ressources, jamais une preuve d'équivalence
@@ -67,6 +67,10 @@ def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
     stopped = []
     if fast and best_known is not None:
         stopped.append("fast_known_candidate")
+    elif candidate_sufficient:
+        do_rust = False
+        do_smt = False
+        stopped.append("specialized_candidate_available")
     if best_known == 1:
         do_rust = False
         do_smt = False
@@ -325,6 +329,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     # ── Étage constmul : x * C via chaîne add/sub/shl (générateur — les
     # oracles Bitwuzla + Lean revalident le candidat comme les autres) ──
+    specialized_candidate = False
     try:
         cm = const_mul.synthesize(spec_prog, consts, n_inputs, width=width)
     except Exception:
@@ -333,6 +338,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         p3, c3, cost3 = cm
         log(f"étage constmul : coût {cost3}")
         candidates.append(("constmul", p3, c3, cost3))
+        specialized_candidate = True
 
     # ── V25 : division/modulo par constante (Granlund-Montgomery, HD
     # ch. 10-9) — udiv/urem à diviseur constant → mulhu + shifts/adds.
@@ -478,7 +484,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     adaptive = _adaptive_search_plan(
         spec_prog, width, rust_ok, best_known,
-        rust_cap, smt_cap, fast)
+        rust_cap, smt_cap, fast,
+        candidate_sufficient=specialized_candidate and arch is None)
     rust_cap = adaptive["rust_cap"]
     smt_cap = adaptive["smt_cap"]
     do_rust = adaptive["do_rust"]
@@ -736,6 +743,28 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if best is None:
         return fail()
 
+    if lean == "defer":
+        import sys as _sys
+        _sys.stderr.write(
+            f"[TCB] pipeline {name} | "
+            f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
+            f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
+            f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
+            f"lean=DEFERRED | audits=0 | verdict=CANDIDATE "
+            f"| t={round(time.time() - t0, 1)}s\n")
+        return {"status": "CANDIDATE", "cost": best["cost"],
+                "spec_cost": spec_cost, "stage": best["stage"],
+                "prog": best["prog"], "consts": best["consts"],
+                "lean": best["lean"], "lean_s": 0.0,
+                "proof_mode": None,
+                "minimality": stage_stats.get("search_plan", {}).get(
+                    "optimality", "unknown"),
+                "targ_lean": targ_lean, "cand_lean": cand_lean,
+                "latency": prog_latency(best["prog"], best["consts"],
+                                        n_inputs, width),
+                "spec_latency": spec_latency,
+                "width": width, "seconds": round(time.time() - t0, 1)}
+
     # ── Observabilité TCB (verdict pipeline ≠ verdict TCB) ────────────────
     # Résumé honnête des oracles réellement sollicités. SKIPPED signifie
     # « étage non exécuté » — écrit, pas implicite. Un PROVED avec 0 audit
@@ -765,20 +794,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         f"lean={stage_stats.get('lean_status') or 'OK'} "
         f"| audits={tcb_audits} | verdict=PROVED "
         f"| t={round(time.time() - t0, 1)}s\n")
-
-    if lean == "defer":
-        return {"status": "CANDIDATE", "cost": best["cost"],
-                "spec_cost": spec_cost, "stage": best["stage"],
-                "prog": best["prog"], "consts": best["consts"],
-                "lean": best["lean"], "lean_s": 0.0,
-                "proof_mode": stage_stats.get("proof_mode"),
-                "minimality": stage_stats.get("search_plan", {}).get(
-                    "optimality", "unknown"),
-                "targ_lean": targ_lean, "cand_lean": cand_lean,
-                "latency": prog_latency(best["prog"], best["consts"],
-                                        n_inputs, width),
-                "spec_latency": spec_latency,
-                "width": width, "seconds": round(time.time() - t0, 1)}
 
     if use_cache:
         cache_mod.store(fp, cache_mod.build_entry(

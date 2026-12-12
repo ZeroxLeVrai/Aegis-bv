@@ -36,7 +36,7 @@ PRESETS = [
 _PAGE = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aegis-bv v25.0.0 — Verified Superoptimizer</title>
+<title>Aegis-bv 0.3.1 — Verified Superoptimizer</title>
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--edge:#1e2636;--txt:#dbe4f0;
 --dim:#7d8aa0;--acc:#7c6cff;--ok:#3fd68f;--warn:#f0b429;--bad:#f05e5e;
@@ -79,7 +79,7 @@ h3{font-size:13px;color:var(--dim);text-transform:uppercase;
 letter-spacing:.08em;margin-bottom:8px}
 .meta{font-family:var(--mono);font-size:13px;color:var(--dim)}
 </style></head><body>
-<h1>▚ Aegis-bv <span class="v">v25.0.0-alpha.1</span> — Verified Superoptimizer</h1>
+<h1>▚ Aegis-bv <span class="v">0.3.1</span> — Verified Superoptimizer</h1>
 <div class="sub">Chaque optimisation est prouvée par Lean 4 <code>bv_decide</code>
 + <code>#print axioms</code> et re-vérifiée par Bitwuzla — fail-closed :
 aucun statut sans preuve complète.</div>
@@ -273,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="aegis-playground",
-        description="Aegis-bv v25 : playground web temps réel "
+        description="Aegis-bv 0.3.1 : playground web temps réel "
                     "(localhost uniquement)")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args(argv)

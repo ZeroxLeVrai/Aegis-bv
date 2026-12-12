@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv v25 (1 page)
+# ARCHITECTURE — Aegis-bv 0.3.1 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →

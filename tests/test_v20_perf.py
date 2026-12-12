@@ -113,9 +113,9 @@ class TestPipelineRaceBudget(unittest.TestCase):
                                     use_cache=False, verbose=False)
         return res, rec
 
-    def test_race_honors_bonus_when_candidate_known(self):
+    def test_specialized_candidate_skips_race(self):
         res, rec = self._run(True, True)
-        self.assertEqual(rec["budget"], 5)
+        self.assertNotIn("budget", rec)
         self.assertEqual(res["status"], "PROVED")
         self.assertEqual(res["cost"], 4)
 
@@ -127,10 +127,11 @@ class TestPipelineRaceBudget(unittest.TestCase):
         res, _ = self._run(True, False)
         self.assertEqual(res["status"], "FAILED")
 
-    def test_sequential_and_race_agree(self):
+    def test_sequential_and_race_both_skip_for_specialized_candidate(self):
         _a, ra = self._run(True, True)
         _b, rb = self._run(False, True)
-        self.assertEqual(ra["budget"], rb["budget"])
+        self.assertNotIn("budget", ra)
+        self.assertNotIn("budget", rb)
 
 
 class TestLatency(unittest.TestCase):

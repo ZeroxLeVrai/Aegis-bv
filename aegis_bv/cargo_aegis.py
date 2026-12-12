@@ -24,6 +24,8 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from i18n import tr
 from ir import prog_cost
 from pipeline import optimize
@@ -48,10 +50,10 @@ def _cargo_build(crate, timeout=CARGO_TIMEOUT_S):
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = tmp
     env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "")
-                        + " --emit=llvm-ir -C debuginfo=0").strip()
+                        + " --emit=llvm-ir -C debuginfo=0 -C opt-level=0").strip()
     try:
         r = subprocess.run(
-            ["cargo", "build", "--release"], cwd=crate, env=env,
+            ["cargo", "build"], cwd=crate, env=env,
             capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         return None, "cargo introuvable (PATH ?)"
@@ -66,7 +68,7 @@ def _cargo_build(crate, timeout=CARGO_TIMEOUT_S):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cargo-aegis",
-        description="Aegis-bv v25 : superoptimer un crate Rust avec "
+        description="Aegis-bv 0.3.1 : superoptimer un crate Rust avec "
                     "certificats Lean 4 (cargo aegis)")
     ap.add_argument("path", nargs="?", default=".",
                     help="racine du crate Cargo (défaut : répertoire courant)")
@@ -150,7 +152,7 @@ def main(argv=None):
 
     if args.emit_rust:
         from emitcode import emit_rust, EmitRefused
-        parts = ["// Généré par cargo-aegis (Aegis-bv v25) — certificat : "
+        parts = ["// Généré par cargo-aegis (Aegis-bv 0.3.1) — certificat : "
                  "proofs/aegis_certified.lean", ""]
         ok = 0
         for name, (b, res) in sources.items():

@@ -107,10 +107,10 @@ class TestFastMode(unittest.TestCase):
         self.assertEqual(res["status"], "PROVED")
         self.assertEqual(calls, {"rust": 0, "smt": 0})
 
-    def test_default_still_searches(self):
+    def test_default_skips_search_after_specialized_gain(self):
         res, calls = self._run(False)
         self.assertEqual(res["status"], "PROVED")
-        self.assertGreater(calls["rust"] + calls["smt"], 0)
+        self.assertEqual(calls, {"rust": 0, "smt": 0})
 
 
 @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")

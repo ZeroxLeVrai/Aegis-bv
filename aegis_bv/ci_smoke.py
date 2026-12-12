@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -37,8 +36,10 @@ def main():
     print("═" * 70)
     print(" Aegis-bv SMOKE — découverte from scratch, juge Lean 4 en lot")
     print("═" * 70)
-    n_workers = max(1, min(len(TARGETS), os.cpu_count() or 1))
-    per_threads = max(1, (os.cpu_count() or 1) // n_workers)
+    # Une seule découverte lourde à la fois : Rust et Bitwuzla consomment
+    # chacun les ressources disponibles, et se concurrencer à 2 cœurs rend
+    # le smoke instable (OOM / rust=ERROR).
+    per_threads = max(1, min(2, os.cpu_count() or 1))
 
     def discover(target):
         name, spec_text, consts, arity, expect_cost = target
@@ -49,13 +50,12 @@ def main():
         return (name, spec_text, consts, arity, res)
 
     results = []; pendings = []
-    with ThreadPoolExecutor(max_workers=n_workers) as ex:
-        for name, spec_text, consts, arity, res in ex.map(discover, TARGETS):
-            results.append({"name": name, "status": res["status"], "cost": res["cost"],
-                            "stage": res["stage"], "ok": False, "seconds": res["seconds"]})
-            print(f"\n▶ {name}  (coût spec = {prog_cost(parse_spec_ir(spec_text))})")
-            print(f"  → {res['status']} coût={res['cost']} étage={res['stage']} ({res['seconds']}s)")
-            pendings.append((name, spec_text, consts, arity, res))
+    for name, spec_text, consts, arity, res in map(discover, TARGETS):
+        results.append({"name": name, "status": res["status"], "cost": res["cost"],
+                        "stage": res["stage"], "ok": False, "seconds": res["seconds"]})
+        print(f"\n▶ {name}  (coût spec = {prog_cost(parse_spec_ir(spec_text))})")
+        print(f"  → {res['status']} coût={res['cost']} étage={res['stage']} ({res['seconds']}s)")
+        pendings.append((name, spec_text, consts, arity, res))
     entries = []
     for name, spec_text, consts, arity, res in pendings:
         if res["status"] == "CANDIDATE":
