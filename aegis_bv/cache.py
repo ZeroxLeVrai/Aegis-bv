@@ -6,6 +6,7 @@ sous verrou. Preuve liée à (prog, consts, width), rejeu Lean à chaque hit.
 
 import json
 import os
+import sqlite3
 import threading
 
 from ir import (ICMPS, MASK, OPS, SHIFTS, SELECT, SIMD_OPS, mask_for,
@@ -20,6 +21,25 @@ def _cache_path():
     return os.environ.get("AEGIS_CACHE", os.environ.get("V13_CACHE",
                           os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                        ".cache", "verified_cache.json")))
+
+
+def _sqlite_enabled():
+    path = _cache_path().lower()
+    return path.endswith(".sqlite") or path.endswith(".sqlite3") or path.endswith(".db")
+
+
+def _sqlite_connect():
+    import sqlite3
+    path = _cache_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS verified_cache "
+        "(fingerprint TEXT PRIMARY KEY, entry TEXT NOT NULL)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS verified_cache_cost "
+        "ON verified_cache(json_extract(entry, '$.cost'))")
+    return conn
 
 
 def canon_ir(prog, consts, n_inputs, width=64):
@@ -76,6 +96,14 @@ def _validate_prog(prog, consts, n_inputs, width=64):
 
 
 def _load():
+    if _sqlite_enabled():
+        try:
+            with _sqlite_connect() as conn:
+                rows = conn.execute(
+                    "SELECT fingerprint, entry FROM verified_cache").fetchall()
+                return {fp: json.loads(entry) for fp, entry in rows}
+        except (OSError, ValueError, sqlite3.Error):
+            return {}
     try:
         with open(_cache_path()) as f:
             data = json.load(f)
@@ -87,6 +115,17 @@ def _load():
 
 
 def _store(data):
+    if _sqlite_enabled():
+        try:
+            with _sqlite_connect() as conn:
+                conn.execute("DELETE FROM verified_cache")
+                conn.executemany(
+                    "INSERT INTO verified_cache(fingerprint, entry) VALUES (?, ?)",
+                    [(fp, json.dumps(entry, sort_keys=True))
+                     for fp, entry in data.items()])
+            return
+        except (OSError, sqlite3.Error):
+            return
     path = _cache_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     import tempfile
@@ -206,6 +245,12 @@ def store(fp, entry):
 
 def clear():
     with _IO_LOCK:
+        if _sqlite_enabled():
+            try:
+                os.remove(_cache_path())
+            except OSError:
+                pass
+            return
         try:
             os.remove(_cache_path())
         except OSError:

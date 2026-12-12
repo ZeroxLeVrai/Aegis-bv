@@ -276,6 +276,7 @@ def _run_scan(args):
                         use_cache=not args.no_cache, verbose=False, lean="defer",
                         width=64, engine_threads=per_threads,
                         seen_bits=(plan["seen_bits"] if plan else None),
+                        constant_time=bool(getattr(args, "constant_time", False)),
                         use_lean_db=bool(getattr(args, "lean_db", False)))
 
     res_by_fp = {}
@@ -449,7 +450,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.3.2"
+        _ver = "0.4.0"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -484,6 +485,8 @@ def main(argv=None):
     ap.add_argument("--exhaustive", action="store_true",
                     help="forcer la recherche complète (Rust ∥ Bitwuzla "
                          "même après un gain d'étage 0 ; exclusif de --fast)")
+    ap.add_argument("--constant-time", action="store_true",
+                     help="refuser divisions/remainders et candidats à latence variable")
     ap.add_argument("--emit-simd-c", default=None, metavar="CHEMIN")
     ap.add_argument("--emit-simd-rust", default=None, metavar="CHEMIN")
     ap.add_argument("--rewrite-ir", default=None, metavar="CHEMIN",
@@ -572,7 +575,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.3.2 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.0 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -730,6 +733,7 @@ def main(argv=None):
                    seen_bits=plan["seen_bits"],
                    proof_mode=args.proof_mode,
                    arch=getattr(args, "arch", None),
+                   constant_time=bool(args.constant_time),
                    use_lean_db=bool(args.lean_db))
     print(tr("cli.status_line", status=res["status"]))
     if res["status"] in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE", "CANDIDATE"):

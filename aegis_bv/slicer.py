@@ -32,14 +32,14 @@ def _live_ins(prog, n_base, start, end):
     return sorted(used)
 
 
-def slice_prog(prog, consts, n_inputs, max_ops=10):
+def slice_prog(prog, consts, n_inputs, max_ops=10, max_inputs=2):
     n_base = n_inputs + len(consts)
     slices = []
     start = 0
     while start < len(prog):
         end = start
         while end < len(prog) and (end - start) < max_ops:
-            if len(_live_ins(prog, n_base, start, end + 1)) > 2:
+            if len(_live_ins(prog, n_base, start, end + 1)) > max_inputs:
                 break
             end += 1
         if end == start:

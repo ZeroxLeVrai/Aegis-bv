@@ -68,7 +68,7 @@ def _cargo_build(crate, timeout=CARGO_TIMEOUT_S):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cargo-aegis",
-        description="Aegis-bv 0.3.2 : superoptimer un crate Rust avec "
+        description="Aegis-bv 0.4.0 : superoptimer un crate Rust avec "
                     "certificats Lean 4 (cargo aegis)")
     ap.add_argument("path", nargs="?", default=".",
                     help="racine du crate Cargo (défaut : répertoire courant)")
@@ -160,7 +160,7 @@ def main(argv=None):
 
     if args.emit_rust:
         from emitcode import emit_rust, EmitRefused
-        parts = ["// Généré par cargo-aegis (Aegis-bv 0.3.2) — certificat : "
+        parts = ["// Généré par cargo-aegis (Aegis-bv 0.4.0) — certificat : "
                  "proofs/aegis_certified.lean", ""]
         ok = 0
         for name, (b, res) in sources.items():
