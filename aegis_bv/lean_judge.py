@@ -343,8 +343,11 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
     _validate_name(name)
     sig = " ".join(["(w : Nat)", "(hw : w ≥ 1)"]
                    + [f"({n} : BitVec w)" for n in input_names(arity)])
-    call_c = f"{name}_cand w " + " ".join(input_names(arity))
-    call_t = f"{name}_targ w " + " ".join(input_names(arity))
+    # `hw` fait partie de la signature des defs : l'omettre au site d'appel
+    # fait échouer l'élaboration (« x has type BitVec w but is expected to
+    # have type w ≥ 1 ») — bug latent 0.4.1, révélé par le juge réel.
+    call_c = f"{name}_cand w hw " + " ".join(input_names(arity))
+    call_t = f"{name}_targ w hw " + " ".join(input_names(arity))
     d_targ = f"def {name}_targ {sig} : BitVec w := {target_lean}"
     d_cand = f"def {name}_cand {sig} : BitVec w := {cand_lean}"
     if mode == "ring":
