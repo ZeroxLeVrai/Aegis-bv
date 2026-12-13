@@ -145,12 +145,26 @@ def _natize(lean):
 
 _MUL_LIT_RES = (re.compile(r"\*\s*\(?\d"), re.compile(r"\d\)?\s*\*"))
 
+# 0.4.1 — le juge ring (toNat + omega) ne tranche que de l'arithmétique
+# LINÉAIRE modulaire. Toute opérande bit-à-bit (xor/and/or/lshr/ashr/rot/
+# select/icmp/SIMD) dans la spec OU le candidat rend la tactique muette
+# (omega échoue, `try` avale, buts non clos) : la voie ring doit être
+# ÉCARTÉE, pas seulement « tentée puis escaladée » — un aiguillage faux
+# produit des fichiers que le kernel refuse et des diagnostics illisibles.
+_NON_RING_MARKS = ("^^^", "&&&", "|||", ">>>", "extractLsb",
+                   "BitVec.sshiftRight", "BitVec.slt", "if ")
+
 
 def _is_const_mul_pair(targ, cand):
     """True si (spec, candidat) est une identité de multiplication par
-    constante : la spec contient une multiplication LITTÉRALE (x * C), le
-    candidat n'en contient aucune (chaîne shl/add/sub) et aucun côté ne
-    relève du chemin nat (division, reste, mulhu)."""
+    constante PREUVABLE par ring : la spec contient une multiplication
+    LITTÉRALE (x * C), le candidat n'en contient aucune (chaîne
+    add/sub/shl), aucun côté ne relève du chemin nat (division, reste,
+    mulhu) et les DEUX côtés sont 100 % arithmétiques (aucun opérateur
+    bit-à-bit — omega ne sait pas les résoudre)."""
+    for side in (targ, cand):
+        if any(m in side for m in _NON_RING_MARKS):
+            return False
     if "/" in targ or "%" in targ or "toNat" in targ:
         return False
     if "/" in cand or "%" in cand or "toNat" in cand:
@@ -460,6 +474,12 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     cex = extract_cex(out, arity)
     if cex is not None:
         return ("CEX", cex, dt)
+    # Fail-closed 0.4.1 : un `sorry` (axiom ou « declaration uses ») n'est
+    # JAMAIS un OK — même si le returncode et l'audit d'axiomes passaient.
+    # Le refus ne doit pas attendre le garde de livraison (cli.py) : aucun
+    # statut OK ne doit sortir de run_lean avec une preuve trouée.
+    if "sorryAx" in out or "declaration uses 'sorry'" in out:
+        return ("FAIL", "sorry détecté dans la sortie Lean : " + out[-500:], dt)
     if r.returncode != 0 or "error" in low:
         return ("FAIL", out[-3500:], dt)
     ok, bad = audit_axioms(out)
@@ -646,8 +666,8 @@ def _run_batch_lean(code, path, timeout, names):
             r"(?im)^\s*(?:error|fatal error):", out):
         reason = f"Lean returncode={r.returncode}: {out[-3500:]}"
         return {n: ("FAIL", reason, dt) for n in names}
-    if "sorryAx" in out:
-        return {n: ("FAIL", "sorryAx détecté dans la sortie Lean", dt)
+    if "sorryAx" in out or "declaration uses 'sorry'" in out:
+        return {n: ("FAIL", "sorry détecté dans la sortie Lean", dt)
                 for n in names}
     if "deterministic timeout" in out.lower() or "maxheartbeats" in out.lower():
         return {n: ("TIMEOUT", out[-700:], dt) for n in names}
@@ -683,8 +703,16 @@ def certify_batch(entries, path, timeout=600, width=64):
         code = build_suite(built, width, nat_mode=mode)
         results = _run_batch_lean(code, path, timeout, names)
         total += sum(dt for _st, _info, dt in results.values())
-        if any(st == "FAIL" and _is_kernel_deep_recursion(info)
-               for st, info, _dt in results.values()):
+        bad = [(n, st, info) for n, (st, info, _dt) in results.items()
+               if st == "FAIL"]
+        ring_bad = any(_is_const_mul_pair(t, c)
+                       for n, _st, _info in bad
+                       for (m, t, c, _a, _meta) in built if m == n)
+        if bad and (_is_kernel_deep_recursion(bad[0][2]) or ring_bad):
+            # 0.4.1 : un échec ring (tactique omega muette sur une opérande
+            # hors domaine, kernel deep recursion…) n'est JAMAIS converti en
+            # OK — la suite entière est reconstruite dans le mode suivant,
+            # bv_decide en dernier juge complet (fail-closed inchangé).
             continue
         break
     return (results, code, total)
