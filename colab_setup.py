@@ -122,7 +122,17 @@ def install_all():
         print(tr("colab.bitwuzla_present")); steps.append(("Bitwuzla", 0.0))
     except ImportError:
         print(tr("colab.bitwuzla_install")); t0 = time.time()
-        subprocess.run([sys.executable, "-m", "pip", "install", "bitwuzla==0.11.1", "-q"], check=True, timeout=600)
+        # PEP 668 (Ubuntu 24.04+, Debian 12+) : l'environnement géré par le
+        # système refuse pip sans `--break-system-packages` — on tente
+        # l'installation normale puis le repli, sans masquer un vrai échec.
+        r = subprocess.run([sys.executable, "-m", "pip", "install",
+                            "bitwuzla==0.11.1", "-q"],
+                           timeout=600)
+        if r.returncode != 0:
+            subprocess.run([sys.executable, "-m", "pip", "install",
+                            "bitwuzla==0.11.1", "-q",
+                            "--break-system-packages"],
+                           check=True, timeout=600)
         import bitwuzla  # noqa: F401
         steps.append(("Bitwuzla", time.time() - t0))
         print(f"    ✓ bitwuzla 0.11.1  ({time.time() - t0:.0f}s)")
