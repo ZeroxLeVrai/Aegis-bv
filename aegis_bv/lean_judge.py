@@ -352,12 +352,19 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
                f"  apply BitVec.eq_of_toNat_eq\n"
                f"  simp only [{name}_cand, {name}_targ, {_RING_SIMP}] <;> omega\n")
     elif mode in ("bitwise", "bitwise_ac", "bitwise_dm"):
+        # Chaîne `first` : un lemme absent de cette version de Std ne tue
+        # que SA branche (l'élaboration d'une tactique ratée est rattrapée
+        # par `first`) — ac_rfl (instances AC, zéro nom de lemme) d'abord,
+        # puis le jeu de lemmes du mode, puis omega en dernier recours.
         simp_set = {"bitwise": _BITWISE_COMM_SIMP,
                     "bitwise_ac": _BITWISE_AC_SIMP,
                     "bitwise_dm": _BITWISE_DM_SIMP}[mode]
         thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
-               f"  simp only [{name}_cand, {name}_targ] <;> "
-               f"simp [{simp_set}]\n")
+               f"  simp only [{name}_cand, {name}_targ]\n"
+               f"  first\n"
+               f"  | ac_rfl\n"
+               f"  | simp [{simp_set}]\n"
+               f"  | omega\n")
     else:
         thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
                f"simp only [{name}_cand, {name}_targ] <;> bv_decide\n")

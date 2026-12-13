@@ -187,9 +187,10 @@ class TestPolymorphic(unittest.TestCase):
                 path=os.path.join(tempfile.gettempdir(), name + ".lean"))
             self.assertEqual(st, "OK", f"{name}: {str(info)[:400]}")
 
-    @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
     def test_parametric_rule_recorded(self):
-        """Promotion automatique : OK polymorphe → PARAMETRIC_LEAN_OK."""
+        """Promotion automatique : OK polymorphe → PARAMETRIC_LEAN_OK
+        (spécification mul×7 : un vrai candidat constmul est prouvé, le
+        test reste mécanique sans Lean)."""
         recorded = {}
 
         def fake_record(name, sp, sc, cp, cc, n, lean, width=64, widths=None,
@@ -209,9 +210,9 @@ class TestPolymorphic(unittest.TestCase):
             eng.run_engine.return_value = (None, 0, "TIMEOUT")
             eng.compile_engine = lambda: None
             res = pipeline_mod.optimize(
-                [("xor", 0, 1, 0, 0)], [], 2, name="t047_poly",
+                [("mul", 0, 3, 0, 0)], [0, 1, 7], 1, name="t047_poly",
                 use_cache=False, verbose=False, lean="inline")
-        self.assertEqual(res["status"], "PROVED")
+        self.assertEqual(res["status"], "PROVED", res.get("diagnosis"))
         self.assertIn("PARAMETRIC_LEAN_OK", recorded)
         self.assertEqual(recorded["PARAMETRIC_LEAN_OK"],
                          list(lean_judge.PROOF_WIDTHS))
