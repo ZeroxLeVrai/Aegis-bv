@@ -20,7 +20,7 @@ import engine
 import tcb_guard
 import uarch_twin
 from egraph import optimize_ir, record_rule
-from ir import (LeanConfig, MASK, SIMD_OPS, base_tests, op_cost,
+from ir import (LeanConfig, MASK, OP_ARITY, SIMD_OPS, base_tests, op_cost,
                 simd_width_ok,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits, prog_latency)
@@ -40,8 +40,80 @@ def _random_tests(n_inputs, n, seed, width=64):
             for _ in range(n)]
 
 
+def _proven_relevant_inputs(spec_prog, consts, n_inputs, width):
+    """Entrées dont la PERTINENCE est prouvée par témoins différentiels.
+
+    Une entrée i est pertinente dès qu'un couple de vecteurs ne différant
+    QUE par l'entrée i change la sortie : témoin irréfutable (une évaluation
+    concrète), jamais une heuristique. L'absence de témoin ne prouve PAS
+    l'irrélevance — k' est donc un minorant SÛR de la dépendance réelle."""
+    if n_inputs <= 0:
+        return 0
+    full = (1 << width) - 1
+    bases = [(0,) * n_inputs, (full,) * n_inputs]
+    tests, pairs = [], []
+    for i in range(n_inputs):
+        for base in bases:
+            t1, t2 = list(base), list(base)
+            t2[i] = full - t2[i]
+            pairs.append((i, len(tests), len(tests) + 1))
+            tests.append(tuple(t1))
+            tests.append(tuple(t2))
+    try:
+        got = prog_on_tests(spec_prog, consts, n_inputs, tests, width)
+    except Exception:
+        return 0
+    rel = set()
+    for inp, a, b in pairs:
+        if got[a] != got[b]:
+            rel.add(inp)
+    return len(rel)
+
+
+def _lower_bound_cost(spec_prog, consts, n_inputs, width):
+    """Borne inférieure SÛRE sur le coût de tout candidat équivalent.
+
+    Chaque instruction du IR fusionne au plus 3 registres (select/lut3) :
+    un programme à n instructions couvre au plus 2n+1 entrées distinctes,
+    donc couvrir k' entrées pertinentes exige n ≥ (k'-1)/2 instructions ;
+    chaque op coûte ≥ 1 (OP_COST/EXT_COST) → coût ≥ ⌈(k'-1)/2⌉. Les
+    constantes sont gratuites (registres de base). Retourne None si le
+    calcul échoue — la borne est une OPTIMISATION d'arrêt, jamais un
+    oracle : elle ne doit jamais sur-estimer."""
+    try:
+        if any(OP_ARITY.get(p[0], 2) >= 4 for p in spec_prog):
+            return None
+        k = _proven_relevant_inputs(spec_prog, consts, n_inputs, width)
+        return max(0, (k - 1 + 1) // 2)
+    except Exception:
+        return None
+
+
+def _final_minimality(stage_stats):
+    """Minimality honnête : borne exacte atteinte > épuisement d'espace >
+    borne triviale (coût 1) > inconnu. Jamais de claim absolu."""
+    plan = stage_stats.get("search_plan") or {}
+    opt = plan.get("optimality", "unknown")
+    if opt != "unknown":
+        return opt
+    if stage_stats.get("space_exhausted"):
+        return "space_exhausted"
+    return "unknown"
+
+
+def _anytime_budget_s():
+    """Budget Phase B Anytime (secondes) — AEGIS_ANYTIME_BUDGET, 2.0s par
+    défaut, 0 = illimité (comportement pré-0.4.1)."""
+    try:
+        v = float(os.environ.get("AEGIS_ANYTIME_BUDGET", "2.0"))
+    except ValueError:
+        v = 2.0
+    return v if v > 0 else 0.0
+
+
 def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
-                          rust_cap, smt_cap, fast, candidate_sufficient=False):
+                          rust_cap, smt_cap, fast, candidate_sufficient=False,
+                          lower_bound=None):
     """Sélectionne les moteurs réellement utiles avant toute exécution.
 
     Le plan est une heuristique de ressources, jamais une preuve d'équivalence
@@ -65,12 +137,23 @@ def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
     do_rust = bool(rust_ok and rust_cap >= 1)
     do_smt = bool(smt_cap >= 1)
     stopped = []
+    optimality = "cost_model_lower_bound" if best_known == 1 else "unknown"
     if fast and best_known is not None:
         stopped.append("fast_known_candidate")
     elif candidate_sufficient:
         do_rust = False
         do_smt = False
         stopped.append("specialized_candidate_available")
+    # 0.4.1 — Lower-Bound Early Exit : un candidat au niveau de la borne
+    # inférieure est OPTIMAL (aucun programme équivalent ne peut coûter
+    # moins — borne prouvée, cf. _lower_bound_cost) : la recherche s'arrête
+    # immédiatement, 0 ms de plus.
+    if (best_known is not None and lower_bound is not None
+            and best_known <= lower_bound):
+        do_rust = False
+        do_smt = False
+        stopped.append(f"lower_bound_{lower_bound}_reached")
+        optimality = "proved_optimal_lower_bound"
     if best_known == 1:
         do_rust = False
         do_smt = False
@@ -86,8 +169,7 @@ def _adaptive_search_plan(spec_prog, width, rust_ok, best_known,
         "rust_cap": rust_cap if do_rust else 0,
         "smt_cap": smt_cap if do_smt else 0,
         "stopped": stopped,
-        "optimality": "cost_model_lower_bound" if best_known == 1
-                       else "unknown",
+        "optimality": optimality,
     }
 
 
@@ -163,6 +245,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                      esquisse SMT (RESTREINT la recherche SMT — générateur de
                      candidats, jamais une preuve d'absence).
     B5 rule_widths : largeurs réellement prouvées, enregistrées avec la règle.
+    0.4.1 Anytime  : le mode par défaut COMBINE vitesse et optimalité :
+                     Phase A (étages algébriques) → Phase B (Rust cap C-1,
+                     budget court AEGIS_ANYTIME_BUDGET=2s, 0 = illimité)
+                     → arrêt immédiat si la borne inférieure exacte est
+                     atteinte (proved_optimal_lower_bound) ou si Rust
+                     épuise l'espace (minimality=space_exhausted). --fast
+                     reste le mode « Phase A seule » ; la preuve n'est
+                     JAMAIS affaiblie par ces choix de recherche.
     """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
@@ -394,6 +484,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             pass
 
     best_known = min((c for _, _, _, c in candidates), default=None)
+    # 0.4.1 — borne inférieure exacte (Lower-Bound) : k' entrées pertinentes
+    # prouvées par témoins ⇒ aucun candidat équivalent ne peut coûter moins
+    # que ⌈(k'-1)/2⌉. Si l'étage 0 a DÉJÀ atteint cette borne, la recherche
+    # Rust/SMT est mathématiquement inutile (arrêt immédiat).
+    lower_bound = _lower_bound_cost(spec_prog, consts, n_inputs, width)
+    if lower_bound is not None:
+        log(f"borne inférieure : coût ≥ {lower_bound} "
+            f"(entrées pertinentes prouvées)")
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
     # V21.1 chantier 2 : --fast — gain STRICT déjà obtenu à l'étage 0 :
@@ -437,16 +535,27 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
         # reliquat du budget global (jamais de dépassement).
+        # 0.4.1 — Phase B Anytime : quand un candidat de coût C existe déjà
+        # (étages algébriques), la recherche Rust ne cherche qu'à BATTRE C
+        # (cap C-1) sous un budget court (2s par défaut,
+        # AEGIS_ANYTIME_BUDGET, 0 = illimité) : s'il épuise l'espace,
+        # C est certifié optimal DANS L'ESPACE ; s'il trouve mieux, la
+        # solution est améliorée avant la preuve Lean finale.
         # Fail-soft (review « marche parfois ») : une exception du moteur
         # (compilation rustc, OSError…) ne doit JAMAIS tuer le run — l'étage
         # est un GÉNÉRATEUR de candidats, les oracles revalident tout ; on
         # perd au pire une optimisation, jamais une preuve.
         try:
+            timeout_eff = engine_timeout
+            if best_known is not None:
+                _ab = _anytime_budget_s()
+                if 0 < _ab < timeout_eff:
+                    timeout_eff = _ab
             return engine.run_engine(
                 spec_prog, consts, n_inputs, rust_cap, cexs=cexs,
                 node_budget=node_budget,
                 retry_noseen=(max_cost <= 4 or node_budget >= 200_000_000),
-                timeout=engine_timeout, demanded=dem, threads=engine_threads,
+                timeout=timeout_eff, demanded=dem, threads=engine_threads,
                 seen_bits=seen_bits, width=width)
         except Exception as exc:
             return (None, 0, "CRASH:" + type(exc).__name__)
@@ -496,7 +605,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     adaptive = _adaptive_search_plan(
         spec_prog, width, rust_ok, best_known,
         rust_cap, smt_cap, fast,
-        candidate_sufficient=specialized_candidate and arch is None)
+        candidate_sufficient=specialized_candidate and arch is None,
+        lower_bound=lower_bound)
     rust_cap = adaptive["rust_cap"]
     smt_cap = adaptive["smt_cap"]
     do_rust = adaptive["do_rust"]
@@ -555,6 +665,13 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 take_smt(smt_job(cap, budget))
 
     # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
+    # 0.4.1 — optimalité dans l'espace : la Phase B Rust a ÉPUISÉ l'espace
+    # coût ≤ C-1 sans aucun candidat valide ⇒ rien dans ce périmètre
+    # (opérateurs/constantes/profondeur du moteur) ne bat C. Jamais
+    # converti en optimalité absolue — claim honnête et scopé.
+    if (stage_stats.get("rust_status") == "EXHAUSTED_NO_CANDIDATE"
+            and best_known is not None):
+        stage_stats["space_exhausted"] = True
     best = None
     # Ω it.3 : candidats PROUVÉS collectés pour le classement uarch (--arch).
     proved_candidates = []
@@ -771,8 +888,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 "prog": best["prog"], "consts": best["consts"],
                 "lean": best["lean"], "lean_s": 0.0,
                 "proof_mode": None,
-                "minimality": stage_stats.get("search_plan", {}).get(
-                    "optimality", "unknown"),
+                "minimality": _final_minimality(stage_stats),
                 "targ_lean": targ_lean, "cand_lean": cand_lean,
                 "latency": prog_latency(best["prog"], best["consts"],
                                         n_inputs, width),
@@ -831,8 +947,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                                     n_inputs, width),
             "spec_latency": spec_latency, "width": width,
             "seconds": round(time.time() - t0, 1),
-            "minimality": stage_stats.get("search_plan", {}).get(
-                "optimality", "unknown"),
+            "minimality": _final_minimality(stage_stats),
             **({"uarch": uarch_report(spec_prog, consts, best["prog"],
                                       best["consts"], n_inputs, width, arch)}
                if arch else {})}
