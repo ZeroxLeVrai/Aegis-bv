@@ -372,9 +372,9 @@ class TestAutoPolymorphic(unittest.TestCase):
                                     verbose=False, lean="inline")
         self.assertEqual(res["status"], "PROVED")
         self.assertEqual(calls.get("timeout"), 0.4)
-        self.assertIn("POLYMORPHIC_LEAN_OK", recorded)
+        self.assertIn("PARAMETRIC_LEAN_OK", recorded)
         self.assertEqual(
-            recorded["POLYMORPHIC_LEAN_OK"], list((8, 16, 32, 64, 128)))
+            recorded["PARAMETRIC_LEAN_OK"], list((8, 16, 32, 64, 128)))
 
     def test_poly_gate_skips_shifts(self):
         """Des constantes hors portée générique (≥ 256) ne déclenchent pas
@@ -400,10 +400,10 @@ class TestAutoPolymorphic(unittest.TestCase):
 class TestVersion044(unittest.TestCase):
     def test_version_alignment(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.4.6")
+        self.assertEqual(aegis_bv.__version__, "0.4.7")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.4.6"', f.read())
+            self.assertIn('version = "0.4.7"', f.read())
 
 
 if __name__ == "__main__":

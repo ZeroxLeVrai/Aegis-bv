@@ -265,6 +265,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
              proof_mode="auto", arch=None, constant_time=False,
+             certify_ct=False, secret_inputs=None,
              trust_cache=False, anytime_budget=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
@@ -367,8 +368,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     for p in spec_prog:
         if p[0] in SIMD_OPS and not simd_width_ok(p[0], width):
             return fail(f"opération {p[0]} invalide à width={width}")
-    if constant_time and any(p[0] in ("udiv", "urem") for p in spec_prog):
+    if (constant_time or certify_ct) and any(
+            p[0] in ("udiv", "urem") for p in spec_prog):
         return fail("mode constant-time : division/remainder variable interdite")
+    # 0.4.7 — synthèse Constant-Time certifiée : --secret-inputs validé
+    # fail-closed (un indice hors portée est une erreur d'appel) ; la spec
+    # à select est réécrite branchless EN CANDIDAT (le juge re-valide tout,
+    # comme les autres étages générateurs).
+    if certify_ct:
+        for s in (secret_inputs or []):
+            if not isinstance(s, int) or not (0 <= s < n_inputs):
+                return fail(f"secret-input hors portée : {s!r} "
+                            f"(n_inputs={n_inputs})")
     # Ω 0.2.0a0 — intégrité de l'IR spec (fail-closed, après le garde SIMD pour
     # conserver le diagnostic existant sur les ops SIMD hors largeur).
     _tcb_spec = tcb_guard.validate_ir(spec_prog, consts, n_inputs, width)
@@ -443,6 +454,21 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
     cexs = []
     candidates = []
+
+    # ── 0.4.7 : étage CT-branchless — la spec à select est réécrite en
+    # forme masque arithmétique (générateur : Lean re-prouve l'équivalence
+    # comme pour tout autre candidat ; un select qui résiste → aucun
+    # candidat ct-safe → FAILED, jamais un PROVED qui fuite). ──
+    if certify_ct and any(p[0] == "select" for p in spec_prog):
+        try:
+            from branchless import force_branchless
+            _fb = force_branchless(spec_prog, consts, n_inputs, width)
+        except Exception:
+            _fb = None
+        if _fb is not None:
+            _fb_prog, _fb_consts = _fb
+            candidates.append(("ct_branchless", _fb_prog, _fb_consts,
+                               prog_cost(_fb_prog)))
 
     # ── Étage 0 : règles apprises + e-graph (+ fusion sémantique B1) ──
     # Une spec malformée (registre hors portée…) ne doit JAMAIS crasher le
@@ -746,8 +772,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         def cand_key(x):
             return x[3]
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
-        if constant_time and any(p[0] in ("udiv", "urem") for p in cand):
+        if (constant_time or certify_ct) and any(
+                p[0] in ("udiv", "urem") for p in cand):
             log("mode constant-time : candidat à latence variable rejeté")
+            continue
+        if certify_ct and any(p[0] == "select" for p in cand):
+            log("mode certify-ct : candidat à select (branchement) rejeté")
             continue
         # Ω 0.2.0a0 — intégrité TCB du candidat : un IR malformé n'atteint
         # jamais le juge (fail-closed, le candidat est simplement écarté).
@@ -836,7 +866,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     break
                 cur_cexs.append(cex)
                 log(f"↻ CEX x=0x{cex[0]:016x}")
-        if not ok or cost >= spec_cost:
+        # 0.4.7 --certify-ct : le candidat ct_branchless PEUT coûter plus
+        # que la spec — la transformation constant-time (select → masque
+        # arithmétique, prouvée) est elle-même le livrable ; la refuser
+        # reviendrait à refuser toute certification CT de la spec.
+        if not ok or (cost >= spec_cost
+                      and not (certify_ct and stage == "ct_branchless")):
             continue
         # Le différentiel (diff_check / verify_candidate SMT) a été réellement
         # exercé sur ce candidat : consigné pour la ligne [TCB] pipeline.
@@ -981,13 +1016,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     proof_scope=proof_scope or "WIDTHS_LEAN_OK")
     except Exception:
         pass
-    # 0.4.4 — preuve paramétrique ∀ (w : Nat) AUTOMATIQUE (roadmap 5) :
+    # 0.4.4/0.4.7 — preuve paramétrique ∀ (w : Nat) AUTOMATIQUE :
     # dès que l'identité prouvée est candidate à l'indépendance de largeur
     # (ops en anneau/bit-à-bit purs, constantes < 256), tenter la
-    # certification générique (toNat + omega / ac_rfl, puis bv_decide) sous
-    # budget court (AEGIS_POLY_BUDGET, 0.5s par défaut). Fail-soft intégral :
-    # un échec (ou lean absent) ne change JAMAIS le statut PROVED déjà
-    # acquis ; un succès élargit la portée de la règle enregistrée.
+    # certification générique (toNat + omega ; simp à réécriture ordonnée
+    # pour le bit-à-bit ; puis bv_decide) sous budget court
+    # (AEGIS_POLY_BUDGET, 0.5s par défaut). Émission générique
+    # (width_sym="w") : les constantes deviennent `(c : BitVec w)` — une
+    # identité NON universelle est alors rejetée par Lean (CEX/FAIL), pas
+    # mal typée. Fail-soft intégral : un échec (ou lean absent) ne change
+    # JAMAIS le statut PROVED déjà acquis — repli silencieux sur la preuve
+    # à largeur fixe ; un succès promeut la règle en PARAMETRIC_LEAN_OK
+    # (consommée à toute largeur par le e-graph, cf. egraph._rule_widths).
     _poly_scope = None
     if set(p[0] for p in best["prog"]) <= {"add", "sub", "mul", "xor",
                                            "and", "or", "shl"} \
@@ -995,9 +1035,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         try:
             from lean_judge import PROOF_WIDTHS, certify_polymorphic_ex
             _poly_budget = float(os.environ.get("AEGIS_POLY_BUDGET", "0.5"))
-            _t_poly = prog_to_lean(spec_prog, consts, n_inputs, None, width)
+            _t_poly = prog_to_lean(spec_prog, consts, n_inputs, None, width,
+                                   width_sym="w")
             _c_poly = prog_to_lean(best["prog"], best["consts"], n_inputs,
-                                   None, width)
+                                   None, width, width_sym="w")
             poly_st, _poly_info, poly_mode = certify_polymorphic_ex(
                 name, _t_poly, _c_poly, n_inputs,
                 path=os.path.join(tempfile.gettempdir(),
@@ -1010,11 +1051,43 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     record_rule(name, spec_prog, consts, best["prog"],
                                 best["consts"], n_inputs, best["lean"],
                                 width=width, widths=list(PROOF_WIDTHS),
-                                proof_scope="POLYMORPHIC_LEAN_OK")
+                                proof_scope="PARAMETRIC_LEAN_OK")
                 except Exception:
                     pass
         except Exception:
             pass
+    # ── 0.4.7 : certificat Constant-Time (--certify-ct) ──────────────────
+    # Deux théorèmes Lean en un fichier : équivalence fonctionnelle
+    # (bv_decide) + absence STRUCTURELLE de fuite (profil d'opcodes du
+    # candidat, rfl). Tout échec (Lean absent, preuve refusée, fuite
+    # résiduelle) → fail() : un PROVED qui fuite n'existe pas (fail-closed,
+    # jamais de statut PROVED sans certificat CT effectif).
+    ct_report = None
+    if certify_ct:
+        from constant_time import (ct_leaks, ct_opcodes,
+                                   certify_ct as _certify_ct)
+        _leaks = ct_leaks(best["prog"])
+        if _leaks:
+            return fail("AEGIS_CT : fuite résiduelle " + str(_leaks))
+        try:
+            _t_ct = prog_to_lean(spec_prog, consts, n_inputs, None, width)
+            _c_ct = prog_to_lean(best["prog"], best["consts"], n_inputs,
+                                 None, width)
+            _ct_st, _ct_info, _ct_dt = _certify_ct(
+                name + "_ct", _t_ct, _c_ct, n_inputs, width=width,
+                cand_prog=best["prog"], secret_inputs=secret_inputs,
+                path=os.path.join(tempfile.gettempdir(),
+                                  f"aegis_ct_{name}.lean"))
+        except Exception as exc:
+            return fail("AEGIS_CT : erreur certificat : "
+                        + f"{type(exc).__name__} : {exc}")
+        if _ct_st != "OK":
+            return fail("AEGIS_CT : certificat Constant-Time refusé ("
+                        + str(_ct_st) + ")")
+        ct_report = {"status": "OK", "ops": ct_opcodes(best["prog"]),
+                     "secret_inputs": list(secret_inputs or []),
+                     "seconds": round(_ct_dt, 3)}
+        stage_stats["ct_status"] = "OK"
     return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
             "stage": best["stage"], "prog": best["prog"],
             "consts": best["consts"], "lean": best["lean"],
@@ -1025,6 +1098,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             "spec_latency": spec_latency, "width": width,
             "seconds": round(time.time() - t0, 1),
             "minimality": _final_minimality(stage_stats),
+            "poly_proof": stage_stats.get("poly_proof"),
+            **({"ct": ct_report} if ct_report else {}),
             **({"uarch": uarch_report(spec_prog, consts, best["prog"],
                                       best["consts"], n_inputs, width, arch)}
                if arch else {})}

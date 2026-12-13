@@ -471,7 +471,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.6"
+        _ver = "0.4.7"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -619,7 +619,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.4.6 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.7 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -642,6 +642,22 @@ def main(argv=None):
     ap.add_argument("--emit-rust", default=None, metavar="CHEMIN",
                     help="V20 : exporter le programme prouvé en Rust "
                          "(fail-closed : refusé si non prouvé)")
+    ap.add_argument("--certify-ct", action="store_true",
+                    help="0.4.7 : synthèse Constant-Time certifiée — force "
+                         "la réécriture branchless (élimination des "
+                         "select) et refuse PROVED sans certificat Lean 4 "
+                         "CT (équivalence + absence structurelle de fuite)")
+    ap.add_argument("--secret-inputs", default=None, metavar="I,J",
+                    help="0.4.7 : indices des entrées secrètes (ex. 0 ou "
+                         "0,1) — consignés dans le certificat CT et le "
+                         "pack PCC")
+    ap.add_argument("--emit-pcc", default=None, metavar="CHEMIN",
+                    help="0.4.7 : émettre un pack Proof-Carrying Code JSON "
+                         "auto-suffisant (code optimisé, IR canonique, "
+                         "théorème Lean 4, empreinte SHA-256 liée)")
+    ap.add_argument("--verify-pcc", default=None, metavar="CHEMIN",
+                    help="0.4.7 : vérifier un pack PCC (intégrité SHA-256 "
+                         "+ rejeu du juge Lean 4), puis sortir")
     args = ap.parse_args(argv)
     if args.lang:
         from i18n import set_lang as _set_lang
@@ -652,6 +668,32 @@ def main(argv=None):
         os.environ["AEGIS_STRICT_TCB"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
+    # 0.4.7 : --verify-pcc — vérification d'un pack Proof-Carrying Code
+    # (intégrité SHA-256 + rejeu du juge Lean 4), puis sortie immédiate
+    # (code 0 = vérifié, 1 = refusé — fail-closed : sans Lean local le pack
+    # n'est JAMAIS déclaré vérifié).
+    if args.verify_pcc:
+        from pcc_bundle import verify_pcc_bundle
+        rep = verify_pcc_bundle(args.verify_pcc)
+        if rep["ok"]:
+            print(tr("cli.verify_pcc_ok", path=args.verify_pcc,
+                     name=str(rep["details"].get("name") or "?"),
+                     width=str(rep["details"].get("width") or "?")))
+            return 0
+        print(tr("cli.verify_pcc_fail", path=args.verify_pcc,
+                 codes=",".join(rep["codes"])))
+        return 1
+    # 0.4.7 : --secret-inputs "0,1" → [0, 1] (validé ensuite par le
+    # pipeline : un indice hors portée refuse le statut, fail-closed).
+    _secret_inputs = None
+    if getattr(args, "secret_inputs", None):
+        try:
+            _secret_inputs = [int(s) for s in
+                              str(args.secret_inputs).split(",")
+                              if s.strip() != ""]
+        except ValueError:
+            print(tr("cli.secret_invalid", v=args.secret_inputs))
+            return 2
     # Ω 0.2.0a0 : orchestrateur méta-cognitif — mode dédié, sortie immédiate.
     if args.omega_brain:
         try:
@@ -810,6 +852,8 @@ def main(argv=None):
                    proof_mode=args.proof_mode,
                    arch=getattr(args, "arch", None),
                    constant_time=bool(args.constant_time),
+                   certify_ct=bool(getattr(args, "certify_ct", False)),
+                   secret_inputs=_secret_inputs,
                    use_lean_db=bool(args.lean_db),
                    trust_cache=bool(args.trust_cache))
     print(tr("cli.status_line", status=res["status"]))
@@ -1019,6 +1063,44 @@ def main(argv=None):
             write_emitted(proved, path_emit, lang, n_inputs,
                           name=name, width=args.width)
             print(tr("cli.export_ok", path=path_emit, lang=lang))
+        # ── 0.4.7 : pack Proof-Carrying Code (--emit-pcc, fail-closed) ──
+        # Le pack embarque le code émis EN MÉMOIRE (C99/Rust — None si
+        # l'émission est refusée), l'IR canonique, la source du théorème
+        # Lean re-vérifié OK ci-dessus et l'empreinte SHA-256 liée.
+        if args.emit_pcc:
+            from pcc_bundle import emit_pcc_bundle
+            from emitcode import EmitRefused, emit_c, emit_rust
+            _proved = dict(res)
+            _proved["status"] = "PROVED"
+            _proved["lean"] = code
+            try:
+                try:
+                    _code_c = emit_c(_proved, n_inputs, name=name,
+                                     width=args.width)
+                except EmitRefused:
+                    _code_c = None
+                try:
+                    _code_rust = emit_rust(_proved, n_inputs, name=name,
+                                           width=args.width)
+                except EmitRefused:
+                    _code_rust = None
+                emit_pcc_bundle(
+                    args.emit_pcc, name=name, status="PROVED",
+                    width=args.width, n_inputs=n_inputs,
+                    spec_prog=spec_prog, spec_consts=consts,
+                    cand_prog=res["prog"], cand_consts=res["consts"],
+                    lean_source=code, proof_mode=res.get("proof_mode"),
+                    poly_proof=res.get("poly_proof"),
+                    ct_report=res.get("ct"),
+                    secret_inputs=_secret_inputs,
+                    code_c=_code_c, code_rust=_code_rust,
+                    cost=res["cost"], spec_cost=spec_cost,
+                    seconds=res.get("seconds"))
+            except (EmitRefused, ValueError, OSError) as exc:
+                print(tr("cli.pcc_refused", exc=exc))
+                _write_json(args, name, spec_cost, res, "PCC_REFUSED", False)
+                return 2
+            print(tr("cli.pcc_ok", path=args.emit_pcc))
         _write_json(args, name, spec_cost, res, "OK", True, artifact=out)
         return 0
     finally:

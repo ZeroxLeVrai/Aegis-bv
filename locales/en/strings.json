@@ -242,5 +242,10 @@
   "cli.uarch_line": "  uarch    : {arch} — {before} -> {cycles} cycles, critical path {crit}, {uops} uops, {energy} pJ (analytical model)",
   "cli.uarch_none": "  uarch    : unavailable for this program ({codes}) — no measurement invented",
   "omega_brain.error.source_unreadable": "omega-brain: source file unreadable",
-  "omega_brain.reason.proof_hash_missing": "The Lean proof artifact hash is missing or malformed."
+  "omega_brain.reason.proof_hash_missing": "The Lean proof artifact hash is missing or malformed.",
+  "cli.secret_invalid": "⚠ invalid --secret-inputs: {v} (expected comma-separated indices, e.g. 0,1)",
+  "cli.pcc_ok": "  PCC bundle: {path} → OK (Lean theorem + SHA-256 sealed)",
+  "cli.pcc_refused": "PCC bundle refused: {exc}",
+  "cli.verify_pcc_ok": "PCC bundle verified: {path} → OK (name={name}, width={width}, digest + Lean replay)",
+  "cli.verify_pcc_fail": "PCC bundle REJECTED: {path} → codes: {codes}"
 }

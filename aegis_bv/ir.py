@@ -562,9 +562,11 @@ def parse_spec_ir(text):
     return prog
 
 
-def spec_to_lean(spec_prog, consts, n_inputs, cfg=None, width=64):
+def spec_to_lean(spec_prog, consts, n_inputs, cfg=None, width=64,
+                 width_sym=None):
     """Émet la définition Lean de la spec (miroir exact de prog_to_lean)."""
-    return prog_to_lean(spec_prog, consts, n_inputs, cfg, width)
+    return prog_to_lean(spec_prog, consts, n_inputs, cfg, width,
+                        width_sym=width_sym)
 
 
 class LeanConfig:
@@ -596,11 +598,19 @@ def _lean_concat(parts):
     return out
 
 
-def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
+def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
     """Émission Lean d'un programme IR — chaîne d'expressions nommées.
     width=64 : sortie BYTE-IDENTIQUE à la V13 (compatibilité lean_sha du cache,
     vérifiée sur 9000 programmes aléatoires × 3 configs).
     SIMD 128 : décomposition par tranches `BitVec.extractLsb'` + `++`.
+
+    0.4.7 — width_sym (ex. "w") : émission GÉNÉRIQUE pour la preuve
+    polymorphe ∀ (w : Nat) — les littéraux de type deviennent
+    `(c : BitVec w)` au lieu de `(c : BitVec 64)` ; les amounts de rotation
+    deviennent `w - amt`. Uniquement bien typé pour les ops réellement
+    indépendantes de la largeur (gate du pipeline) ; toute op liée à la
+    largeur (SIMD, mulhu, ashr tronqué) produit un fichier que Lean rejette
+    honnêtement — jamais de statut OK sans preuve (fail-closed).
 
     V24.1 — DAG partagé : dès que len(prog) >= 3 et qu'un registre temporaire
     est lu plus d'une fois, la substitution textuelle récursive duplique
@@ -610,8 +620,9 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
     gardent une sortie inchangée (compatibilité lean_sha des caches/tests).
     """
     cfg = cfg or DEFAULT_LEAN_CONFIG
+    W = width_sym or width
     mask = mask_for(width)
-    sign_lit = f"({sign_for(width)} : BitVec {width})"
+    sign_lit = f"({sign_for(width)} : BitVec {W})"
     n_base = n_inputs + len(consts)
     reads = [0] * (n_base + len(prog))
     for _i, inst in enumerate(prog):
@@ -632,7 +643,7 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
               and any(reads[n_base + i] > 1 for i in range(len(prog))))
     names = input_names(n_inputs)
     for c in consts:
-        names.append(f"({c & mask} : BitVec {width})")
+        names.append(f"({c & mask} : BitVec {W})")
     exprs = []
     for inst in prog:
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
@@ -649,26 +660,28 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
                 else:
                     hi = ((mask << (width - amt)) & mask) if amt else 0
                     e = (f"((({a}) >>> {amt}) ||| "
-                         f"(if ({a} >>> {width - 1}) = (1 : BitVec {width}) then ({hi} : BitVec {width}) "
-                         f"else (0 : BitVec {width})))") if amt else a
+                         f"(if ({a} >>> {width - 1}) = (1 : BitVec {W}) then ({hi} : BitVec {W}) "
+                         f"else (0 : BitVec {W})))") if amt else a
             elif op == "rotl":
-                e = f"((({a}) <<< {amt}) ||| ({a} >>> {width - amt}))" if amt else a
+                amt2 = f"(w - {amt})" if width_sym else (width - amt)
+                e = f"((({a}) <<< {amt}) ||| ({a} >>> {amt2}))" if amt else a
             else:
-                e = f"((({a}) >>> {amt}) ||| ({a} <<< {width - amt}))" if amt else a
+                amt2 = f"(w - {amt})" if width_sym else (width - amt)
+                e = f"((({a}) >>> {amt}) ||| ({a} <<< {amt2}))" if amt else a
         elif op in EXT_OPS:
             e = ext_lean(op, a, b, names[r3], inst[4], width)
         elif op == SELECT:
-            e = f"(if {a} = (0 : BitVec {width}) then {names[r3]} else {names[r2]})"
+            e = f"(if {a} = (0 : BitVec {W}) then {names[r3]} else {names[r2]})"
         elif op == "icmpeq":
-            e = f"(if {a} = {b} then (1 : BitVec {width}) else (0 : BitVec {width}))"
+            e = f"(if {a} = {b} then (1 : BitVec {W}) else (0 : BitVec {W}))"
         elif op == "icmpult":
-            e = f"(if {a} < {b} then (1 : BitVec {width}) else (0 : BitVec {width}))"
+            e = f"(if {a} < {b} then (1 : BitVec {W}) else (0 : BitVec {W}))"
         elif op == "icmpslt":
             if cfg.use_slt:
-                e = f"(if BitVec.slt {a} {b} then (1 : BitVec {width}) else (0 : BitVec {width}))"
+                e = f"(if BitVec.slt {a} {b} then (1 : BitVec {W}) else (0 : BitVec {W}))"
             else:
                 e = (f"(if ({a} ^^^ {sign_lit}) < ({b} ^^^ {sign_lit}) "
-                     f"then (1 : BitVec {width}) else (0 : BitVec {width}))")
+                     f"then (1 : BitVec {W}) else (0 : BitVec {W}))")
         elif op == "udiv":
             # V25.1 : notation `/` (= BitVec.udiv via l'instance Div) — le
             # lemme BitVec.toNat_udiv matche directement cette forme pour la
@@ -681,7 +694,7 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
             # entière du produit plein (a*b < 2^(2w), aucun wraparound) ;
             # le transfert toNat + omega du juge constdiv la consomme
             # directement, là où extractLsb'/zeroExtend le bloquent.
-            e = (f"(BitVec.ofNat {width} "
+            e = (f"(BitVec.ofNat {W} "
                  f"({a}.toNat * {b}.toNat / {2 ** width}))")
         elif op in ("vxor128", "vxor256", "vxor512"):
             e = f"({a} ^^^ {b})"

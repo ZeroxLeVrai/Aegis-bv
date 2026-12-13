@@ -3,6 +3,43 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.4.7 — Preuves polymorphes universelles, Constant-Time certifié, PCC
+
+- **Phase 1 — preuves polymorphes ∀ (w : Nat) étendues** : `lean_judge`
+  gagne les modes bit-à-bit universels (`bitwise` : commutativité
+  xor/and/or ; `bitwise_ac` : + associativité ; `bitwise_dm` : + De Morgan)
+  via `simp` à réécriture ordonnée, aux côtés du mode algébrique `ring`
+  (transfert `toNat` + `omega`) — garde `(hw : w ≥ 1)` sur tous les
+  théorèmes génériques, escalade honnête (`certify_polymorphic_ex` :
+  ring → bitwise → bitwise_ac → bitwise_dm → bv_decide, aucun OK sans
+  Lean) ; `ir.prog_to_lean` gagne `width_sym` (émission générique
+  `(c : BitVec w)`, rotations `w - amt` — sortie inchangée sans l'option,
+  compat lean_sha des caches) ; le pipeline promeut automatiquement les
+  règles prouvées en `proof_scope="PARAMETRIC_LEAN_OK"` (repli silencieux
+  sur la preuve à largeur fixe ; `egraph._rule_widths` consomme les deux
+  noms de scope).
+- **Phase 2 — synthèse Constant-Time certifiée** : nouveau module
+  `constant_time.py` (stdlib pur) — modèle de fuite `{"udiv", "urem",
+  "select"}`, certificat Lean 4 à deux théorèmes (équivalence
+  fonctionnelle `bv_decide` + absence structurelle de fuite
+  `ct_safe = true` par `rfl` sur le profil d'opcodes embarqué), audit
+  d'axiomes PAR théorème ; `branchless.force_branchless` élimine tout
+  select (réécriture du suffixe généralisée : préfixe renuméroté,
+  condition select = résultat direct d'un icmp) ; CLI `--certify-ct` /
+  `--secret-inputs` : réécriture branchless forcée, candidats à
+  udiv/urem/select rejetés, statut PROVED refusé si le certificat Lean CT
+  échoue (fail-closed intégral, sans Lean compris).
+- **Phase 3 — Proof-Carrying Code** : nouveau module `pcc_bundle.py` —
+  `--emit-pcc CHEMIN.json` emballe code optimisé (C99/Rust émis en
+  mémoire), IR canonique, source du théorème Lean certifié, audit
+  d'axiomes, preuves polymorphe/CT et empreinte SHA-256 liée (payload
+  canonique) ; `--verify-pcc CHEMIN.json` vérifie format, intégrité
+  cryptographique (toute altération → `digest_mismatch`), cohérence
+  théorèmes/axiomes et REJOUe le juge Lean 4 — jamais ok sans rejeu
+  effectif ; versions alignées 0.4.7 (`__init__`, `pyproject.toml`,
+  `app.py`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, README, gabarit
+  d'issue, bench_compare) + suite `tests/test_047_roadmap.py`.
+
 ## 0.4.6 — Beyond Minotaur (4 phases)
 
 - **Phase 1 — tolérance au code LLVM réel** : découpage chirurgical par

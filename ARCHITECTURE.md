@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.6 (1 page)
+# ARCHITECTURE — Aegis-bv 0.4.7 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -53,9 +53,22 @@
   (`aegis-playground`) : écosystème 1-clic.
 - `cache.py` : cache de preuves rejouées Lean (accélérateur, jamais juge).
 - `branchless.py` (0.4.6) : templates branchless prouvés (abs/umin/umax/
-  cmask 64 bits, formes XOR-masque) — générateur de candidats, jamais juge.
+  cmask 64 bits, formes XOR-masque) — générateur de candidats, jamais juge ;
+  0.4.7 : `force_branchless` (élimination complète des select, suffixe
+  généralisé) au service de `--certify-ct`.
 - `egraph.extract_dag_exact_multi` (0.4.6) : extraction multi-racines avec
   déduplication globale des e-classes partagées (coût d'union exact).
+- `constant_time.py` (0.4.7) : synthèse Constant-Time certifiée — modèle de
+  fuite {udiv, urem, select}, certificat Lean à deux théorèmes (équivalence
+  `bv_decide` + absence structurelle de fuite `rfl`) ; CLI `--certify-ct` /
+  `--secret-inputs` (PROVED refusé sans certificat CT effectif).
+- `pcc_bundle.py` (0.4.7) : Proof-Carrying Code — `--emit-pcc` (code C99/
+  Rust, IR canonique, théorème Lean, SHA-256 lié) et `--verify-pcc`
+  (intégrité cryptographique + rejeu du juge Lean, fail-closed).
+- `lean_judge` polymorphe (0.4.7) : ∀ (w : Nat) bit-à-bit (`simp` ordonné :
+  commutativité, associativité, De Morgan) et arithmétique (`toNat` +
+  `omega`), garde `(hw : w ≥ 1)` ; promotion automatique
+  `PARAMETRIC_LEAN_OK` dans le pipeline (repli silencieux à largeur fixe).
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`
