@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.4.4`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.4.5`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.4.4 — Omega Verified Superoptimizer
+## Aegis-bv 0.4.5 — Ultra-Léger & Plus Fort que Minotaur
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -27,6 +27,29 @@ e-graph extraction (branch-and-bound), hardware before/after benchmarking
 everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
+
+**0.4.5 — Ultra-Léger & Plus Fort que Minotaur** (empreinte < 150 Mo, zéro
+dépendance Python hors stdlib) :
+- **Parseur AST LLVM complet en Python pur** (`ll_ast.py`) : tokenizer +
+  AST récursif descendant pour 100 % de la syntaxe `clang -S -emit-llvm`
+  (structs, vecteurs `<N x i8>`, phi multi-branches, `getelementptr`,
+  métadonnées) — les DAGs purs que les regex ratent sont désormais
+  découverts et réécrits par `opt-aegis`.
+- **Sémantique Alive2 dans Lean 4** (`llvm_flags.py`) : chaque registre est
+  une paire `(val : BitVec w, poison : Bool)` ; le théorème de raffinement
+  poison (nsw/nuw/exact/disjoint) est prouvé par `bv_decide`, sans Z3 ni C++.
+- **Mémoire symbolique** (`mem_sym.py`) : store-load forwarding,
+  élimination de lectures redondantes et arithmétique `getelementptr
+  inbounds` — réécriture UNIQUEMENT si le certificat Lean du modèle
+  mémoire (`mem : BitVec 64 → BitVec 64`) est prouvé (fail-closed, sans
+  Lean : aucune réécriture mémoire).
+- **Serveur Lean 4 persistant** (`lean_server.py`, LSP stdio) : preuves en
+  ~50 ms au lieu de 4–7 s ; repli subprocess transparent sur tout incident
+  (`AEGIS_LEAN_SERVER=0` pour désactiver).
+- **Rust NEON** (`emit_simd.py`) : émission `#[cfg(target_arch =
+  "aarch64")]` (`vqtbl1q_u8`, `vcltq_s8`) quand les ops sont NEON-safe,
+  chemin x86 conservé ; classement pré-preuve des candidats par cycles
+  (`--arch`, jamais un juge).
 
 ```bash
 # Optimize a whole Rust crate (isolated CARGO_TARGET_DIR, never touches

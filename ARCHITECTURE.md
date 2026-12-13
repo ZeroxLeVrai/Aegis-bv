@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.4 (1 page)
+# ARCHITECTURE — Aegis-bv 0.4.5 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -36,6 +36,13 @@
 - `ir.py` : sémantique de référence unique (`ir_eval`), coûts, émission
   Lean (`prog_to_lean`, let-bindings sur DAG partagé).
 - `lean_judge.py` : `build_suite` (+ `boost`), `run_lean`, verdicts.
+- `ll_ast.py` (0.4.5) : parseur AST LLVM récursif descendant en Python pur
+  (spans absolus) — complète `scan_ll_blocks` pour la découpe des DAGs
+  purs d'`opt-aegis` (priorité scanner, complément AST, `parse_ll` juge).
+- `mem_sym.py` (0.4.5) : mémoire symbolique + certificats Lean
+  (forwarding, déterminisme, non-aliasing) — réécriture fail-closed.
+- `lean_server.py` (0.4.5) : serveur Lean 4 persistant (LSP stdio),
+  repli subprocess transparent, `AEGIS_LEAN_SERVER=0` pour désactiver.
 - `mem_vec.py` : vectorisation SLP mémoire, nommage SSA unique (`%mv{i}va/vb`).
 - `resources.py` : profils eco/balanced/max/extreme (RAM/CPU/budgets).
 - `emitcode.py` : émission C99/Rust (refus sans PROVED).

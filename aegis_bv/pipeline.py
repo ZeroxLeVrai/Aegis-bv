@@ -729,6 +729,16 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if _mca_key is not None:
         def cand_key(x):
             return _mca_key(x)
+    elif arch is not None:
+        # 0.4.5 roadmap 5 : cycles réels estimés en clé secondaire
+        # (coût primaire inchangé) — le jumeau ne juge jamais, il ordonne.
+        _uarch_cycles = _rank_cycles(candidates, n_inputs, width, arch)
+        if _uarch_cycles:
+            def cand_key(x):
+                return (x[3], _uarch_cycles.get(id(x), float("inf")))
+        else:
+            def cand_key(x):
+                return x[3]
     elif _os.environ.get("AEGIS_LATENCY_TIEBREAK") == "1":
         def cand_key(x):
             return (x[3], prog_latency(x[1], x[2], n_inputs, width))
@@ -1021,10 +1031,31 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Ω it.3 — uarch_twin : classement multi-objectif APRÈS preuve uniquement.
-# Aucun statut n'est modifié : on ne fait que choisir PARMI des candidats
-# déjà PROVED, et exposer des mesures honnêtes (modèle analytique approché).
+# 0.4.5 roadmap 5 — classement PRÉ-preuve par cycles du jumeau
+# micro-architectural (--arch). Ne change QUE l'ordre de présentation des
+# candidats (coût primaire, cycles secondaires) : jamais un juge, jamais un
+# rejet — fail-soft total (uarch absent/erreur → repli coût abstrait).
 # ═══════════════════════════════════════════════════════════════════════════
+
+def _rank_cycles(candidates, n_inputs, width, arch):
+    """{id(candidat): cycles} pour le classement pré-preuve (fail-soft)."""
+    if not candidates:
+        return {}
+    max_rank = int(os.environ.get("AEGIS_UARCH_PRE_RANK_MAX", "64"))
+    items = candidates[:max(1, max_rank)]
+    try:
+        rows = uarch_twin.evaluate_bulk(
+            [(c[1], c[2], n_inputs, width) for c in items], arch=arch)
+    except Exception:
+        return {}
+    out = {}
+    for c, m in zip(items, rows):
+        try:
+            out[id(c)] = int((m or {}).get("cycles"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
 
 def uarch_select_proved(proved, spec_prog, consts, n_inputs, width, arch,
                         weights=None):

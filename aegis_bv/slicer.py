@@ -118,7 +118,7 @@ class _SkipBlock(Exception):
     """Le bloc ne peut pas être réécrit avec certitude → inchangé."""
 
 
-def rewrite_ll_blocks(text, optimized_map):
+def rewrite_ll_blocks(text, optimized_map, blocks=None):
     """Réassemble in-place les blocs `.ll` prouvés OK par Lean 4.
 
     optimized_map : {(func, index): {"prog", "consts", "n_inputs"}} — le
@@ -126,6 +126,11 @@ def rewrite_ll_blocks(text, optimized_map):
     où keys = liste des blocs réellement réécrits. Tout bloc absent de la
     map, non prouvé, ou dont le rendu LLVM n'est pas prouvable à l'identique
     reste STRICTEMENT inchangé (fail-closed).
+
+    blocks : liste de blocs précalculés (même format que scan_ll_blocks) ;
+    défaut = re-scan regex du texte. Permet à opt_aegis de fusionner les
+    blocs du parseur AST (ll_ast) avec ceux du scanner — la liste fournie
+    est utilisée telle quelle, sans re-scan.
 
     Garde-fous par bloc (un seul échec ⇒ bloc inchangé) :
       * n_inputs identiques ;
@@ -141,7 +146,8 @@ def rewrite_ll_blocks(text, optimized_map):
       * noms SSA frais uniques dans TOUT le fichier ; la dernière
         instruction réutilise le nom de cible d'origine.
     """
-    blocks, _skipped = scan_ll_blocks(text)
+    if blocks is None:
+        blocks, _skipped = scan_ll_blocks(text)
     edits = []
     rewritten = []
     for block in blocks:
