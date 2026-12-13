@@ -184,6 +184,25 @@ def _pshufb_rot_mask(rot, lanes128):
     return sum(lane << (128 * k) for k in range(lanes128))
 
 
+def _pshufb_perm_mask(perm, lanes128):
+    """0.4.4 — réseau de permutation d'octets générique : perm[i] = source
+    de l'octet de position i (dans le bloc 128 bits), répliqué par lane."""
+    lane = sum(perm(i) << (8 * i) for i in range(16))
+    return sum(lane << (128 * k) for k in range(lanes128))
+
+
+_SHUFFLE_NETS = (
+    ("reverse", lambda i: 15 - i),
+    ("swap16", lambda i: i ^ 1),
+    ("swap32", lambda i: i ^ 3),
+    ("swap64", lambda i: i ^ 7),
+    ("dword_swap", lambda i: i ^ 4),
+    ("qword_swap", lambda i: i ^ 8),
+    ("bcast0", lambda i: 0),
+    ("bcast15", lambda i: 15),
+)
+
+
 def _lane_cands(width):
     """Séquences candidates multi-instructions par voie 32 bits.
 
@@ -203,6 +222,13 @@ def _lane_cands(width):
         out.append(([("vpshufb", y, 2, 0, 0)], [mask]))
         out.append(([("vpshufb", x, 2, 0, 0), (xor, 3, y, 0, 0)], [mask]))
         out.append(([("vpshufb", x, 2, 0, 0), ("vadd32", 3, y, 0, 0)], [mask]))
+    # 0.4.4 - reseaux de permutation d'octets (remaniements inter-octets
+    # non rotationnels : inversion, swaps de sous-voies, diffusion).
+    for _name, perm in _SHUFFLE_NETS:
+        mask = _pshufb_perm_mask(perm, lanes128)
+        out.append(([("vpshufb", x, 2, 0, 0)], [mask]))
+        out.append(([("vpshufb", y, 2, 0, 0)], [mask]))
+        out.append(([("vpshufb", x, 2, 0, 0), (xor, 3, y, 0, 0)], [mask]))
     for s in _LANE_SHIFTS:
         for op in (xor, "vadd32", "vsub32"):
             out.append(([("vshl32", x, 2, 0, 0), (op, 3, y, 0, 0)], [s]))
@@ -255,4 +281,48 @@ def propose_lane_seq(spec_prog, consts, n_inputs, width=256):
                 return prog, list(cconsts), len(prog)
         except (ValueError, KeyError, IndexError):
             continue
+    return None
+
+
+# ── 0.4.4 — masques de comparaison vectoriels (roadmap 4) ─────────────────
+# Motif clé des parseurs SIMD (simdjson, UTF-8, Base64) : vpcmpgtb + 
+# vpmovmskb (masque de comparaison signée par octets → bitmask). Générateur
+# uniquement : les oracles du pipeline (diff_check puis juge Lean 4)
+# re-prouvent tout candidat.
+
+_CMP_PROBES = (
+    (0x00000000000000000000000000000000, 0x00000000000000000000000000000000),
+    (0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f, 0x80808080808080808080808080808080),
+    (0x80808080808080808080808080808080, 0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f),
+    (0x00ff00ff00ff00ff00ff00ff00ff00ff, 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f),
+    (0xffffffffffffffffffffffffffffffff, 0x00000000000000000000000000000000),
+    (0x4142434445464748494a4b4c4d4e4f50, 0x4142434445464748494a4b4c4d4e4f4f),
+)
+
+
+def propose_cmp_mask(spec_prog, consts, n_inputs, width=128):
+    """Détecte un masque de comparaison d'octets : vpcmpgtb (+ vpmovmskb).
+
+    Test extensionnel déterministe sur des sondes couvrant les frontières
+    de signe 8 bits (0x7f/0x80, octets égaux, mélanges) ; le pipeline
+    re-prouve le candidat en BitVec 128. 128 SEULEMENT : la sémantique
+    vpcmpgtb/vpmovmskb est figée à 16 octets."""
+    if width != 128 or n_inputs != 2 or not spec_prog:
+        return None
+    cands = (
+        [("vpcmpgtb", 0, 1, 0, 0)],
+        [("vpcmpgtb", 1, 0, 0, 0)],
+        [("vpcmpgtb", 0, 1, 0, 0), ("vpmovmskb", 2, 0, 0, 0)],
+        [("vpcmpgtb", 1, 0, 0, 0), ("vpmovmskb", 2, 0, 0, 0)],
+    )
+    spec_at = [_eval_at(spec_prog, consts, n_inputs, list(p), width)
+               for p in _CMP_PROBES]
+    for prog in cands:
+        try:
+            got = [_eval_at(prog, [0, 1], 2, list(p), width)
+                   for p in _CMP_PROBES]
+        except (ValueError, KeyError, IndexError):
+            continue
+        if got == spec_at:
+            return prog, [0, 1], len(prog)
     return None

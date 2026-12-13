@@ -181,6 +181,27 @@ def _format_lean_info(info, limit=400):
     return "\n".join(out)[:limit]
 
 
+def _run_llvm_pass(args):
+    """0.4.4 — passe module complet (opt-aegis) : scan multi-fonctions,
+    optimisation des DAGs purs, réécriture in-place après preuve Lean 4,
+    vérification `opt -passes=verify` (fail-soft si LLVM absent)."""
+    from opt_aegis import run_file
+    try:
+        out, report = run_file(args.llvm_pass, out=args.rewrite_ir,
+                               max_cost=args.max_cost,
+                               smt_instrs=args.smt_instrs,
+                               width=args.width)
+    except Exception as e:
+        print(tr("cli.llvm_pass_error", e=e))
+        return 2
+    if out is None:
+        print(tr("cli.llvm_pass_verify_fail"))
+        return 2
+    print(tr("cli.llvm_pass_done", out=out, proved=report["proved"],
+             blocks=report["blocks"], verify=report["verify"]))
+    return 0
+
+
 def _run_scan(args):
     from frontend import scan_file
     import cache as cache_mod
@@ -450,7 +471,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.3"
+        _ver = "0.4.4"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -466,6 +487,11 @@ def main(argv=None):
     src = ap.add_mutually_exclusive_group(required=False)
     src.add_argument("--expr"); src.add_argument("--spec"); src.add_argument("--wat")
     src.add_argument("--ll"); src.add_argument("--scan-file")
+    src.add_argument("--llvm-pass", default=None, metavar="FICHIER",
+                     help=("0.4.4 : passe module LLVM IR complet "
+                           "(multi-fonctions) — DAGs purs optimisés et "
+                           "réécrits in-place après preuve Lean 4, "
+                           "vérification opt -passes=verify (fail-soft)."))
     ap.add_argument("--arity", type=int, default=1, choices=(1, 2))
     ap.add_argument("--consts", default="0,1")
     ap.add_argument("--max-cost", type=int, default=6)
@@ -593,7 +619,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.4.3 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.4 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -711,12 +737,15 @@ def main(argv=None):
             f.write(export_isle(rs))
         print(tr("cli.export_rules_done", n=len(rs)))
         return 0
-    if args.rewrite_ir and (not args.scan_file
-                            or not args.scan_file.lower().endswith(".ll")):
+    if args.rewrite_ir and not getattr(args, "llvm_pass", None) and (
+            not args.scan_file or not args.scan_file.lower().endswith(".ll")):
         print(tr("cli.rewrite_requires_scan"))
         return 2
-    if not (args.expr or args.spec or args.wat or args.ll or args.scan_file):
+    if not (args.expr or args.spec or args.wat or args.ll or args.scan_file
+            or getattr(args, "llvm_pass", None)):
         ap.error(tr("cli.source_required"))
+    if getattr(args, "llvm_pass", None):
+        return _run_llvm_pass(args)
     if (args.emit_c or args.emit_rust) and args.scan_file:
         print(tr("cli.emit_single_target"))
         return 2
@@ -789,7 +818,16 @@ def main(argv=None):
         print(tr("cli.cost_line", spec_cost=spec_cost, cost=res["cost"],
                  gain=f"{gain:.0f}", stage=res["stage"]))
         print(tr("cli.proof_line", lean_s=res["lean_s"]))
-        print(tr("cli.minimality_note"))
+        # 0.4.4 — minimalité prouvée automatique : le message reflète le
+        # niveau réel établi par le pipeline (borne inférieure mathématique
+        # atteinte / espace épuisé), jamais un claim absolu non prouvé.
+        _mini = res.get("minimality")
+        if _mini == "proved_optimal_lower_bound":
+            print(tr("cli.minimality_proved_lb"))
+        elif _mini == "space_exhausted":
+            print(tr("cli.minimality_proved_space"))
+        else:
+            print(tr("cli.minimality_note"))
         ua = res.get("uarch")
         if ua and ua.get("ok"):
             print(tr("cli.uarch_line", arch=ua["arch"],
