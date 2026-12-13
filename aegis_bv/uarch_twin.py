@@ -71,6 +71,23 @@ _FLAGS = ("-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1")
 
 ARCHES = ("x86_64_zen4", "x86_64_golden_cove", "arm64_neoverse_v2", "riscv64_u74")
 DEFAULT_ARCH = "x86_64_zen4"
+# 0.4.6 : alias d'architectures — un P-core Alder Lake est micro-
+# architecturalement un Golden Cove (même table de ports/latences).
+ARCH_ALIASES = {"x86_64_alder_lake": "x86_64_golden_cove"}
+
+
+def resolve_arch(arch):
+    """Résout les alias d'architecture (AlderLake → table golden_cove P-core).
+    Lève ValueError si l'arch (ou son alias) est inconnue — fail-closed."""
+    seen = set()
+    while arch not in ARCHES:
+        if arch in seen or arch not in ARCH_ALIASES:
+            raise ValueError(f"architecture inconnue : {arch!r} "
+                             f"(connues : {', '.join(ARCHES)} ; "
+                             f"alias : {', '.join(ARCH_ALIASES)})")
+        seen.add(arch)
+        arch = ARCH_ALIASES[arch]
+    return arch
 
 # Classes de micro-opérations (l'ORDRE est le contrat de parité avec Rust).
 CLASSES = (
@@ -975,6 +992,30 @@ def _analyse(prog, consts, n_inputs, width, arch) -> Dict[str, Any]:
     }
 
 
+def port_pressure(prog, consts, n_inputs, width=64, arch=DEFAULT_ARCH):
+    """0.4.6 — PRESSION SUR LES PORTS d'exécution (par port, en cycles).
+
+    Réutilise l'abaissement du jumeau (mêmes µops que le modèle de cycles) :
+    chaque µop incrémente les ports de son masque (`_table(...)[2]`). Le
+    goulot d'étranglement (port le plus chargé) borne le débit — c'est le
+    critère de départage des candidats à coût IR égal (ex. cmov vs branche-
+    less : ce dernier disperse sur 4 ports ALU au lieu d'en saturer un).
+
+    Retourne {"ports": [cycles par port], "bottleneck": index du port le
+    plus chargé, "bottleneck_cycles": sa charge, "cycles": borne de débit}
+    — {"ok": False, "codes": …} si l'abaissement échoue (fail-soft)."""
+    ref = _analyse(prog, consts, n_inputs, width, resolve_arch(arch))
+    if not ref.get("ok"):
+        return {"ok": False, "codes": list(ref.get("codes", []))}
+    busy = list(ref["port_busy"]) + [0] * 8
+    worst = max(range(len(busy)), key=lambda i: busy[i]) if any(busy) else 0
+    return {"ok": True, "arch": ref["arch"], "ports": busy,
+            "bottleneck": worst,
+            "bottleneck_cycles": busy[worst],
+            "cycles": ref["cycles"],
+            "uops": ref["uops"]}
+
+
 # ─────────────────────────────── Noyau natif ─────────────────────────────────
 
 
@@ -1098,7 +1139,13 @@ def evaluate(prog, consts, n_inputs, width=64, arch=DEFAULT_ARCH,
 
     Le Python est la référence ; le natif n'est accepté que s'il concorde
     EXACTEMENT sur les entiers et le SHA du listing (sinon repli + désactivation).
+    0.4.6 : alias d'architecture résolus (AlderLake → golden_cove) ;
+    arch inconnue → {"ok": False, "codes": ["arch_unknown"]} (fail-closed).
     """
+    try:
+        arch = resolve_arch(arch)
+    except ValueError:
+        return {"ok": False, "codes": ["arch_unknown"], "arch": arch}
     ref = _analyse(prog, consts, n_inputs, width, arch)
     if not use_native or not ref["ok"]:
         return ref
@@ -1144,6 +1191,11 @@ def evaluate_bulk(items: Sequence[Tuple[Any, Any, int, int]], *,
     items = list(items)
     if not items:
         return []
+    try:
+        arch = resolve_arch(arch)
+    except ValueError:
+        return [{"ok": False, "codes": ["arch_unknown"], "arch": arch}
+                for _ in items]
     workers = max(1, min(int(threads or (os.cpu_count() or 1)), 16, len(items)))
     binary = compile_native() if use_native else None
     if binary is not None:

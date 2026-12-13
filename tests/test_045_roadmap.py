@@ -67,10 +67,10 @@ J:
 
 class TestVersion045(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.4.5")
+        self.assertEqual(aegis_bv.__version__, "0.4.6")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.4.5"', f.read())
+            self.assertIn('version = "0.4.6"', f.read())
 
 
 class TestLlAstParser(unittest.TestCase):

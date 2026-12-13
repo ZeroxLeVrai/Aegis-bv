@@ -3,6 +3,41 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.4.6 — Beyond Minotaur (4 phases)
+
+- **Phase 1 — tolérance au code LLVM réel** : découpage chirurgical par
+  îlots purs (`ll_ast.pure_islands` — sous-graphes entiers/bit-à-bit
+  isolés au milieu d'une fonction contenant `call`, boucles, flottants) ;
+  pré-passe fail-soft `opt -passes=mem2reg` optionnelle
+  (`opt_aegis.mem2reg_prepass`, `AEGIS_MEM2REG=1`) ; flags `nuw`/`nsw`
+  par bloc dans le rapport `opt-aegis` (politique fail-closed : un bloc à
+  drapeaux n'est réécrit que sous preuve inconditionnelle) ; lifting
+  `phi` → `select` et templates *branchless* (`branchless.py` :
+  abs/umin/umax/cmask 64 bits, formes XOR-masque prouvées par
+  `bv_decide`) branchés comme générateur dans `optimize_ir` (le juge Lean
+  reste seul arbitre).
+- **Phase 2 — SIMD avancé** : nouvelles ops vectorielles 32 bits par voie
+  dans `ir.py` (`vextract32`, `vinsert32`, `vperm32`, `vsaddsat32`,
+  `vssubsat32`) avec évaluation différentielle, encodages Lean
+  (`extractLsb'`/`concat`, formule d'overflow par bit de signe pour la
+  saturation — sens = signe de l'opérande a) et émission C
+  `<immintrin.h>` / Rust `std::arch` x86_64 (`emit_simd.py`) pour
+  128/256/512 — la saturation 32 bits signée est émulée exactement (x86
+  n'a pas d'intrinsic `adds/subs_epi32`) ; `vperm32` à masque constant
+  uniquement (fail-closed).
+- **Phase 3 — modèle de coût silicium & multi-racines** : `uarch_twin.py`
+  gagne `port_pressure` (pression sur les ports d'exécution, goulot
+  d'étranglement) et `resolve_arch` (alias `x86_64_alder_lake` →
+  `golden_cove`, ValueError fail-closed sur arch inconnue) ;
+  `egraph.extract_dag_exact_multi` : extraction multi-racines d'un même
+  e-graph avec déduplication GLOBALE des e-classes partagées (le coût
+  d'union compte chaque classe une seule fois, sous-arbres partagés émis
+  une fois par `trees_to_prog`) ; repli fail-soft sur l'extraction
+  par racine.
+- **Phase 4 — consolidation** : version alignée sur 0.4.6 partout
+  (`__init__`, `pyproject.toml`, `cli.py`, `bench_compare.py`, README,
+  ARCHITECTURE) ; suite `tests/test_046_roadmap.py`.
+
 ## 0.2.0a0 — pré-alpha
 
 - Nouveau module `aegis_bv/omega_brain.py` : orchestrateur méta-cognitif Ω

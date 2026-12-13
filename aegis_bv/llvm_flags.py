@@ -145,6 +145,64 @@ def build_conditional_lean(name, targ, cand, arity, hyps, width=64):
     return code
 
 
+def certify_conditional(name, targ, cand, arity, hyps, width=64, timeout=60):
+    """Émet puis EXÉCUTE le théorème conditionnel (h_i : pas d'overflow /
+    pas de poison) → cand = targ. (status, info, dt) — fail-closed : OK
+    seulement si Lean prouve sans sorry et l'audit d'axiomes passe."""
+    from lean_judge import run_lean
+    code = build_conditional_lean(name, targ, cand, arity, hyps, width=width)
+    return run_lean(code, name + ".lean", arity=arity, timeout=timeout)
+
+
+def build_overflow_hypotheses_lean(name, width=64):
+    """0.4.6 — prédicats d'overflow EXPLICITES et leurs équivalences.
+
+    LLVM garantit `add nuw` (pas de débordement NON signé) et `add nsw`
+    (pas de débordement SIGNÉ). Ce certificat Lean :
+
+      1. définit les conditions d'overflow au plus près de la sémantique
+         LLVM, en Bool :
+         uadd_over x y : (x + y) <u x                    (wrap non signé)
+         sadd_over x y : (x ≥s 0 ∧ y ≥s 0 ∧ x+y <s 0) ∨
+                         (x <s 0 ∧ y <s 0 ∧ x+y ≥s 0)    (wrap signé) ;
+      2. prouve par bv_decide l'ÉQUIVALENCE avec la FORME BIT-À-BIT utilisée
+         par les binders du juge conditionnel (astuce du bit de signe) —
+         les hypothèses émises dans les théorèmes conditionnels sont donc
+         exactement celles de LLVM, ni plus ni moins.
+
+    Forme : égalités Bool/BitVec 1-bit (territoire bv_decide, aucun axiome
+    au-delà de la liste blanche). Fail-closed : run_lean fait foi."""
+    from lean_judge import LEAN_HEADER, _validate_name
+    _validate_name(name)
+    w = width
+    top = f"({1 << (width - 1)} : BitVec {width})"
+    one = f"(1 : BitVec {width})"
+    zero = f"(0 : BitVec {width})"
+    sadd = (f"((BitVec.sle {top} x && BitVec.sle {top} y && "
+            f"BitVec.slt (x + y) {top}) || "
+            f"(BitVec.slt x {top} && BitVec.slt y {top} && "
+            f"BitVec.sle (x + y) {top}))")
+    trick = f"(((x ^^^ (x + y)) &&& (y ^^^ (x + y)) &&& {top}) = {zero})"
+    code = (LEAN_HEADER + "\n"
+            + f"theorem {name}_uadd (x y : BitVec {w}):\n"
+            + f"    (if BitVec.ult (x + y) x then {one} else {zero}) =\n"
+            + f"    (if BitVec.ule x (x + y) then {zero} else {one}) := by\n"
+            + f"  bv_decide\n"
+            + f"theorem {name}_sadd (x y : BitVec {w}):\n"
+            + f"    (if {sadd} then {one} else {zero}) =\n"
+            + f"    (if {trick} then {zero} else {one}) := by\n"
+            + f"  bv_decide\n"
+            + f"\n#print axioms {name}_uadd\n#print axioms {name}_sadd\n")
+    return code
+
+
+def certify_overflow_hypotheses(name, width=64, timeout=60):
+    """Prouve les équivalences des prédicats d'overflow (fail-closed)."""
+    from lean_judge import run_lean
+    code = build_overflow_hypotheses_lean(name, width=width)
+    return run_lean(code, name + ".lean", arity=0, timeout=timeout)
+
+
 _SAMESIGN_RE = re.compile(
     r"(icmp\s+)samesign\s+(ult|ule|ugt|uge)\s+")
 

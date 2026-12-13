@@ -13,7 +13,9 @@ import tempfile
 
 SIMD_ALLOWED = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
                 "vxor256", "vxor512",
-                "lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb")
+                "lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb",
+                "vextract32", "vinsert32", "vperm32",
+                "vsaddsat32", "vssubsat32")
 SIMD_WIDTHS = (128, 256, 512)
 
 
@@ -60,6 +62,7 @@ def _intrinsics(width):
                 "add": "_mm_add_epi32", "sub": "_mm_sub_epi32",
                 "xor": "_mm_xor_si128", "and": "_mm_and_si128",
                 "or": "_mm_or_si128", "slli": "_mm_slli_epi32",
+                "srai": "_mm_srai_epi32", "srli": "_mm_srli_epi32",
                 "ternlog": "_mm_ternarylogic_epi32",
                 "set_epi64x": "_mm_set_epi64x",
                 "shuf": "_mm_shuffle_epi8",
@@ -69,6 +72,7 @@ def _intrinsics(width):
                 "add": "_mm256_add_epi32", "sub": "_mm256_sub_epi32",
                 "xor": "_mm256_xor_si256", "and": "_mm256_and_si256",
                 "or": "_mm256_or_si256", "slli": "_mm256_slli_epi32",
+                "srai": "_mm256_srai_epi32", "srli": "_mm256_srli_epi32",
                 "ternlog": "_mm256_ternarylogic_epi32",
                 "set_epi64x": "_mm256_set_epi64x",
                 "shuf": "_mm256_shuffle_epi8",
@@ -78,11 +82,76 @@ def _intrinsics(width):
                 "add": "_mm512_add_epi32", "sub": "_mm512_sub_epi32",
                 "xor": "_mm512_xor_si512", "and": "_mm512_and_si512",
                 "or": "_mm512_or_si512", "slli": "_mm512_slli_epi32",
+                "srai": "_mm512_srai_epi32", "srli": "_mm512_srli_epi32",
                 "ternlog": "_mm512_ternarylogic_epi32",
                 "set_epi64x": "_mm512_set_epi64",
                 "shuf": "_mm512_shuffle_epi8",
                 "zero": "_mm512_setzero_si512", "set1": "_mm512_set1_epi32"}
     raise SimdEmitRefused(f"largeur non supportée : {width}")
+
+
+def _lane0_mask(width, I, lang):
+    """Vecteur constant dont seule la voie 0 vaut 0xFFFFFFFF (hi→lo)."""
+    lanes = width // 32
+    words = [0] * lanes
+    words[0] = 0xFFFFFFFF
+    qwords = [words[i] | (words[i + 1] << 32) for i in range(0, lanes, 2)]
+    if lang == "c":
+        parts = ", ".join(f"(int64_t)0x{q:016x}ULL" for q in reversed(qwords))
+        return f"{I['set_epi64x']}({parts})"
+    parts = ", ".join(f"0x{q:016x}i64" for q in reversed(qwords))
+    return f"{I['set_epi64x']}({parts})"
+
+
+def _extract_scalar(width, name, lane):
+    """Extraction scalaire (int C / i32 Rust) de la voie `lane`."""
+    if width == 128:
+        return f"_mm_extract_epi32({name}, {lane})"
+    if width == 256:
+        return f"_mm256_extract_epi32({name}, {lane})"
+    return (f"_mm_extract_epi32(_mm512_extracti32x4_epi32({name}, "
+            f"{lane >> 2}), {lane & 3})")
+
+
+def _perm_indices(mask, lanes):
+    """Indices de voies (2 bits chacun) d'un masque vperm32 — fail-closed."""
+    idx = [(mask >> (2 * k)) & 3 for k in range(lanes)]
+    if any(i >= lanes for i in idx):
+        raise SimdEmitRefused(
+            f"vperm32 : indice de voie hors vecteur ({lanes} voies)")
+    return idx
+
+
+def _perm_control(width, idx, lang):
+    """Vecteur de contrôle constant pour permutevar (ordre hi→lo).
+
+    256 : _mm256_set_epi32 (8 voies) ; 512 : _mm512_set_epi32 (16 voies).
+    Les indices 0..3 tiennent dans les 3/4 bits lus par
+    permutevar8x32/permutexvar — zéro extension implicite exacte."""
+    fn = "_mm256_set_epi32" if width == 256 else "_mm512_set_epi32"
+    args = ", ".join(str(i) for i in reversed(idx))
+    return f"{fn}({args})"
+
+
+def _sat_expr(a, b, sub, I, width):
+    """Saturation signée 32 bits par voie — x86 n'a pas d'intrinsic
+    adds/subs_epi32 (seulement 8/16 bits) : séquence exacte
+    (équivalence vérifiée contre _sat_lane de ir.py sur tout (a, b)) :
+      ovf[31] = ~(a^b)&(a^s) (add) ou (a^b)&(a^s) (sub) ;
+      sat = 0x7fffffff + (a >>u 31) ;
+      out = (s & ~m) | (sat & m)."""
+    add, sub_, xor, and_, or_ = I["add"], I["sub"], I["xor"], I["and"], I["or"]
+    srai, srli = I["srai"], I["srli"]
+    set1 = I["set1"]
+    ones = f"{set1}(-1)"
+    s = f"{sub_}({a}, {b})" if sub else f"{add}({a}, {b})"
+    x = f"{xor}({a}, {b})"
+    y = f"{xor}({a}, {s})"
+    cond = f"{and_}({x}, {y})" if sub else f"{and_}({xor}({x}, {ones}), {y})"
+    m = f"{srai}({cond}, 31)"
+    notm = f"{xor}({m}, {ones})"
+    sat = f"{add}({set1}(0x7fffffff), {srli}({a}, 31))"
+    return f"{or_}({and_}({s}, {notm}), {and_}({sat}, {m}))"
 
 
 def _const_decl(width, k, c, I, lang):
@@ -173,6 +242,38 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
                         f"{I.get('cmpgt8', '_mm_cmpgt_epi8')}({a}, {b});")
         elif op == "vpshufb":
             body.append(f"    {I['ty']} {v} = {I['shuf']}({a}, {names[r2]});")
+        elif op == "vsaddsat32" or op == "vssubsat32":
+            body.append(f"    {I['ty']} {v} = "
+                        f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
+        elif op == "vextract32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            body.append(f"    {I['ty']} {v} = {I['and']}("
+                        f"{I['set1']}({_extract_scalar(width, a, lane)}), "
+                        f"{_lane0_mask(width, I, 'c')});")
+        elif op == "vinsert32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            if width == 128:
+                body.append(f"    {I['ty']} {v} = _mm_insert_epi32("
+                            f"{a}, _mm_cvtsi128_si32({b}), {lane});")
+            elif width == 256:
+                body.append(f"    {I['ty']} {v} = _mm256_insert_epi32("
+                            f"{a}, _mm256_cvtsi256_si32({b}), {lane});")
+            else:
+                body.append(f"    {I['ty']} {v} = _mm512_mask_blend_epi32("
+                            f"{1 << lane}, {a}, "
+                            f"{I['set1']}({_extract_scalar(512, b, 0)}));")
+        elif op == "vperm32":
+            if r2 < n_inputs or r2 >= n_base:
+                raise SimdEmitRefused("vperm32 exige un masque constant")
+            mask = consts[r2 - n_inputs]
+            if width == 128:
+                body.append(f"    {I['ty']} {v} = _mm_shuffle_epi32("
+                            f"{a}, {mask & 0xFF});")
+            else:
+                idx = _perm_indices(mask, width // 32)
+                body.append(f"    {I['ty']} {v} = "
+                            f"{'_mm256_permutevar8x32_epi32' if width == 256 else '_mm512_permutexvar_epi32'}"
+                            f"({a}, {_perm_control(width, idx, 'c')});")
         else:
             fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
                   else I["xor"] if op.startswith("vxor") else I["slli"])
@@ -300,6 +401,38 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
                         f"{I.get('cmpgt8', '_mm_cmpgt_epi8')}({a}, {b});")
         elif op == "vpshufb":
             body.append(f"    let {v} = {I['shuf']}({a}, {names[r2]});")
+        elif op == "vsaddsat32" or op == "vssubsat32":
+            body.append(f"    let {v} = "
+                        f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
+        elif op == "vextract32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            body.append(f"    let {v} = {I['and']}("
+                        f"{I['set1']}({_extract_scalar(width, a, lane)}), "
+                        f"{_lane0_mask(width, I, 'rust')});")
+        elif op == "vinsert32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            if width == 128:
+                body.append(f"    let {v} = _mm_insert_epi32("
+                            f"{a}, _mm_cvtsi128_si32({b}), {lane});")
+            elif width == 256:
+                body.append(f"    let {v} = _mm256_insert_epi32("
+                            f"{a}, _mm256_cvtsi256_si32({b}), {lane});")
+            else:
+                body.append(f"    let {v} = _mm512_mask_blend_epi32("
+                            f"{1 << lane}, {a}, "
+                            f"{I['set1']}({_extract_scalar(512, b, 0)}));")
+        elif op == "vperm32":
+            if r2 < n_inputs or r2 >= n_base:
+                raise SimdEmitRefused("vperm32 exige un masque constant")
+            mask = consts[r2 - n_inputs]
+            if width == 128:
+                body.append(f"    let {v} = _mm_shuffle_epi32("
+                            f"{a}, {mask & 0xFF});")
+            else:
+                idx = _perm_indices(mask, width // 32)
+                body.append(f"    let {v} = "
+                            f"{'_mm256_permutevar8x32_epi32' if width == 256 else '_mm512_permutexvar_epi32'}"
+                            f"({a}, {_perm_control(width, idx, 'rust')});")
         else:
             fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
                   else I["xor"] if op.startswith("vxor") else I["slli"])
@@ -313,6 +446,9 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     feats = ",".join(I["feature"].split(","))
     if any(p[0] == "vpshufb" for p in prog) and "ssse3" not in feats:
         feats = f"{feats},ssse3" if feats else "ssse3"
+    if any(p[0] in ("vextract32", "vinsert32") for p in prog) \
+            and "sse4.1" not in feats:
+        feats = f"{feats},sse4.1" if feats else "sse4.1"
     if neon:
         lines.append("#[cfg(target_arch = \"x86_64\")]")
     lines.append(f"#[target_feature(enable = \"{feats}\")]")

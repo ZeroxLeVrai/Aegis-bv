@@ -571,6 +571,56 @@ def pure_segments(func, min_len=1):
     return [s for s in out if len(s["lines"]) >= min_len]
 
 
+def pure_islands(func, min_len=1):
+    """0.4.6 — ÎLOTS PURS (island outlining) d'une fonction LLVM complète.
+
+    Contrairement à pure_segments (découpage brut), chaque îlot porte ses
+    variables libres (`uses`, définies hors de l'îlot : paramètres, defs
+    d'îlots amont, résultats d'appels…) et ses defs — c'est le contrat
+    chirurgical : optimiser l'îlot, réinjecter le résultat certifié, ne
+    JAMAIS toucher au reste (appels, boucles, flottants restent en place).
+    Les barrières (call/load/store/phi/terminators/inconnu) bornent les
+    îlots mais ne rejettent JAMAIS la fonction."""
+    types = func.def_types()
+    param_names = {n for n, _t in func.params}
+    out = []
+    for b in func.blocks:
+        seg, defs = [], {}
+        for inst in b.insts:
+            if inst.op in PURE_OPS:
+                seg.append(inst)
+                if inst.dst:
+                    defs[inst.dst] = inst.type
+                continue
+            if seg:
+                out.append((b.label, seg, defs))
+            seg, defs = [], {}
+        if seg:
+            out.append((b.label, seg, defs))
+    islands = []
+    for label, seg, defs in out:
+        if len(seg) < min_len:
+            continue
+        uses = []
+        for inst in seg:
+            for op in inst.ops:
+                u = _operand_name(op)
+                if u is None or u in defs or u in uses:
+                    continue
+                uses.append(u)
+        islands.append({
+            "func": func.name,
+            "block": label,
+            "lines": [i.text for i in seg],
+            "insts": list(seg),
+            "defs": dict(defs),
+            "uses": uses,
+            "from_params": [u for u in uses if u in param_names],
+            "types": dict(types),
+        })
+    return islands
+
+
 def mini_function(seg, ret_name=None, types=None):
     """Reconstruit une mini-fonction LLVM (comme scan_ll_blocks) à partir
     d'un segment AST : variables libres = paramètres p0..pn.

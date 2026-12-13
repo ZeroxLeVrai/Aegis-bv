@@ -118,6 +118,10 @@ class EGraph:
                                                & mask_for(128)))))
             elif op in EXT_OPS:
                 raise ValueError(f"{op} : non modélisé par l'e-graph (étage ignoré)")
+            elif op in ("vextract32", "vinsert32", "vperm32",
+                        "vsaddsat32", "vssubsat32"):
+                raise ValueError(
+                    f"{op} : non modélisé par l'e-graph (étage ignoré)")
             elif op == SELECT:
                 e = self.add((op, a, regs[r2], regs[r3]))
             else:
@@ -852,6 +856,200 @@ def tree_to_prog(e, n_inputs, width=64):
     return prog, consts
 
 
+def extract_dag_exact_multi(g, roots, max_states=4096):
+    """0.4.6 — extraction multi-racines d'un MÊME e-graph.
+
+    Les racines partagent la fermeture, le Dijkstra de bornes et le solve
+    mémoïsé : une e-classe partagée entre plusieurs racines est extraite
+    UNE fois et son coût ne compte qu'une fois dans le coût d'union
+    (Σ coût du nœud choisi par classe unique). Retourne ([arbre par
+    racine], coût d'union) ; repli fail-soft : extraction indépendante par
+    racine (extract_dag_exact) — jamais d'échec brutal."""
+    if not roots:
+        return [], 0
+
+    class _Budget(Exception):
+        pass
+
+    try:
+        cids = [g.find(r) for r in roots]
+        rel = set()
+        stack = list(cids)
+        while stack:
+            cid = stack.pop()
+            if cid in rel:
+                continue
+            rel.add(cid)
+            for node in g.classes.get(cid, ()):
+                if node[0] not in ("var", "const"):
+                    stack.extend(g.find(k) for k in node[1:])
+        lb = {cid: float("inf") for cid in rel}
+        pending = {}
+        child_max = {}
+        parents = {cid: [] for cid in rel}
+        for cid in rel:
+            for index, node in enumerate(g.classes.get(cid, ())):
+                if node[0] in ("var", "const"):
+                    lb[cid] = 0
+                    continue
+                children = tuple(dict.fromkeys(g.find(k) for k in node[1:]))
+                ref = (cid, index)
+                pending[ref] = len(children)
+                child_max[ref] = 0
+                for child in children:
+                    parents.setdefault(child, []).append(ref)
+        ready = [(0, cid) for cid, cost in lb.items() if cost == 0]
+        heapq.heapify(ready)
+        while ready:
+            cost, child = heapq.heappop(ready)
+            if cost != lb[child]:
+                continue
+            for parent, index in parents.get(child, ()):
+                ref = (parent, index)
+                pending[ref] -= 1
+                child_max[ref] = max(child_max[ref], cost)
+                if pending[ref] == 0:
+                    node = g.classes[parent][index]
+                    candidate = op_cost(node[0]) + child_max[ref]
+                    if candidate < lb[parent]:
+                        lb[parent] = candidate
+                        heapq.heappush(ready, (candidate, parent))
+        chosen = {}
+        onstack = set()
+        states = [0]
+
+        def solve(cid):
+            if cid in chosen:
+                return chosen[cid][0]
+            if cid in onstack:
+                return float("inf")
+            states[0] += 1
+            if states[0] > max_states:
+                raise _Budget()
+            onstack.add(cid)
+            try:
+                best = float("inf")
+                best_entry = None
+                for node in g.classes.get(cid, ()):
+                    if node[0] in ("var", "const"):
+                        best, best_entry = 0, (0, node)
+                        break
+                    child_ids = list(dict.fromkeys(g.find(k)
+                                                   for k in node[1:]))
+                    if any(lb.get(c, float("inf")) == float("inf")
+                           for c in child_ids):
+                        continue
+                    total = op_cost(node[0])
+                    ok = True
+                    for c in child_ids:
+                        ccost = solve(c)
+                        if total + ccost >= best:
+                            ok = False
+                            break
+                        total += ccost
+                    if ok and total < best:
+                        best, best_entry = total, (total, node)
+            finally:
+                onstack.discard(cid)
+            if best_entry is None:
+                return float("inf")
+            chosen[cid] = best_entry
+            return best
+
+        trees = {}
+        for cid in dict.fromkeys(cids):
+            if solve(cid) == float("inf"):
+                raise _Budget()
+
+        def tree_of(cid):
+            if cid in trees:
+                return trees[cid]
+            node = chosen[cid][1]
+            if node[0] in ("var", "const"):
+                trees[cid] = node
+                return node
+            t = (node[0],) + tuple(tree_of(g.find(k)) for k in node[1:])
+            trees[cid] = t
+            return t
+
+        # Coût d'union : chaque classe (objet d'arbre unique par id) une fois.
+        seen = set()
+        total = 0
+
+        def walk(t):
+            nonlocal total
+            if id(t) in seen:
+                return
+            seen.add(id(t))
+            if t[0] not in ("var", "const"):
+                total += op_cost(t[0])
+                for x in t[1:]:
+                    walk(x)
+
+        out = [tree_of(cid) for cid in cids]
+        for t in out:
+            walk(t)
+        return out, total
+    except (_Budget, RecursionError, KeyError, RuntimeError,
+            ValueError, IndexError):
+        trees = [extract_dag_exact(g, r) for r in roots]
+        return trees, sum(_tree_cost(t) for t in trees)
+
+
+def trees_to_prog(trees, n_inputs, width=64):
+    """0.4.6 — linéarise PLUSIEURS arbres extraits d'un même e-graph en un
+    seul programme IR : constantes collectées d'abord, mémo d'émission
+    PARTAGÉ (dédup par id(x)) — un sous-arbre partagé entre racines est
+    émis UNE fois. Retourne (prog, consts, regs) : regs[i] = registre
+    final de trees[i]."""
+    mask = mask_for(width)
+    consts = []
+    const_pos = {}
+
+    def const_reg(v):
+        v &= mask
+        i = const_pos.get(v)
+        if i is None:
+            i = len(consts)
+            const_pos[v] = i
+            consts.append(v)
+        return n_inputs + i
+
+    memo = {}
+    prog = []
+
+    def emit(x):
+        r = memo.get(id(x))
+        if r is not None:
+            return r
+        if x[0] == "var":
+            r = x[1]
+        elif x[0] == "const":
+            r = const_reg(x[1])
+        elif x[0] == SELECT:
+            prog.append((SELECT, emit(x[1]), emit(x[2]), emit(x[3]), 0))
+            r = n_inputs + len(consts) + len(prog) - 1
+        elif x[0] in SHIFTS or x[0] == "vshl32":
+            r1 = emit(x[1])
+            lim = 31 if x[0] == "vshl32" else (width - 1)
+            amt = x[2][1] & lim if x[2][0] == "const" else 0
+            prog.append((x[0], r1, const_reg(amt), 0, amt))
+            r = n_inputs + len(consts) + len(prog) - 1
+        elif x[0] == "vpshufb":
+            if x[2][0] != "const":
+                raise ValueError("vpshufb exige un masque constant")
+            prog.append((x[0], emit(x[1]), const_reg(x[2][1]), 0, 0))
+            r = n_inputs + len(consts) + len(prog) - 1
+        else:
+            prog.append((x[0], emit(x[1]), emit(x[2]), 0, 0))
+            r = n_inputs + len(consts) + len(prog) - 1
+        memo[id(x)] = r
+        return r
+
+    regs = [emit(t) for t in trees]
+    return prog, consts, regs
+
+
 # ── Base de règles auto-apprises (egglog-like, certifiée Lean) ──
 
 def rules_path():
@@ -1159,5 +1357,18 @@ def optimize_ir(prog, consts, n_inputs, max_rounds=MAX_ROUNDS, width=64,
             if cost2 < cur_cost and (best is None or cost2 < best[2]):
                 best = (prog2, consts2, cost2)
     except (ValueError, RuntimeError):
+        pass
+    # 0.4.6 — générateur branchless (templates min/max/abs/cmask) : le
+    # suffixe select(icmp) final est réécrit en forme masque arithmétique.
+    # Candidat comme les autres : seule la preuve Lean 4 aval le retient.
+    try:
+        from branchless import rewrite_suffix
+        cand = rewrite_suffix(prog, consts, n_inputs, width)
+        if cand is not None:
+            prog3, consts3 = cand
+            cost3 = sum(op_cost(p[0]) for p in prog3)
+            if cost3 < cur_cost and (best is None or cost3 < best[2]):
+                best = (prog3, consts3, cost3)
+    except Exception:
         pass
     return best
