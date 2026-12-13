@@ -226,6 +226,13 @@ class TestFastDefaultCli(unittest.TestCase):
             self.assertEqual(
                 cli.main(["--expr", "(x * 5)", "--consts", "0,1,5",
                           "--no-cache"]), 2)
+        self.assertIs(captured["fast"], False)
+
+        with mock.patch.object(cli, "optimize", side_effect=fake_optimize), \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(
+                cli.main(["--expr", "(x * 5)", "--consts", "0,1,5",
+                          "--fast", "--no-cache"]), 2)
         self.assertIs(captured["fast"], True)
 
 

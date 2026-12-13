@@ -450,7 +450,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.0"
+        _ver = "0.4.3"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -478,13 +478,15 @@ def main(argv=None):
     ap.add_argument("--sketch", action="store_true",
                     help="B3 : verrouiller le candidat e-graph comme esquisse SMT")
     ap.add_argument("--fast", action="store_true",
-                    help="V22.2 : mode rapide (DÉFAUT, accepté pour "
-                         "rétrocompatibilité) — sauter Rust/SMT dès qu'un "
+                    help="opt-in : sauter la passe Rust/Bitwuzla dès qu'un "
                          "gain strict est trouvé à l'étage 0 (preuve "
-                         "inchangée)")
+                         "inchangée). Le DÉFAUT est le mode Anytime borné : "
+                         "cascade Algébrique → borne inférieure → Rust "
+                         "(2s, AEGIS_ANYTIME_BUDGET) → Lean 4")
     ap.add_argument("--exhaustive", action="store_true",
-                    help="forcer la recherche complète (Rust ∥ Bitwuzla "
-                         "même après un gain d'étage 0 ; exclusif de --fast)")
+                    help="recherche complète SANS limite de temps (Rust ∥ "
+                         "Bitwuzla, budget Anytime illimité ; exclusif de "
+                         "--fast)")
     ap.add_argument("--constant-time", action="store_true",
                      help="refuser divisions/remainders et candidats à latence variable")
     ap.add_argument("--emit-simd-c", default=None, metavar="CHEMIN")
@@ -591,7 +593,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.4.0 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.3 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -759,14 +761,19 @@ def main(argv=None):
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
+                   # 0.4.3 : le DÉFAUT est le mode Anytime borné (fast=False)
+                   # — cascade Algébrique → borne inférieure → Rust (2s) →
+                   # Lean 4. --fast reste opt-in (saut de la passe Rust/SMT
+                   # dès gain d'étage 0). --exhaustive : recherche complète
+                   # sans limite de temps (budget Anytime illimité).
                    # --strict-tcb : la recherche complète est OBLIGATOIRE
                    # (un PROVED fast-path ne démontre pas la chaîne
                    # différentielle). --fast explicite + --strict-tcb est
                    # gardé tel quel : le pipeline REFUSE alors tout PROVED
                    # fast-path (verdict=REJECTED, reason=
                    # strict_fast_path_refused, code de sortie 2).
-                   fast=(args.fast or (not args.exhaustive
-                                       and not args.strict_tcb)),
+                   fast=bool(args.fast),
+                   anytime_budget=(0 if args.exhaustive else None),
                    mca_cpu=getattr(args, "mca_cpu", None),
                    node_budget=plan["node_budget"],
                    smt_time_budget=plan["smt_budget"],
