@@ -157,6 +157,7 @@ def verify_pcc_bundle(bundle_path, replay_lean=True):
             pass
     details["lean_status"] = st
     if st != "OK":
+        details["lean_info"] = str(info)[-600:]
         return {"ok": False, "codes": codes + [f"lean_{st}"],
                 "details": details}
     ok_any, bad = audit_axioms(info)
