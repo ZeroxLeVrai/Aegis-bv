@@ -163,7 +163,10 @@ def build_overflow_hypotheses_lean(name, width=64):
     bit-à-bit du juge :
 
       uadd_over x y : (x + y) <u x
-        ⟺ bit de poids fort de ((x + y) - x)            (wrap non signé) ;
+        ⟺ bit de poids fort de la RETENUE
+        ((x &&& y) ||| (((x ^^^ y) &&& (x + y)) ^^^ (x ^^^ y)))
+        (identité maj(a,b,c_in) ; (x+y)-x se réduit à y — FAUX, contre-
+        exemple Lean x=2^63+2, y=2^63−1, corrigé en CI) ;
       sadd_over x y : (x ≥s 0 ∧ y ≥s 0 ∧ x+y <s 0) ∨
                       (x <s 0 ∧ y <s 0 ∧ x+y ≥s 0)
         ⟺ ((x ^^^ (x+y)) &&& (y ^^^ (x+y)) &&& 2^(w-1)) >>> (w-1) = 1
@@ -192,7 +195,8 @@ def build_overflow_hypotheses_lean(name, width=64):
     code = (LEAN_HEADER + "\n"
             + f"theorem {name}_uadd (x y : BitVec {w}) :\n"
             + f"    (if (x + y) < x then {one} else {zero}) =\n"
-            + f"    (if (((x + y) - x) {msb}) == {one} then {one} "
+            + f"    (if (((x &&& y) ||| (((x ^^^ y) &&& (x + y)) "
+            + f"^^^ (x ^^^ y))) {msb}) == {one} then {one} "
             + f"else {zero}) := by\n"
             + f"  bv_decide\n"
             + f"theorem {name}_sadd (x y : BitVec {w}) :\n"
