@@ -16,7 +16,7 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.4.5 — Ultra-Léger, Preuves Lean 4 Natives
+## Aegis-bv 0.4.5
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.4.5 — Ultra-Léger, Preuves Lean 4 Natives** (empreinte < 150 Mo, zéro
+**0.4.5** (empreinte < 150 Mo, zéro
 dépendance Python hors stdlib) :
 - **Parseur AST LLVM complet en Python pur** (`ll_ast.py`) : tokenizer +
   AST récursif descendant pour 100 % de la syntaxe `clang -S -emit-llvm`
