@@ -242,5 +242,10 @@
   "cli.uarch_line": "  uarch    : {arch} — {before} -> {cycles} cycles, chemin critique {crit}, {uops} uops, {energy} pJ (modèle analytique)",
   "cli.uarch_none": "  uarch    : indisponible pour ce programme ({codes}) — aucune mesure inventée",
   "omega_brain.error.source_unreadable": "omega-brain : fichier source illisible",
-  "omega_brain.reason.proof_hash_missing": "L'empreinte de l'artefact de preuve Lean est absente ou malformée."
+  "omega_brain.reason.proof_hash_missing": "L'empreinte de l'artefact de preuve Lean est absente ou malformée.",
+  "cli.secret_invalid": "⚠ --secret-inputs invalide : {v} (attendu : indices séparés par des virgules, ex. 0,1)",
+  "cli.pcc_ok": "  pack PCC : {path} → OK (théorème Lean + SHA-256 scellés)",
+  "cli.pcc_refused": "pack PCC refusé : {exc}",
+  "cli.verify_pcc_ok": "pack PCC vérifié : {path} → OK (name={name}, width={width}, digest + rejeu Lean)",
+  "cli.verify_pcc_fail": "pack PCC REFUSÉ : {path} → codes : {codes}"
 }

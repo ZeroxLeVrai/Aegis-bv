@@ -1073,8 +1073,11 @@ def _json_to_tree(j):
 
 
 def _rule_widths(r):
-    """B5 : largeurs applicables — 'any' seulement si preuve paramétrique OK."""
-    if r.get("width") == "any" and r.get("proof_scope") == "PARAMETRIC_LEAN_OK":
+    """B5/0.4.7 : largeurs applicables — 'any' seulement si preuve
+    paramétrique OK (scope PARAMETRIC_LEAN_OK ; POLYMORPHIC_LEAN_OK =
+    ancien nom du même certificat, compat des règles déjà enregistrées)."""
+    if r.get("width") == "any" and r.get("proof_scope") in (
+            "PARAMETRIC_LEAN_OK", "POLYMORPHIC_LEAN_OK"):
         return None  # toutes largeurs
     ws = r.get("widths")
     if isinstance(ws, list) and ws:

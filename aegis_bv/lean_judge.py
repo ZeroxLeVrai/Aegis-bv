@@ -306,8 +306,23 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
             + f"\n#print axioms {name}\n")
 
 
+# 0.4.7 — identités BIT-À-BIT universelles (∀ w) : les tactiques omega /
+# bv_decide ne tranche NI l'algèbre de Boole symbolique NI une largeur
+# non littérale. Les identités xor/and/or (commutativité, associativité,
+# De Morgan, masques idempotents) se normalisent en revanche par SIMP avec
+# réécriture ORDONNÉE (les lemmes de commutativité sont permutatifs : simp
+# termine). Jeux de lemmes étagés du PLUS SÛR au plus large — chaque variante
+# est un run Lean indépendant (un nom de lemme inconnu fait échouer SA
+# variante seulement ; certify_polymorphic_ex passe à la suivante, puis au
+# repli honnête) :
+_BITWISE_COMM_SIMP = "BitVec.xor_comm, BitVec.and_comm, BitVec.or_comm"
+_BITWISE_AC_SIMP = _BITWISE_COMM_SIMP + (", BitVec.xor_assoc, "
+                                         "BitVec.and_assoc, BitVec.or_assoc")
+_BITWISE_DM_SIMP = _BITWISE_AC_SIMP + ", BitVec.not_and, BitVec.not_or"
+
+
 def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
-    """B5 : théorème GÉNÉRIQUE ∀ (w : Nat).
+    """B5/0.4.7 : théorème GÉNÉRIQUE ∀ (w : Nat), garde `(hw : w ≥ 1)`.
 
     mode="bv" (défaut) : bv_decide — échoue le plus souvent sur largeur
     symbolique (attendu, rapporté honnêtement par certify_polymorphic).
@@ -316,10 +331,18 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
     par constante) — là où Minotaur/Alive2-Z3 re-prouvent largeur par
     largeur. omega ne tranche pas `x % 2 ^ w` symbolique : simp peut
     clore seul, sinon le mode échoue honnêtement (jamais converti en OK).
+    mode="bitwise" (0.4.7) : algèbre bit-à-bit universelle via simp à
+    réécriture ordonnée — jeux de lemmes étagés :
+      "bitwise"     commutativité xor/and/or (3 lemmes, cœur le plus sûr) ;
+      "bitwise_ac"  + associativité (identités AC complètes, masques
+                    idempotents absorbant via normalisation) ;
+      "bitwise_dm"  + De Morgan (not_and/not_or).
+    Chaque mode reste un juge Lean complet : aucun OK sans preuve réelle
+    (audit #print axioms inclus), aucun `sorry`, jamais de `↔` Prop.
     """
     _validate_name(name)
-    sig = " ".join(["(w : Nat)"] + [f"({n} : BitVec w)"
-                                    for n in input_names(arity)])
+    sig = " ".join(["(w : Nat)", "(hw : w ≥ 1)"]
+                   + [f"({n} : BitVec w)" for n in input_names(arity)])
     call_c = f"{name}_cand w " + " ".join(input_names(arity))
     call_t = f"{name}_targ w " + " ".join(input_names(arity))
     d_targ = f"def {name}_targ {sig} : BitVec w := {target_lean}"
@@ -328,6 +351,13 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
         thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
                f"  apply BitVec.eq_of_toNat_eq\n"
                f"  simp only [{name}_cand, {name}_targ, {_RING_SIMP}] <;> omega\n")
+    elif mode in ("bitwise", "bitwise_ac", "bitwise_dm"):
+        simp_set = {"bitwise": _BITWISE_COMM_SIMP,
+                    "bitwise_ac": _BITWISE_AC_SIMP,
+                    "bitwise_dm": _BITWISE_DM_SIMP}[mode]
+        thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
+               f"  simp only [{name}_cand, {name}_targ] <;> "
+               f"simp [{simp_set}]\n")
     else:
         thm = (f"theorem {name} {sig} : {call_c} = {call_t} := by\n"
                f"simp only [{name}_cand, {name}_targ] <;> bv_decide\n")
@@ -617,15 +647,16 @@ def certify_polymorphic(name, target_lean, cand_lean, arity, path=None, timeout=
 
 def certify_polymorphic_ex(name, target_lean, cand_lean, arity, path=None,
                            timeout=180):
-    """B5/0.4.1 : preuve paramétrique ∀ (w : Nat) avec escalade honnête —
-    d'abord algébrique (transfert toNat + omega, mode "ring"), puis
-    bv_decide. Retourne (status, info, mode). Aucun OK sans Lean : un mode
-    n'est retenu que si Lean l'a réellement accepté (audit #print axioms
-    inclus)."""
+    """B5/0.4.1/0.4.7 : preuve paramétrique ∀ (w : Nat) avec escalade
+    honnête — d'abord algébrique (transfert toNat + omega, mode "ring"),
+    puis BIT-À-BIT (simp à réécriture ordonnée : commutativité, puis
+    associativité, puis De Morgan), puis bv_decide. Retourne
+    (status, info, mode). Aucun OK sans Lean : un mode n'est retenu que si
+    Lean l'a réellement accepté (audit #print axioms inclus)."""
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_poly_{name}.lean")
     last = (None, None, None)
-    for mode in ("ring", "bv"):
+    for mode in ("ring", "bitwise", "bitwise_ac", "bitwise_dm", "bv"):
         st, info, dt = run_lean(
             build_polymorphic_lean(name, target_lean, cand_lean, arity,
                                    mode=mode),

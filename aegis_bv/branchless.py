@@ -77,16 +77,22 @@ def rewrite_suffix(prog, consts, n_inputs, width=64):
     """Réécrit le suffixe select(icmp) FINAL d'un prog en forme branchless.
 
     Détecte : dernière instruction = select dont la condition (r1) est le
-    résultat d'un icmp du prog. Forme arithmétique du masque (pas besoin de
-    all-ones : le XOR final fait l'inversion) :
+    résultat DIRECT d'un icmp du prog. Forme arithmétique du masque (pas
+    besoin de all-ones : le XOR final fait l'inversion) :
       icmp = icmp(x, y)         (1 si vrai, 0 sinon)
       m    = 0 - icmp           (tout-1 si vrai, 0 sinon)
       d    = T ^ F
       res  = F ^ (d & m)        (= T si icmp ≠ 0, F sinon — même convention
                                  que select : cond ≠ 0 → then)
-    Retourne (prog2, consts2) — candidat GÉNÉRATEUR : le pipeline ne le
-    retient que si Lean le prouve et que le coût/latence le justifie.
-    None si le motif est absent (fail-soft)."""
+
+    0.4.7 — GÉNÉRALISATION : le préfixe (icmp + instructions intermédiaires)
+    est conservé tel quel, avec renumérotation +1 des temporaires (la
+    constante 0 s'insère au premier slot temporaire) ; l'icmp reste À SA
+    POSITION (les lectures intermédiaires de son résultat restent valides).
+    Cas [icmp, select] : sortie identique à la 0.4.6 (tests différentiels
+    conservés). Retourne (prog2, consts2) — candidat GÉNÉRATEUR : le
+    pipeline ne le retient que si Lean le prouve et que le coût/latence le
+    justifie. None si le motif est absent (fail-soft)."""
     if len(prog) < 2:
         return None
     sel = prog[-1]
@@ -100,25 +106,57 @@ def rewrite_suffix(prog, consts, n_inputs, width=64):
     if icmp is None:
         return None
     i_at = prog.index(icmp)
-    head = list(prog[:i_at])
-    middle = list(prog[i_at + 1:-1])
-    t_reg, f_reg = sel[2], sel[3]
-    base = n_inputs + len(consts)
-    new_consts = list(consts)
-    zero_reg = base
-    new_consts.append(0)
-    icmp_reg = base + 1
-    m_reg = base + 2
-    d_reg = base + 3
-    dm_reg = base + 4
-    prog2 = head + middle + [
-        (icmp[0], icmp[1], icmp[2], 0, 0),
-        ("sub", zero_reg, icmp_reg, 0, 0),
+    nb = n_inputs + len(consts)
+    icmp_dst = nb + i_at
+    if sel[1] != icmp_dst:
+        return None
+    head = [tuple(i) for i in prog[:i_at]]
+    middle = [tuple(i) for i in prog[i_at + 1:-1]]
+
+    def _rebase(inst):
+        r1, r2, r3 = inst[1], inst[2], inst[3]
+        return (inst[0],
+                r1 + 1 if r1 >= nb else r1,
+                r2 + 1 if r2 >= nb else r2,
+                r3 + 1 if r3 >= nb else r3,
+                inst[4])
+
+    new_consts = list(consts) + [0]
+    nb2 = nb + 1
+    zero_reg = nb
+    t_reg = sel[2] + 1 if sel[2] >= nb else sel[2]
+    f_reg = sel[3] + 1 if sel[3] >= nb else sel[3]
+    icmp_dst2 = nb2 + i_at
+    tail_pos = i_at + 1 + len(middle)
+    m_reg = nb2 + tail_pos
+    d_reg = m_reg + 1
+    dm_reg = m_reg + 2
+    prog2 = ([_rebase(i) for i in head] + [_rebase(icmp)]
+             + [_rebase(i) for i in middle] + [
+        ("sub", zero_reg, icmp_dst2, 0, 0),
         ("xor", t_reg, f_reg, 0, 0),
         ("and", d_reg, m_reg, 0, 0),
         ("xor", f_reg, dm_reg, 0, 0),
-    ]
+    ])
     return prog2, new_consts
+
+
+def force_branchless(prog, consts, n_inputs, width=64, max_rounds=8):
+    """0.4.7 — élimine TOUT les select d'un prog (boucle rewrite_suffix).
+
+    Retourne (prog2, consts2) sans aucun select, ou None si un select
+    résiste (condition non dérivable d'un icmp direct — fail-soft : la
+    stratégie --certify-ct refusera alors le statut PROVED, cf.
+    constant_time.ct_leaks)."""
+    cur, cconsts = [tuple(i) for i in prog], list(consts)
+    for _ in range(max_rounds):
+        if not any(p[0] == "select" for p in cur):
+            return cur, cconsts
+        rw = rewrite_suffix(cur, cconsts, n_inputs, width)
+        if rw is None:
+            return None
+        cur, cconsts = rw
+    return None
 
 
 def certify_template(name, width=64, timeout=120):
