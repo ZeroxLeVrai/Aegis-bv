@@ -195,7 +195,7 @@ class TestPoisonRefinement(unittest.TestCase):
     @unittest.skipUnless(HAVE_LEAN, "Lean 4 indisponible")
     def test_lean_proves_poison_refinement(self):
         st, info, _dt = llvm_flags.certify_poison_refinement(
-            "t_pr_real", "x + y", "x + y", 1, self.HYPS)
+            "t_pr_real", "x + y", "x + y", 2, self.HYPS)
         self.assertEqual(st, "OK", str(info)[:400])
 
     def test_conditional_lean_unchanged_shapes(self):
@@ -306,9 +306,11 @@ class TestLeanServer(unittest.TestCase):
         from lean_judge import run_lean
         with mock.patch.dict(os.environ, {"AEGIS_LEAN_SERVER": "1"}):
             with mock.patch("shutil.which", return_value=None):
-                st, _info, _dt = run_lean(
-                    "theorem t : 1 = 1 := rfl\n", "/tmp/t_srv045.lean",
-                    arity=0)
+                with mock.patch("subprocess.run",
+                                side_effect=FileNotFoundError):
+                    st, _info, _dt = run_lean(
+                        "theorem t : 1 = 1 := rfl\n", "/tmp/t_srv045.lean",
+                        arity=0)
         self.assertEqual(st, "NO_LEAN")
 
     def test_diagnostics_mapping(self):

@@ -118,9 +118,15 @@ class LeanServer:
         self._send({"jsonrpc": "2.0", "method": "initialized",
                     "params": {}})
 
-    def _drain(self, sink, deadline, uri):
-        """Collecte les publishDiagnostics jusqu'à quiescence ou deadline."""
+    def _drain(self, deadline, uri):
+        """Collecte les publishDiagnostics jusqu'à quiescence ou deadline.
+
+        Sémantique LSP : chaque publication REMPLACE le jeu de diagnostics
+        de l'URI (le serveur re-publie l'état complet à chaque snapshot
+        d'élaboration). On ne garde donc que la DERNIÈRE publication —
+        accumuler concaténerait des états obsolètes (faux FAIL)."""
         last_activity = time.time()
+        diags = []
         got_diag = False
         while time.time() < deadline:
             try:
@@ -133,8 +139,16 @@ class LeanServer:
             if m.get("method") == "textDocument/publishDiagnostics":
                 p = m.get("params") or {}
                 if p.get("uri") == uri:
-                    sink.extend(p.get("diagnostics") or [])
+                    diags = list(p.get("diagnostics") or [])
                     got_diag = True
+        return diags
+
+    def _did_close(self, uri):
+        try:
+            self._send({"jsonrpc": "2.0", "method": "textDocument/didClose",
+                        "params": {"textDocument": {"uri": uri}}})
+        except Exception:
+            pass
 
     def run_code(self, code, path, timeout):
         """Retourne (status, info, dt) — lève ServerUnavailable en cas de
@@ -153,12 +167,12 @@ class LeanServer:
                                                     "languageId": lang_id,
                                                     "version": 1,
                                                     "text": code}}})
-            diags = []
-            self._drain(diags, time.time() + timeout, uri)
+            diags = self._drain(time.time() + timeout, uri)
+            self._did_close(uri)
             dt = time.time() - t0
             status, info = _diagnostics_status(diags)
             if status is None:
-                raise ServerUnavailable("aucun diagnostic reçu")
+                raise ServerUnavailable("aucun diagnostic exploitable")
             return status, info, dt
 
     def shutdown(self):
@@ -244,4 +258,5 @@ def _diagnostics_status(diags):
         ok, bad = audit_axioms("\n".join(axioms_lines))
         if not ok:
             return "FAIL", "audit axiomes : " + str(bad)[:300]
-    return "OK", out
+        return "OK", out
+    return None, None

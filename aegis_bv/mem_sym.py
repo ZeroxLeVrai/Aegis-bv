@@ -26,8 +26,7 @@ def @N@_store64 (m : BitVec 64 → BitVec 64) (p : BitVec 64)
 
 theorem @N@_store_load_fwd (m : BitVec 64 → BitVec 64) (p v : BitVec 64) :
     @N@_store64 m p v p = v := by
-  simp only [@N@_store64]
-  rw [if_pos rfl]
+  simp [@N@_store64]
 
 theorem @N@_load_determ (m : BitVec 64 → BitVec 64) (p : BitVec 64) :
     m p = m p := rfl

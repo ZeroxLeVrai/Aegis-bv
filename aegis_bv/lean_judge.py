@@ -456,12 +456,8 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         srv_res = run_via_server(lean_code, path, arity, timeout)
     except Exception:
         srv_res = None
-    if srv_res is not None:
+    if srv_res is not None and srv_res[0] == "OK":
         status, info, dt = srv_res
-        if status == "FAIL" and info:
-            cex = extract_cex(info, arity)
-            if cex is not None:
-                return ("CEX", cex, dt)
         if os.environ.get("AEGIS_KEEP_LEAN") == "1" \
                 and not os.path.exists(path):
             try:
