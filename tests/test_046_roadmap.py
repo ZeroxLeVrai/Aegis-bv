@@ -180,9 +180,9 @@ class TestOverflowFlags(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
     def test_overflow_equivalences_proved(self):
-        status, _info, _dt = llvm_flags.certify_overflow_hypotheses(
+        status, info, _dt = llvm_flags.certify_overflow_hypotheses(
             "ovf_046", 64, timeout=120)
-        self.assertEqual(status, "OK")
+        self.assertEqual(status, "OK", str(info)[:1200])
 
     @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
     def test_conditional_nuw_add_proves(self):
@@ -191,9 +191,9 @@ class TestOverflowFlags(unittest.TestCase):
         cand = "(0 : BitVec 64)"
         hyps = [{"op": "add", "flags": ["nuw"], "lhs": "x", "rhs": "y",
                  "res": "(x + y)"}]
-        status, _info, _dt = llvm_flags.certify_conditional(
+        status, info, _dt = llvm_flags.certify_conditional(
             "cond_nuw_046", targ, cand, 2, hyps, width=64, timeout=120)
-        self.assertEqual(status, "OK")
+        self.assertEqual(status, "OK", str(info)[:1200])
 
     @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
     def test_conditional_without_hypothesis_not_proved(self):
@@ -355,8 +355,8 @@ class TestVectorOps(unittest.TestCase):
             [("vxor128", 0, 1, 0, 0)], [0], 1, [(0,)], 128)
         if spec_tests != cand_tests:
             self.skipTest("candidat non équivalent sur les points de test")
-        status, _info, _dt = certify_ex("vec046", targ, cand, 1,
-                                        width=128, timeout=300)
+        status, _info, _dt, _mode = certify_ex("vec046", targ, cand, 1,
+                                               width=128, timeout=300)
         self.assertEqual(status, "OK")
 
 

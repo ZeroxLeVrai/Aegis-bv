@@ -158,39 +158,47 @@ def build_overflow_hypotheses_lean(name, width=64):
     """0.4.6 — prédicats d'overflow EXPLICITES et leurs équivalences.
 
     LLVM garantit `add nuw` (pas de débordement NON signé) et `add nsw`
-    (pas de débordement SIGNÉ). Ce certificat Lean :
+    (pas de débordement SIGNÉ). Ce certificat Lean prouve, pour chaque
+    prédicat, l'ÉQUIVALENCE entre la forme sémantique LLVM et la forme
+    bit-à-bit du juge :
 
-      1. définit les conditions d'overflow au plus près de la sémantique
-         LLVM, en Bool :
-         uadd_over x y : (x + y) <u x                    (wrap non signé)
-         sadd_over x y : (x ≥s 0 ∧ y ≥s 0 ∧ x+y <s 0) ∨
-                         (x <s 0 ∧ y <s 0 ∧ x+y ≥s 0)    (wrap signé) ;
-      2. prouve par bv_decide l'ÉQUIVALENCE avec la FORME BIT-À-BIT utilisée
-         par les binders du juge conditionnel (astuce du bit de signe) —
-         les hypothèses émises dans les théorèmes conditionnels sont donc
-         exactement celles de LLVM, ni plus ni moins.
+      uadd_over x y : (x + y) <u x
+        ⟺ bit de poids fort de ((x + y) - x)            (wrap non signé) ;
+      sadd_over x y : (x ≥s 0 ∧ y ≥s 0 ∧ x+y <s 0) ∨
+                      (x <s 0 ∧ y <s 0 ∧ x+y ≥s 0)
+        ⟺ ((x ^^^ (x+y)) &&& (y ^^^ (x+y)) &&& 2^(w-1)) >>> (w-1) = 1
+                                                           (wrap signé).
 
-    Forme : égalités Bool/BitVec 1-bit (territoire bv_decide, aucun axiome
-    au-delà de la liste blanche). Fail-closed : run_lean fait foi."""
+    Formes : égalités BitVec + Bool (==, &&, || — territoire du juge
+    poison, primitives déjà prouvées par bv_decide dans ce dépôt : `<`,
+    `>>>`, `^^^`, `&&&`) ; jamais `↔` Prop. Fail-closed : run_lean fait
+    foi."""
     from lean_judge import LEAN_HEADER, _validate_name
     _validate_name(name)
     w = width
-    top = f"({1 << (width - 1)} : BitVec {width})"
-    one = f"(1 : BitVec {width})"
-    zero = f"(0 : BitVec {width})"
-    sadd = (f"((BitVec.sle {top} x && BitVec.sle {top} y && "
-            f"BitVec.slt (x + y) {top}) || "
-            f"(BitVec.slt x {top} && BitVec.slt y {top} && "
-            f"BitVec.sle (x + y) {top}))")
-    trick = f"(((x ^^^ (x + y)) &&& (y ^^^ (x + y)) &&& {top}) = {zero})"
+    one = f"(1 : BitVec {w})"
+    zero = f"(0 : BitVec {w})"
+    top = f"({1 << (w - 1)} : BitVec {w})"
+    msb = f">>> {w - 1}"
+    # Prédicats signés en Bool : <s 0 ⟺ MSB = 1 ; ≥s 0 ⟺ MSB = 0.
+    x_ge0 = f"((x {msb}) == {zero})"
+    y_ge0 = f"((y {msb}) == {zero})"
+    x_lt0 = f"((x {msb}) == {one})"
+    y_lt0 = f"((y {msb}) == {one})"
+    s_lt0 = f"(((x + y) {msb}) == {one})"
+    s_ge0 = f"(((x + y) {msb}) == {zero})"
+    sadd = (f"({x_ge0} && {y_ge0} && {s_lt0}) || "
+            f"({x_lt0} && {y_lt0} && {s_ge0})")
     code = (LEAN_HEADER + "\n"
-            + f"theorem {name}_uadd (x y : BitVec {w}):\n"
-            + f"    (if BitVec.ult (x + y) x then {one} else {zero}) =\n"
-            + f"    (if BitVec.ule x (x + y) then {zero} else {one}) := by\n"
+            + f"theorem {name}_uadd (x y : BitVec {w}) :\n"
+            + f"    (if (x + y) < x then {one} else {zero}) =\n"
+            + f"    (if (((x + y) - x) {msb}) == {one} then {one} "
+            + f"else {zero}) := by\n"
             + f"  bv_decide\n"
-            + f"theorem {name}_sadd (x y : BitVec {w}):\n"
+            + f"theorem {name}_sadd (x y : BitVec {w}) :\n"
             + f"    (if {sadd} then {one} else {zero}) =\n"
-            + f"    (if {trick} then {zero} else {one}) := by\n"
+            + f"    (if (((x ^^^ (x + y)) &&& (y ^^^ (x + y)) &&& {top}) "
+            + f"{msb}) == {one} then {one} else {zero}) := by\n"
             + f"  bv_decide\n"
             + f"\n#print axioms {name}_uadd\n#print axioms {name}_sadd\n")
     return code
