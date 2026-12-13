@@ -304,6 +304,7 @@ def save_memory(path: Optional[str], strategies: Dict[str, Dict[str, int]],
     if path is None:
         return []
     tmp_path: Optional[str] = None
+    status: List[str] = []
     try:
         directory = os.path.dirname(os.path.abspath(path))
         os.makedirs(directory, exist_ok=True)
@@ -316,15 +317,17 @@ def save_memory(path: Optional[str], strategies: Dict[str, Dict[str, int]],
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
         tmp_path = None
-        return []
     except OSError:
-        return ["memory_save_failed"]
+        status = ["memory_save_failed"]
     finally:
+        # Pas de `return` dans un `finally` (SyntaxWarning Python 3.14) :
+        # le statut transitte par la variable, le return est hors du bloc.
         if tmp_path is not None:
             try:
                 os.unlink(tmp_path)
             except OSError:
-                return ["memory_save_failed", "memory_tmp_cleanup_failed"]
+                status = ["memory_save_failed", "memory_tmp_cleanup_failed"]
+    return status
 
 
 # ---------------------------------------------------------------------------

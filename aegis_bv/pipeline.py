@@ -41,33 +41,46 @@ def _random_tests(n_inputs, n, seed, width=64):
 
 
 def _proven_relevant_inputs(spec_prog, consts, n_inputs, width):
-    """Entrées dont la PERTINENCE est prouvée par témoins différentiels.
+    """(k', non_const, bare_exclu) — témoins différentiels, jamais heuristique.
 
-    Une entrée i est pertinente dès qu'un couple de vecteurs ne différant
-    QUE par l'entrée i change la sortie : témoin irréfutable (une évaluation
-    concrète), jamais une heuristique. L'absence de témoin ne prouve PAS
-    l'irrélevance — k' est donc un minorant SÛR de la dépendance réelle."""
+    k' : nombre d'entrées dont la PERTINENCE est prouvée — un couple de
+    vecteurs ne différant QUE par l'entrée i qui change la sortie est un
+    témoin irréfutable. L'absence de témoin ne prouve PAS l'irrélevance :
+    k' est un minorant SÛR de la dépendance réelle.
+    non_const : la sortie prend ≥ 2 valeurs distinctes sur les sondes
+    (témoins) — exclut tout candidat CONSTANT.
+    bare_exclu : ensemble des i pour lesquels un probe v donne f(v) ≠ v_i —
+    exclut le candidat « entrée nue » x_i (f ≡ x_i donnerait f(v) = v_i
+    pour tout v sondé)."""
     if n_inputs <= 0:
-        return 0
+        return 0, False, frozenset()
     full = (1 << width) - 1
-    bases = [(0,) * n_inputs, (full,) * n_inputs]
+    bases = [(0,) * n_inputs, (full,) * n_inputs,
+             (0x0123456789ABCDEF & full,) * n_inputs,
+             ((full >> 1) & full,) * n_inputs,
+             (0xF0F0F0F0F0F0F0F0 & full,) * n_inputs]
     tests, pairs = [], []
     for i in range(n_inputs):
         for base in bases:
             t1, t2 = list(base), list(base)
-            t2[i] = full - t2[i]
+            t2[i] = full ^ t2[i]
             pairs.append((i, len(tests), len(tests) + 1))
             tests.append(tuple(t1))
             tests.append(tuple(t2))
     try:
         got = prog_on_tests(spec_prog, consts, n_inputs, tests, width)
     except Exception:
-        return 0
-    rel = set()
+        return 0, False, frozenset()
+    rel, bare_exclu = set(), set()
     for inp, a, b in pairs:
         if got[a] != got[b]:
             rel.add(inp)
-    return len(rel)
+        if got[a] != tests[a][inp]:
+            bare_exclu.add(inp)
+        if got[b] != tests[b][inp]:
+            bare_exclu.add(inp)
+    non_const = len(set(got)) >= 2
+    return len(rel), non_const, frozenset(bare_exclu)
 
 
 def _lower_bound_cost(spec_prog, consts, n_inputs, width):
@@ -76,15 +89,24 @@ def _lower_bound_cost(spec_prog, consts, n_inputs, width):
     Chaque instruction du IR fusionne au plus 3 registres (select/lut3) :
     un programme à n instructions couvre au plus 2n+1 entrées distinctes,
     donc couvrir k' entrées pertinentes exige n ≥ (k'-1)/2 instructions ;
-    chaque op coûte ≥ 1 (OP_COST/EXT_COST) → coût ≥ ⌈(k'-1)/2⌉. Les
-    constantes sont gratuites (registres de base). Retourne None si le
-    calcul échoue — la borne est une OPTIMISATION d'arrêt, jamais un
-    oracle : elle ne doit jamais sur-estimer."""
+    chaque op coûte ≥ 1 (OP_COST/EXT_COST) → coût ≥ ⌊k'/2⌋.
+    Plancher supplémentaire SÛR à 1 : si la fonction est prouvée non
+    constante (≥ 2 valeurs de sortie observées) et que TOUTE entrée est
+    prouvée ≠ « entrée nue » (f(v) ≠ v_i observé pour chaque i), alors
+    aucun candidat à coût 0 (constante ou entrée nue) ne peut être
+    équivalent → coût ≥ 1. Retourne None si le calcul échoue — la borne
+    est une OPTIMISATION d'arrêt, jamais un oracle : elle ne doit jamais
+    sur-estimer."""
     try:
         if any(OP_ARITY.get(p[0], 2) >= 4 for p in spec_prog):
             return None
-        k = _proven_relevant_inputs(spec_prog, consts, n_inputs, width)
-        return max(0, (k - 1 + 1) // 2)
+        k, non_const, bare_exclu = _proven_relevant_inputs(
+            spec_prog, consts, n_inputs, width)
+        lb = k // 2
+        if (k == 1 and non_const and n_inputs >= 1
+                and len(bare_exclu) == n_inputs):
+            lb = 1
+        return max(0, lb)
     except Exception:
         return None
 
@@ -101,9 +123,15 @@ def _final_minimality(stage_stats):
     return "unknown"
 
 
-def _anytime_budget_s():
+def _anytime_budget_s(override=None):
     """Budget Phase B Anytime (secondes) — AEGIS_ANYTIME_BUDGET, 2.0s par
-    défaut, 0 = illimité (comportement pré-0.4.1)."""
+    défaut, 0 = illimité. `override` (paramètre --exhaustive → 0) prime."""
+    if override is not None:
+        try:
+            v = float(override)
+        except (TypeError, ValueError):
+            v = 2.0
+        return v if v > 0 else 0.0
     try:
         v = float(os.environ.get("AEGIS_ANYTIME_BUDGET", "2.0"))
     except ValueError:
@@ -236,7 +264,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              race=True, use_sketch=False, rule_widths=None, proof_scope=None,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
              proof_mode="auto", arch=None, constant_time=False,
-             trust_cache=False):
+             trust_cache=False, anytime_budget=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -245,14 +273,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                      esquisse SMT (RESTREINT la recherche SMT — générateur de
                      candidats, jamais une preuve d'absence).
     B5 rule_widths : largeurs réellement prouvées, enregistrées avec la règle.
-    0.4.1 Anytime  : le mode par défaut COMBINE vitesse et optimalité :
-                     Phase A (étages algébriques) → Phase B (Rust cap C-1,
-                     budget court AEGIS_ANYTIME_BUDGET=2s, 0 = illimité)
-                     → arrêt immédiat si la borne inférieure exacte est
-                     atteinte (proved_optimal_lower_bound) ou si Rust
+    0.4.3 Anytime  : le mode par défaut EST la cascade Algébrique → Borne
+                     inférieure → Rust Anytime (2s, AEGIS_ANYTIME_BUDGET,
+                     --exhaustive → illimité) → Lean 4. Arrêt immédiat si
+                     la borne inférieure exacte est atteinte
+                     (minimality=proved_optimal_lower_bound) ou si Rust
                      épuise l'espace (minimality=space_exhausted). --fast
-                     reste le mode « Phase A seule » ; la preuve n'est
-                     JAMAIS affaiblie par ces choix de recherche.
+                     (opt-in) saute la passe Rust/SMT dès qu'un gain
+                     d'étage 0 existe ; la preuve n'est JAMAIS affaiblie
+                     par ces choix de recherche.
     """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
@@ -535,20 +564,21 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
         # reliquat du budget global (jamais de dépassement).
-        # 0.4.1 — Phase B Anytime : quand un candidat de coût C existe déjà
-        # (étages algébriques), la recherche Rust ne cherche qu'à BATTRE C
-        # (cap C-1) sous un budget court (2s par défaut,
-        # AEGIS_ANYTIME_BUDGET, 0 = illimité) : s'il épuise l'espace,
-        # C est certifié optimal DANS L'ESPACE ; s'il trouve mieux, la
-        # solution est améliorée avant la preuve Lean finale.
+        # 0.4.3 — Anytime par défaut : le passage Rust est BORNÉ (2s par
+        # défaut, AEGIS_ANYTIME_BUDGET, --exhaustive → 0 = illimité), avec
+        # ou sans candidat d'étage 0. Quand un candidat de coût C existe,
+        # la recherche ne cherche qu'à BATTRE C (cap C-1) : épuisement ⇒
+        # C optimal dans l'espace ; candidat trouvé ⇒ amélioré avant la
+        # preuve Lean 4 finale. --fast (opt-in) saute la passe dès qu'un
+        # gain d'étage 0 existe.
         # Fail-soft (review « marche parfois ») : une exception du moteur
         # (compilation rustc, OSError…) ne doit JAMAIS tuer le run — l'étage
         # est un GÉNÉRATEUR de candidats, les oracles revalident tout ; on
         # perd au pire une optimisation, jamais une preuve.
         try:
             timeout_eff = engine_timeout
-            if best_known is not None:
-                _ab = _anytime_budget_s()
+            if not fast:
+                _ab = _anytime_budget_s(anytime_budget)
                 if 0 < _ab < timeout_eff:
                     timeout_eff = _ab
             return engine.run_engine(

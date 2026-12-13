@@ -110,14 +110,31 @@ class TestLowerBound(unittest.TestCase):
         self.assertEqual(lb, 1)
 
     def test_self_canceling_input_not_relevant(self):
+        """(x^x)+y ≡ y : y non exclu « entrée nue » → pas de plancher,
+        coût 0 (y nu) reste possible — la borne reste SÛRE (0)."""
         prog, consts, n = parse_expr("((x ^ x) + y)", arity=2)
         lb = pipeline._lower_bound_cost(prog, consts, n, 64)
         self.assertEqual(lb, 0)
 
-    def test_single_input_bound_0(self):
+    def test_single_input_non_trivial_bound_1(self):
+        """Fonction non constante, entrée prouvée ≠ entrée nue → coût ≥ 1."""
         prog, consts, n = parse_expr("((x ^ (x & (x - 1))) + (x * 7))")
         lb = pipeline._lower_bound_cost(prog, consts, n, 64)
+        self.assertEqual(lb, 1)
+
+    def test_constant_spec_bound_0(self):
+        prog, consts, n = parse_expr("(x ^ x)")
+        lb = pipeline._lower_bound_cost(prog, consts, n, 64)
         self.assertEqual(lb, 0)
+
+    def test_four_relevant_inputs_coverage_bound(self):
+        prog = [
+            ("add", 0, 1, 0, 0),
+            ("add", 2, 3, 0, 0),
+            ("add", 4, 5, 0, 0),
+        ]
+        lb = pipeline._lower_bound_cost(prog, [], 4, 64)
+        self.assertEqual(lb, 2)
 
     def test_adaptive_stops_at_lower_bound(self):
         plan = pipeline._adaptive_search_plan(
@@ -149,6 +166,55 @@ class TestAnytimeBudget(unittest.TestCase):
             self.assertEqual(pipeline._anytime_budget_s(), 0.0)
         with mock.patch.dict(os.environ, {"AEGIS_ANYTIME_BUDGET": "abc"}):
             self.assertEqual(pipeline._anytime_budget_s(), 2.0)
+
+    def test_override_param_primes(self):
+        self.assertEqual(pipeline._anytime_budget_s(0), 0.0)
+        self.assertEqual(pipeline._anytime_budget_s(7), 7.0)
+        with mock.patch.dict(os.environ, {"AEGIS_ANYTIME_BUDGET": "9"}):
+            self.assertEqual(pipeline._anytime_budget_s(0), 0.0)
+
+    def test_anytime_cap_without_stage0_candidate(self):
+        """Sans candidat d'étage 0 aussi, le passage Rust est borné (défaut)."""
+        captured = {}
+
+        def fake_run_engine(*args, **kwargs):
+            captured["timeout"] = kwargs.get("timeout")
+            return (None, 0, "TIMEOUT")
+
+        prog, consts, n = parse_expr("(x ^ (x - 1))")
+        with mock.patch.object(pipeline.engine, "run_engine",
+                               fake_run_engine), \
+                mock.patch.object(pipeline.engine, "compile_engine",
+                                  lambda: None), \
+                mock.patch.dict(os.environ, {"AEGIS_ANYTIME_BUDGET": "1.5"}):
+            pipeline.optimize(prog, consts, n, name="t_anytime_nocand",
+                              lean="defer", use_cache=False, verbose=False)
+        self.assertEqual(captured.get("timeout"), 1.5)
+
+    def test_fast_mode_keeps_full_timeout(self):
+        """--fast (opt-in) sans gain d'étage 0 : budget Rust inchangé."""
+        captured = {}
+
+        def fake_run_engine(*args, **kwargs):
+            captured["timeout"] = kwargs.get("timeout")
+            return (None, 0, "TIMEOUT")
+
+        prog, consts, n = parse_expr("(x ^ (x - 1))")
+        with mock.patch.object(pipeline.engine, "run_engine",
+                               fake_run_engine), \
+                mock.patch.object(pipeline.engine, "compile_engine",
+                                  lambda: None):
+            pipeline.optimize(prog, consts, n, name="t_fast_full",
+                              lean="defer", use_cache=False, verbose=False,
+                              fast=True)
+        self.assertEqual(captured.get("timeout"), 600)
+
+    def test_cli_default_is_anytime_not_fast(self):
+        import inspect
+        import cli
+        src = inspect.getsource(cli)
+        self.assertIn("fast=bool(args.fast)", src)
+        self.assertIn("anytime_budget=(0 if args.exhaustive else None)", src)
 
     def test_rust_job_phase_b_capped(self):
         """Le budget anytime borne le timeout Rust en Phase B (C connu)."""
