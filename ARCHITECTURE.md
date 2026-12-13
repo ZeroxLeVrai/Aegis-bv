@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.5 (1 page)
+# ARCHITECTURE — Aegis-bv 0.4.6 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -52,6 +52,10 @@
 - `cargo_aegis.py` (`cargo-aegis`), `action.yml`, `app.py`
   (`aegis-playground`) : écosystème 1-clic.
 - `cache.py` : cache de preuves rejouées Lean (accélérateur, jamais juge).
+- `branchless.py` (0.4.6) : templates branchless prouvés (abs/umin/umax/
+  cmask 64 bits, formes XOR-masque) — générateur de candidats, jamais juge.
+- `egraph.extract_dag_exact_multi` (0.4.6) : extraction multi-racines avec
+  déduplication globale des e-classes partagées (coût d'union exact).
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`

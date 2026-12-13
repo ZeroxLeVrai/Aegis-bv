@@ -471,7 +471,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.5"
+        _ver = "0.4.6"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -488,7 +488,7 @@ def main(argv=None):
     src.add_argument("--expr"); src.add_argument("--spec"); src.add_argument("--wat")
     src.add_argument("--ll"); src.add_argument("--scan-file")
     src.add_argument("--llvm-pass", default=None, metavar="FICHIER",
-                     help=("0.4.5 : passe module LLVM IR complet "
+                     help=("0.4.6 : passe module LLVM IR complet "
                            "(multi-fonctions) — DAGs purs optimisés et "
                            "réécrits in-place après preuve Lean 4, "
                            "vérification opt -passes=verify (fail-soft)."))
@@ -619,7 +619,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.4.5 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.6 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")

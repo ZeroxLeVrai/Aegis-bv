@@ -71,6 +71,51 @@ def _merge_blocks(blocks, ast_blocks):
     return merged
 
 
+def mem2reg_prepass(text, timeout=30):
+    """0.4.6 — pré-passe `opt -passes=mem2reg` OPTIONNELLE et FAIL-SOFT.
+
+    Active par AEGIS_MEM2REG=1 ; ne s'exécute que si `opt` est présent.
+    La sortie est acceptée SEULEMENT si elle re-parse (ll_ast.parse_module)
+    et re-vérifie (llvm_verify) — sinon le texte ORIGINAL est rendu.
+    Retourne (text, status) avec status ∈ {"off", "no_opt", "ok", "fail"}."""
+    if os.environ.get("AEGIS_MEM2REG", "0") != "1":
+        return text, "off"
+    opt = shutil.which("opt")
+    if not opt:
+        return text, "no_opt"
+    try:
+        r = subprocess.run([opt, "-passes=mem2reg", "-S", "-o", "-"],
+                           input=text.encode("utf-8"), capture_output=True,
+                           timeout=timeout)
+        if r.returncode != 0 or not r.stdout:
+            return text, "fail"
+        out = r.stdout.decode("utf-8", "replace")
+        from ll_ast import parse_module
+        parse_module(out)
+    except Exception:
+        return text, "fail"
+    if llvm_verify(out, timeout=timeout) == "FAIL":
+        return text, "fail"
+    return out, "ok"
+
+
+def _count_overflow_flags(block, text):
+    """0.4.6 — compte les instructions à drapeaux nuw/nsw/exact/disjoint
+    dans le SPAN du bloc (lecture source, fail-soft : sans span, 0)."""
+    spans = block.get("spans")
+    if not spans:
+        return 0
+    s = spans[0][0]
+    e = spans[-1][1]
+    span = text[s:e]
+    return len(_FLAG_RE.findall(span))
+
+
+_FLAG_RE = re.compile(
+    r"\b(?:add|sub|mul|shl|lshr|ashr|udiv|sdiv|or)\s+"
+    r"(?=[^,\n]*\b(?:nuw|nsw|exact|disjoint)\b)")
+
+
 def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                     width=64, verbose=True):
     """Passe complète : scan → optimisation par bloc → réécriture in-place.
@@ -79,7 +124,11 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     inline — seuls les blocs PROVED sont réécrits). Le découpage combine
     le scanner regex historique et le parseur AST (ll_ast) : les blocs AST
     supplémentaires (blocs que les regex ratent) s'ajoutent sans jamais
-    remplacer un bloc scanner. Retourne
+    remplacer un bloc scanner. 0.4.6 : pré-passe mem2reg optionnelle
+    (AEGIS_MEM2REG=1, fail-soft), décompte des drapeaux nuw/nsw par bloc
+    (politique fail-closed : un bloc à drapeaux n'est réécrit que sous
+    preuve INCONDITIONNELLE — jamais avec une hypothèse non déchargée) et
+    décompte des îlots purs (island outlining chirurgical). Retourne
     (module_text_final, report) ; en cas d'échec de `opt -passes=verify`,
     le module ORIGINAL est rendu avec report["verify"]="FAIL" (fail-closed).
     """
@@ -87,11 +136,18 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     from slicer import rewrite_ll_blocks
     if optimize_fn is None:
         from pipeline import optimize as optimize_fn
+    text, m2r = mem2reg_prepass(text)
     blocks, skipped = scan_ll_blocks(text)
     ast_extra = 0
+    n_islands = 0
     try:
-        from ll_ast import ast_scan_blocks
+        from ll_ast import ast_scan_blocks, parse_module, pure_islands
         ast_blocks = ast_scan_blocks(text)
+        try:
+            n_islands = sum(len(pure_islands(f)) for f in
+                            parse_module(text).functions)
+        except Exception:
+            n_islands = 0
     except Exception:
         ast_blocks = []
     if ast_blocks:
@@ -99,8 +155,12 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
         ast_extra = sum(1 for b in blocks if b.get("src") == "ast")
     omap = {}
     rows = []
+    n_flags_blocks = 0
     for b in blocks:
         name = f"aegis_{_sanitize_func_name(b['func'])}_{b['index']}"
+        n_flags = _count_overflow_flags(b, text)
+        if n_flags:
+            n_flags_blocks += 1
         try:
             res = optimize_fn(b["prog"], b["consts"], b["n_inputs"],
                               name=name, max_cost=max_cost,
@@ -115,8 +175,11 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
         rows.append({"func": b["func"], "index": b["index"],
                      "status": status,
                      "cost": res.get("cost"), "spec_cost": res.get("spec_cost"),
-                     "stage": res.get("stage")})
-        if status == "PROVED" and res.get("prog") is not None:
+                     "stage": res.get("stage"), "flags": n_flags})
+        # FAIL-CLOSED : un bloc portant des drapeaux nuw/nsw n'est réécrit
+        # que si la preuve est INCONDITIONNELLE (aucune hypothèse).
+        if status == "PROVED" and res.get("prog") is not None \
+                and not res.get("hypotheses"):
             omap[(b["func"], b["index"])] = {
                 "prog": res["prog"], "consts": res["consts"],
                 "n_inputs": b["n_inputs"]}
@@ -126,7 +189,9 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     if verify == "FAIL":
         return text, {"blocks": len(blocks), "proved": len(omap),
                       "ast_extra": ast_extra, "rewritten": [],
-                      "skipped": skipped, "rows": rows, "verify": "FAIL"}
+                      "skipped": skipped, "rows": rows, "verify": "FAIL",
+                      "islands": n_islands, "flags_blocks": n_flags_blocks,
+                      "mem2reg": m2r}
     mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
     if new_text != text:
         try:
@@ -144,11 +209,14 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
               f"{len(skipped)} ignoré(s), {len(omap)} prouvé(s), "
               f"{len(rewritten)} réécrit(s), verify={verify}, "
               f"mémoire=fwd:{mem['forward']} rld:{mem['redundant']} "
-              f"({mem['cert']})")
+              f"({mem['cert']}), îlots={n_islands}, "
+              f"drapeaux={n_flags_blocks}, mem2reg={m2r}")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
                       "ast_extra": ast_extra, "rewritten": rewritten,
                       "skipped": skipped, "rows": rows, "verify": verify,
-                      "memory": mem}
+                      "memory": mem,
+                      "islands": n_islands, "flags_blocks": n_flags_blocks,
+                      "mem2reg": m2r}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,

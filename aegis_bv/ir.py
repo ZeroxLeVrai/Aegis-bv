@@ -48,8 +48,14 @@ UDIV_OPS = ("udiv", "urem", "mulhu")
 SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
+# 0.4.6 — vecteurs par voies 32 : extraction/insertion de voie (constante),
+# permutation intra-vecteur (masque constant, indices 2 bits) et
+# arithmétique saturante signée par voie (x86 n'a pas d'intrinsic 32 bits :
+# émulation exacte côté émission, sémantique Lean bit-à-bit ici).
 SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
-            "vxor256", "vxor512")
+            "vxor256", "vxor512",
+            "vextract32", "vinsert32", "vperm32",
+            "vsaddsat32", "vssubsat32")
 SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V21.3 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
@@ -65,7 +71,8 @@ OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
             "udiv", "urem", "mulhu",
             "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb",
-            "vxor256", "vxor512")
+            "vxor256", "vxor512",
+            "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32")
 # V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
 # coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
 OP_COST = {op: (5 if op in ("mul", "mulhu") else
@@ -111,7 +118,10 @@ def simd_width_ok(op, width):
     (pmaddwd/vpmovmskb) : 128 SEULEMENT.
     lut3 (ops_ext) : générique par voie → 128/256/512.
     """
-    if op in ("vadd32", "vsub32", "vshl32", "lut3"):
+    if op in ("vadd32", "vsub32", "vshl32", "lut3", "vperm32",
+              "vsaddsat32", "vssubsat32"):
+        return width in (128, 256, 512)
+    if op in ("vextract32", "vinsert32"):
         return width in (128, 256, 512)
     if op == "vxor128":
         return width == 128
@@ -146,6 +156,45 @@ def simd_lane_mask(k, lanes=4):
     for i in range(lanes):
         m |= lane << (32 * i)
     return m
+
+
+def _lane_get(a, width, k):
+    """Voie 32 bits k d'un vecteur (k = 0 → poids faible)."""
+    return (a >> (32 * k)) & 0xFFFFFFFF
+
+
+def _lane_put(a, width, k, v):
+    """Remplace la voie 32 bits k (les autres voies sont inchangées)."""
+    lo = 32 * k
+    keep = ((1 << width) - 1) ^ (0xFFFFFFFF << lo)
+    return (a & keep) | ((v & 0xFFFFFFFF) << lo)
+
+
+def _sat_lane(a, b, sub):
+    """Addition/soustraction saturante SIGNÉE sur une voie 32 bits.
+
+    Retourne 0x80000000 / 0x7FFFFFFF en cas de débordement (direction =
+    signe de l'opérande a, pas du résultat enveloppé), le résultat
+    enveloppé sinon — arithmétique complémentaire à deux, pas de UB :
+    le modèle est total."""
+    r = ((a - b) if sub else (a + b)) & 0xFFFFFFFF
+    sa, sb, sr = a >> 31, b >> 31, r >> 31
+    if sub:
+        ovf = 1 if (sa != sb and sr != sa) else 0
+    else:
+        ovf = 1 if (sa == sb and sr != sa) else 0
+    if not ovf:
+        return r
+    return 0x7FFFFFFF if sa == 0 else 0x80000000
+
+
+def _sat_swarm(a, b, width, sub):
+    lanes = width // 32
+    out = 0
+    for k in range(lanes):
+        out |= _sat_lane(_lane_get(a, width, k), _lane_get(b, width, k),
+                         sub) << (32 * k)
+    return out
 
 
 def op_cost(op):
@@ -292,6 +341,28 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
             if width == 128:
                 return _pshufb(a, b)
             return _pshufb_wide(a, b, width)
+        if op == "vextract32":
+            lane = int(imm) & (width // 32 - 1)
+            return _lane_get(a, width, lane)
+        if op == "vinsert32":
+            lane = int(imm) & (width // 32 - 1)
+            return _lane_put(a, width, lane, b)
+        if op == "vperm32":
+            lanes = width // 32
+            out = 0
+            for k in range(lanes):
+                src = (b >> (2 * k)) & 3
+                if src >= lanes:
+                    raise ValueError(
+                        f"vperm32 : indice de voie {src} hors vecteur "
+                        f"({lanes} voies) — permutation intra-vecteur "
+                        "uniquement (fail-closed)")
+                out |= _lane_get(a, width, src) << (32 * k)
+            return out
+        if op == "vsaddsat32":
+            return _sat_swarm(a, b, width, sub=False)
+        if op == "vssubsat32":
+            return _sat_swarm(a, b, width, sub=True)
     s = b & (width - 1)
     if op == "shl":
         return (a << s) & m
@@ -323,6 +394,8 @@ def shift_amt(inst, consts, n_inputs, width=64):
         return 0
     if inst[0] == "vshl32":
         return consts[idx] & 31
+    if inst[0] == "vperm32":
+        return consts[idx]
     return consts[idx] & (width - 1)
 
 
@@ -367,6 +440,9 @@ def prog_on_tests_generic(prog, consts, n_inputs, tests, width=64):
         elif op in EXT_OPS:
             out = [ext_eval(op, regs[r1][t], regs[r2][t], regs[r3][t],
                             inst[4], width) for t in range(len(tests))]
+        elif op in ("vextract32", "vinsert32"):
+            out = [ir_eval(op, regs[r1][t], regs[r2][t], 0, width,
+                           imm=inst[4]) for t in range(len(tests))]
         elif op == SELECT:
             out = [ir_eval(op, regs[r1][t], regs[r2][t], regs[r3][t], width)
                    for t in range(len(tests))]
@@ -456,6 +532,9 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
         elif op in EXT_OPS:
             c, imm = regs[r3], inst[4]
             out = [ext_eval(op, a[t], b[t], c[t], imm, width) for t in rng]
+        elif op in ("vextract32", "vinsert32"):
+            imm = inst[4]
+            out = [ir_eval(op, a[t], b[t], 0, width, imm=imm) for t in rng]
         else:
             out = [ir_eval(op, a[t], b[t], 0, width) for t in rng]
         regs.append(out)
@@ -477,7 +556,9 @@ def parse_spec_ir(text):
         fields = [int(f) for f in rest.split(",")] if rest.strip() else []
         while len(fields) < 3:
             fields.append(0)
-        prog.append((op, fields[0], fields[1], fields[2], 0))
+        # 0.4.6 : 5e champ optionnel = immédiat (voie de vextract32/vinsert32).
+        imm = fields[3] if len(fields) > 3 else 0
+        prog.append((op, fields[0], fields[1], fields[2], imm))
     return prog
 
 
@@ -634,6 +715,43 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64):
                         bytes_hi_to_lo.append(
                             _lean_lanes(a, width, 128 * k + 8 * (cbyte & 15), 8))
             e = _lean_concat(bytes_hi_to_lo)
+        elif op == "vextract32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            e = (f"(BitVec.zeroExtend {width} "
+                 f"{_lean_lanes(a, width, 32 * lane, 32)})")
+        elif op == "vinsert32":
+            lane = int(inst[4]) & (width // 32 - 1)
+            sc = f"(BitVec.extractLsb' 0 32 ({names[r2]}))"
+            parts = [sc if k == lane else _lean_lanes(a, width, 32 * k, 32)
+                     for k in range(width // 32 - 1, -1, -1)]
+            e = _lean_concat(parts)
+        elif op == "vperm32":
+            mask = consts[r2 - n_inputs]
+            parts = [_lean_lanes(a, width, 32 * ((mask >> (2 * k)) & 3), 32)
+                     for k in range(width // 32 - 1, -1, -1)]
+            e = _lean_concat(parts)
+        elif op in ("vsaddsat32", "vssubsat32"):
+            lanes = width // 32
+            one32 = "(1 : BitVec 32)"
+            kmax = "(2147483647 : BitVec 32)"
+            kmin = "(2147483648 : BitVec 32)"
+            parts = []
+            for k in range(lanes - 1, -1, -1):
+                ak = _lean_lanes(a, width, 32 * k, 32)
+                bk = _lean_lanes(b, width, 32 * k, 32)
+                sym = "+" if op == "vsaddsat32" else "-"
+                rk = f"({ak} {sym} {bk})"
+                if op == "vsaddsat32":
+                    ovf = (f"((({ak} ^^^ {rk}) &&& ({bk} ^^^ {rk})) >>> 31 "
+                           f"= {one32})")
+                else:
+                    ovf = (f"((({ak} ^^^ {bk}) &&& ({ak} ^^^ {rk})) >>> 31 "
+                           f"= {one32})")
+                # Sens de saturation = signe de l'opérande a (miroir exact
+                # de _sat_lane — PAS du résultat enveloppé).
+                satv = f"(if ({ak} >>> 31) = {one32} then {kmin} else {kmax})"
+                parts.append(f"(if {ovf} then {satv} else {rk})")
+            e = _lean_concat(parts)
         else:
             sym = {"add": "+", "sub": "-", "mul": "*", "xor": "^^^",
                    "and": "&&&", "or": "|||"}[op]
