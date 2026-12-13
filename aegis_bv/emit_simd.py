@@ -13,7 +13,7 @@ import tempfile
 
 SIMD_ALLOWED = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
                 "vxor256", "vxor512",
-                "lut3", "pmaddwd", "vpmovmskb")
+                "lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb")
 SIMD_WIDTHS = (128, 256, 512)
 
 
@@ -168,6 +168,9 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
         elif op == "vpmovmskb":
             body.append(f"    {I['ty']} {v} = "
                         f"_mm_cvtsi32_si128(_mm_movemask_epi8({a}));")
+        elif op == "vpcmpgtb":
+            body.append(f"    {I['ty']} {v} = "
+                        f"{I.get('cmpgt8', '_mm_cmpgt_epi8')}({a}, {b});")
         elif op == "vpshufb":
             body.append(f"    {I['ty']} {v} = {I['shuf']}({a}, {names[r2]});")
         else:
@@ -218,6 +221,9 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
         elif op == "vpmovmskb":
             body.append(f"    let {v} = "
                         f"_mm_cvtsi32_si128(_mm_movemask_epi8({a}));")
+        elif op == "vpcmpgtb":
+            body.append(f"    let {v} = "
+                        f"{I.get('cmpgt8', '_mm_cmpgt_epi8')}({a}, {b});")
         elif op == "vpshufb":
             body.append(f"    let {v} = {I['shuf']}({a}, {names[r2]});")
         else:

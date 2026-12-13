@@ -121,7 +121,7 @@ def simd_width_ok(op, width):
         return width == 512
     if op == "vpshufb":
         return width in (128, 256, 512)
-    if op in ("pmaddwd", "vpmovmskb"):
+    if op in ("pmaddwd", "vpmovmskb", "vpcmpgtb"):
         return width == 128
     return False
 

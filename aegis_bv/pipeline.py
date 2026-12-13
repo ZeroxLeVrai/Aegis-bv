@@ -11,6 +11,7 @@ Le cache ne stocke que du déjà-prouvé et rejoue la preuve à chaque hit.
 
 import os
 from functools import lru_cache
+import tempfile
 import time
 
 import cache as cache_mod
@@ -501,8 +502,10 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # (diff_check puis preuve directe Lean 4 bv_decide, cf. boucle d'oracles).
     if os.environ.get("AEGIS_SIMD_SYNTH") == "1" and width in (128, 256, 512):
         try:
-            from lut3_synth import propose_lane_seq, propose_lut3, propose_swar
-            for _propose in (propose_lut3, propose_swar, propose_lane_seq):
+            from lut3_synth import (propose_cmp_mask, propose_lane_seq,
+                                    propose_lut3, propose_swar)
+            for _propose in (propose_lut3, propose_swar, propose_lane_seq,
+                             propose_cmp_mask):
                 try:
                     r = _propose(spec_prog, consts, n_inputs)
                     if r is not None and r[2] < spec_cost:
@@ -968,6 +971,40 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     proof_scope=proof_scope or "WIDTHS_LEAN_OK")
     except Exception:
         pass
+    # 0.4.4 — preuve paramétrique ∀ (w : Nat) AUTOMATIQUE (roadmap 5) :
+    # dès que l'identité prouvée est candidate à l'indépendance de largeur
+    # (ops en anneau/bit-à-bit purs, constantes < 256), tenter la
+    # certification générique (toNat + omega / ac_rfl, puis bv_decide) sous
+    # budget court (AEGIS_POLY_BUDGET, 0.5s par défaut). Fail-soft intégral :
+    # un échec (ou lean absent) ne change JAMAIS le statut PROVED déjà
+    # acquis ; un succès élargit la portée de la règle enregistrée.
+    _poly_scope = None
+    if set(p[0] for p in best["prog"]) <= {"add", "sub", "mul", "xor",
+                                           "and", "or", "shl"} \
+            and all(0 <= c < 256 for c in consts):
+        try:
+            from lean_judge import PROOF_WIDTHS, certify_polymorphic_ex
+            _poly_budget = float(os.environ.get("AEGIS_POLY_BUDGET", "0.5"))
+            _t_poly = prog_to_lean(spec_prog, consts, n_inputs, None, width)
+            _c_poly = prog_to_lean(best["prog"], best["consts"], n_inputs,
+                                   None, width)
+            poly_st, _poly_info, poly_mode = certify_polymorphic_ex(
+                name, _t_poly, _c_poly, n_inputs,
+                path=os.path.join(tempfile.gettempdir(),
+                                  f"aegis_poly_{name}.lean"),
+                timeout=_poly_budget)
+            if poly_st == "OK":
+                _poly_scope = poly_mode
+                stage_stats["poly_proof"] = poly_mode
+                try:
+                    record_rule(name, spec_prog, consts, best["prog"],
+                                best["consts"], n_inputs, best["lean"],
+                                width=width, widths=list(PROOF_WIDTHS),
+                                proof_scope="POLYMORPHIC_LEAN_OK")
+                except Exception:
+                    pass
+        except Exception:
+            pass
     return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
             "stage": best["stage"], "prog": best["prog"],
             "consts": best["consts"], "lean": best["lean"],

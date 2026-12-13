@@ -10,8 +10,8 @@ pmaddwd(a,b)    : 4 voies 32 = sext16(a[2k])*sext16(b[2k])
                               + sext16(a[2k+1])*sext16(b[2k+1]).
 vpmovmskb(a)    : bits de signe des 16 octets → 16 bits bas, reste à 0.
 """
-EXT_OPS = ("lut3", "pmaddwd", "vpmovmskb")
-EXT_ARITY = {"lut3": 3, "pmaddwd": 2, "vpmovmskb": 1}
+EXT_OPS = ("lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb")
+EXT_ARITY = {"lut3": 3, "pmaddwd": 2, "vpmovmskb": 1, "vpcmpgtb": 2}
 EXT_COST = {op: 1 for op in EXT_OPS}
 
 
@@ -53,6 +53,22 @@ def vpmovmskb_eval(a, width=128):
     return r
 
 
+def vpcmpgtb_eval(a, b, width=128):
+    """0.4.4 — vpcmpgtb : 0xFF par octet où int8(a_i) > int8(b_i)."""
+    m = _m(width)
+    a &= m
+    b &= m
+    r = 0
+    for i in range(16):
+        x = (a >> (8 * i)) & 0xFF
+        y = (b >> (8 * i)) & 0xFF
+        xs = x - 0x100 if x >= 0x80 else x
+        ys = y - 0x100 if y >= 0x80 else y
+        if xs > ys:
+            r |= 0xFF << (8 * i)
+    return r
+
+
 def ext_eval(op, a, b, c=0, imm=0, width=128):
     # V24 : lut3 est générique bit-à-bit → 128/256/512 ; pmaddwd et vpmovmskb
     # restent 128 SEULEMENT (nombre de voies figé dans leur sémantique).
@@ -66,6 +82,8 @@ def ext_eval(op, a, b, c=0, imm=0, width=128):
         return pmaddwd_eval(a, b, width)
     if op == "vpmovmskb":
         return vpmovmskb_eval(a, width)
+    if op == "vpcmpgtb":
+        return vpcmpgtb_eval(a, b, width)
     raise ValueError(f"op étendue inconnue : {op}")
 
 
@@ -132,6 +150,20 @@ def ext_lean(op, a, b, c, imm, width=128):
     if op == "vpmovmskb":
         bits = [_slice(a, 8 * i + 7, 1) for i in range(15, -1, -1)]
         return f"(BitVec.zeroExtend {width} {_concat(bits)})"
+    if op == "vpcmpgtb":
+        # 0.4.4 — par octet i : a_i >s b_i ⟺ (a_i ^ 0x80) >u (b_i ^ 0x80).
+        # Le >u 8 bits est calculé à 9 bits (emprunt = bit 8) ; le masque
+        # 0xFF/0x00 est -(zext8(gt)) : formes bit-blastables par bv_decide.
+        bytes_ = []
+        for i in range(15, -1, -1):
+            ai = _slice(a, 8 * i, 8)
+            bi = _slice(b, 8 * i, 8)
+            xi = f"(({ai}) ^^^ (128 : BitVec 8))"
+            yi = f"(({bi}) ^^^ (128 : BitVec 8))"
+            d = f"((BitVec.zeroExtend 9 {xi}) - (BitVec.zeroExtend 9 {yi}))"
+            gt = f"((BitVec.extractLsb' 8 1 {d}) ^^^ (1 : BitVec 1))"
+            bytes_.append(f"((0 : BitVec 8) - (BitVec.zeroExtend 8 {gt}))")
+        return _concat(bytes_)
     raise ValueError(op)
 
 
