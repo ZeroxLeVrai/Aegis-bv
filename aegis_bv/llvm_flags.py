@@ -292,6 +292,7 @@ def build_poison_refinement_lean(name, targ, cand, arity, hyps, width=64):
     from lean_judge import LEAN_HEADER, _validate_name
     _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
+    args = "x" if arity == 1 else "x y"
     conds_prop = []
     conds_bool = []
     for h in hyps:
@@ -311,8 +312,8 @@ def build_poison_refinement_lean(name, targ, cand, arity, hyps, width=64):
             + f"def {name}_cand {sig} : BitVec {width} × Bool := "
               f"⟨{cand}, false⟩\n"
             + f"theorem {name} {sig}{binders} :\n"
-            + f"    ({name}_cand x).2 = false ∧ "
-              f"({name}_cand x).1 = ({name}_targ x).1 := by\n"
+            + f"    ({name}_cand {args}).2 = false ∧ "
+              f"({name}_cand {args}).1 = ({name}_targ {args}).1 := by\n"
             + f"  refine ⟨rfl, ?_⟩\n"
             + f"  simp only [{name}_cand, {name}_targ] <;> bv_decide\n"
             + f"\n#print axioms {name}\n")
