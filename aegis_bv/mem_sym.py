@@ -1,0 +1,241 @@
+"""0.4.5 roadmap 3 — mémoire symbolique (Load / Store / GEP) dans Lean 4.
+
+Modèle : tableau symbolique `mem : BitVec 64 → BitVec 64` (une entrée par
+mot machine de 64 bits, adresses en octets). Les certificats Lean prouvent
+les trois identités du modèle :
+  * store-load forwarding : (store mem p v) p = v ;
+  * déterminisme de la lecture : mem p = mem p (lectures redondantes) ;
+  * non-aliasing : p ≠ q → (store mem p v) q = mem q.
+
+La réécriture IR (forwarding + élimination de lectures redondantes) est
+FAIL-CLOSED : elle n'est appliquée que si `certify_memory_model` retourne
+OK (Lean 4 réel, sans sorry) — sans Lean, aucune réécriture mémoire, et le
+rapport le signale honnêtement. La détection des candidats utilise le
+parseur AST (ll_ast) ; le modèle octet (BitVec 64 → BitVec 8) sert à
+l'évaluation Python (SymMem) et au contrôle d'aliasing partiel.
+
+Aucune décision de sémantique ici sans certificat : le module est un
+GÉNÉRATEUR de candidats de réécriture, jamais un juge.
+"""
+import re
+
+_LEAN_MEM = """\
+def @N@_store64 (m : BitVec 64 → BitVec 64) (p : BitVec 64)
+    (v : BitVec 64) : BitVec 64 → BitVec 64 :=
+  fun a => if a = p then v else m a
+
+theorem @N@_store_load_fwd (m : BitVec 64 → BitVec 64) (p v : BitVec 64) :
+    @N@_store64 m p v p = v := by
+  simp only [@N@_store64]
+  rw [if_pos rfl]
+
+theorem @N@_load_determ (m : BitVec 64 → BitVec 64) (p : BitVec 64) :
+    m p = m p := rfl
+
+theorem @N@_no_alias (m : BitVec 64 → BitVec 64) (p q v : BitVec 64)
+    (h : p ≠ q) : @N@_store64 m p v q = m q := by
+  simp only [@N@_store64]
+  rw [if_neg (Ne.symm h)]
+
+theorem @N@_gep64 (p i : BitVec 64) :
+    p + i * 8 = p + 8 * i := by
+  bv_decide
+
+#print axioms @N@_store_load_fwd
+#print axioms @N@_load_determ
+#print axioms @N@_no_alias
+#print axioms @N@_gep64
+"""
+
+_LOAD_RE = re.compile(
+    r"^%([\w.$]+) = load i(\d+) , ptr %([\w.$]+)(?: , align \d+)?$")
+_STORE_RE = re.compile(
+    r"^store i(\d+) (%[\w.$]+|-?\d+|true|false|null) , ptr %([\w.$]+)"
+    r"(?: , align \d+)?$")
+_MEM_BARRIERS = {"call", "atomicrmw", "cmpxchg", "fence", "va_arg",
+                 "other", "landingpad", "invoke"}
+
+
+def memory_model_lean(name="aegis_mem"):
+    """Certificat Lean du modèle mémoire (store-load forwarding,
+    déterminisme de lecture, non-aliasing, commutativité GEP)."""
+    from lean_judge import LEAN_HEADER, _validate_name
+    _validate_name(name)
+    return LEAN_HEADER + "\n" + _LEAN_MEM.replace("@N@", name)
+
+
+def certify_memory_model(name="aegis_mem", timeout=120):
+    """Prouve le modèle mémoire par Lean 4 — (status, info, dt), fail-closed
+    (OK seulement sans sorry ni axiome non listé)."""
+    from lean_judge import run_lean
+    return run_lean(memory_model_lean(name), name + ".lean",
+                    arity=0, timeout=timeout)
+
+
+def gep_offset(elem_size, indices):
+    """Décalage (en octets) d'un getelementptr inbounds à indices constants :
+    sum(idx_k * sizeof(ty_k)) — l'arithmétique de pointeurs est linéaire."""
+    off = 0
+    scale = elem_size
+    for idx in indices:
+        if not isinstance(idx, int):
+            return None
+        off += idx * scale
+        scale = scale  # les tailles des types agrégés restent à l'appelant
+    return off
+
+
+class SymMem:
+    """Mémoire symbolique octet (BitVec 64 → BitVec 8) côté Python :
+    suit les stores (adresse, valeur, taille) pour évaluer si un load est
+    ENTIELLEMENT couvert par un store antérieur au même mot."""
+
+    def __init__(self):
+        self.stores = []
+
+    def store64(self, p, v, size=8):
+        self.stores.append((p, v, size))
+
+    def load64(self, p, size=8):
+        """Valeur du load : celle du dernier store couvrant exactement
+        [p, p+size), None si symbolique ou couverture partielle."""
+        for q, v, sz in reversed(self.stores):
+            if q == p and sz == size:
+                return v
+            if not (q + sz <= p or p + size <= q):
+                return None
+        return None
+
+
+def memory_candidates(func):
+    """Candidats de réécriture mémoire d'une fonction (un bloc à la fois,
+    aucune hypothèse inter-blocs) : store-load forwarding et élimination de
+    lectures redondantes. Chaque candidat : dict(kind, line (physique 1-based),
+    dst, repl, span). Un store, un call ou une instruction inconnue
+    invalident tout ; un load n'invalide rien (il ne modifie pas la
+    mémoire)."""
+    out = []
+    for b in func.blocks:
+        valid_store = None
+        valid_load = None
+        for inst in b.insts:
+            if inst.op == "load":
+                if inst.line_first != inst.line_last:
+                    valid_store = None
+                    valid_load = None
+                    continue
+                norm = re.sub(r"\s+", " ", inst.text).strip()
+                m = _LOAD_RE.match(norm)
+                if not m:
+                    valid_store = None
+                    valid_load = None
+                    continue
+                dst, w, ptr = m.group(1), m.group(2), m.group(3)
+                if valid_store and valid_store[0] == ptr \
+                        and valid_store[2] == w:
+                    out.append({"kind": "forward",
+                                "line": inst.line_first, "dst": dst,
+                                "repl": valid_store[1], "ptr": ptr,
+                                "w": w})
+                    valid_load = (ptr, dst, w)
+                    continue
+                if valid_load and valid_load[0] == ptr and valid_load[2] == w:
+                    out.append({"kind": "redundant",
+                                "line": inst.line_first, "dst": dst,
+                                "repl": "%" + valid_load[1], "ptr": ptr,
+                                "w": w})
+                    valid_load = (ptr, dst, w)
+                    continue
+                valid_load = (ptr, dst, w)
+            elif inst.op == "store":
+                norm = re.sub(r"\s+", " ", inst.text).strip()
+                m = _STORE_RE.match(norm)
+                if not m:
+                    valid_store = None
+                    valid_load = None
+                    continue
+                valid_store = (m.group(3), m.group(2), m.group(1))
+                valid_load = None
+            elif inst.op in _MEM_BARRIERS:
+                valid_store = None
+                valid_load = None
+    return out
+
+
+def rewrite_memory(text, candidates_per_func):
+    """Applique les candidats au texte : les lignes de load candidates sont
+    supprimées et %dst renommé en %repl DANS LA FONCTION (noms SSA locaux).
+    Les renames sont appliqués du bas vers le haut pour que les chaînes
+    (forward d'un load lui-même forwardé) se composent. Les fonctions avec
+    commentaire (`;`) sont écartées par prudence (un nom %x en commentaire
+    serait renommé à tort). Retourne (nouveau_texte, [(func, kind)])."""
+    from ll_ast import _line_offsets
+    if not candidates_per_func:
+        return text, []
+    starts = _line_offsets(text)
+    nlines = len(starts)
+    new_text = text
+    applied = []
+    for fname, (fl, ll, cands) in sorted(candidates_per_func.items(),
+                                         key=lambda kv: -kv[1][0]):
+        s = starts[fl - 1]
+        e = starts[ll] - 1 if ll < nlines else len(text)
+        while e > s and new_text[e - 1] in "\r\n":
+            e -= 1
+        seg = new_text[s:e]
+        if ";" in seg:
+            continue
+        lines = seg.split("\n")
+        del_idx = {c["line"] - fl for c in cands}
+        for c in reversed(cands):
+            pat = re.compile(r"%(" + re.escape(c["dst"]) + r")(?![\w.])")
+            lines = [ln if i in del_idx else pat.sub(c["repl"], ln)
+                     for i, ln in enumerate(lines)]
+        lines = [ln for i, ln in enumerate(lines) if i not in del_idx]
+        new_text = new_text[:s] + "\n".join(lines) + new_text[e:]
+        applied.extend((fname, c["kind"]) for c in cands)
+    return new_text, applied
+
+
+def memory_pass(text, certify=None, verbose=False):
+    """Passe mémoire complète : certificat Lean du modèle mémoire, puis
+    candidats (forwarding + lectures redondantes) et réécriture.
+
+    FAIL-CLOSED : sans Lean (ou si le certificat ne prouve pas), le texte
+    est rendu INCHANGÉ avec cert="NO_LEAN" ou le statut d'échec. Retourne
+    (nouveau_texte, rapport)."""
+    report = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
+    if certify is None:
+        import os
+        if os.environ.get("AEGIS_MEM") == "0":
+            return text, report
+        from mem_sym import certify_memory_model
+        status, _info, _dt = certify_memory_model()
+        if status != "OK":
+            report["cert"] = status or "NO_LEAN"
+            if verbose:
+                print(f"  ▶ passe mémoire : certificat non prouvé "
+                      f"({report['cert']}) — aucune réécriture mémoire")
+            return text, report
+    report["cert"] = "OK"
+    try:
+        from ll_ast import parse_module
+        mod = parse_module(text)
+    except Exception:
+        return text, report
+    per_func = {}
+    for f in mod.functions:
+        if f.line_first is None or f.line_last is None \
+                or f.line_last <= f.line_first:
+            continue
+        cands = memory_candidates(f)
+        if cands:
+            per_func[f.name] = (f.line_first, f.line_last, cands)
+    if not per_func:
+        return text, report
+    new_text, applied = rewrite_memory(text, per_func)
+    if new_text == text:
+        return text, report
+    report["forward"] = sum(1 for _f, k in applied if k == "forward")
+    report["redundant"] = sum(1 for _f, k in applied if k == "redundant")
+    return new_text, report

@@ -189,17 +189,91 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
     return "\n".join(lines) + "\n"
 
 
+# 0.4.5 roadmap 5 — émission Rust NEON (aarch64). FAIL-CLOSED : l'émission
+# NEON n'a lieu que si TOUTES les ops du programme sont dans _NEON_OK
+# (128 bits) ET que chaque masque vpshufb est une CONSTANTE dont tous les
+# octets sont ≤ 15 (index direct) ou ≥ 128 (zéro) — seule plage où
+# vqtbl1q_u8 est exactement équivalent à vpshufb. Un contrôle symbolique
+# (registre d'entrée ou temporaire) ⇒ pas de variante NEON, chemin x86 seul.
+_NEON_OK = {"vadd32", "vsub32", "vxor128", "vshl32", "vpcmpgtb", "vpshufb"}
+
+
+def _neon_eligible(prog, consts, n_inputs, width):
+    if width != 128:
+        return False
+    n_base = n_inputs + len(consts)
+    for inst in prog:
+        op = inst[0]
+        if op not in _NEON_OK:
+            return False
+        if op == "vpshufb":
+            r2 = inst[2]
+            if r2 < n_inputs or r2 >= n_base:
+                return False
+            c = consts[r2 - n_inputs]
+            for byte_i in range(16):
+                b = (c >> (8 * byte_i)) & 0xFF
+                if 16 <= b <= 127:
+                    return False
+    return True
+
+
+def _neon_const(width, k, c):
+    lo = c & ((1 << 64) - 1)
+    hi = (c >> 64) & ((1 << 64) - 1)
+    return (f"    let c{k} = vreinterpretq_s32_u32(vcombine_u32("
+            f"vcreate_u32(0x{lo:016x}u64, "
+            f"vcreate_u32(0x{hi:016x}u64))));")
+
+
+def _neon_body(prog, consts, n_inputs, inames):
+    """Corps Rust NEON (types int32x4_t, reinterprets explicites)."""
+    body = []
+    names = list(inames)
+    for k, c in enumerate(consts):
+        body.append(_neon_const(128, k, c))
+        names.append(f"c{k}")
+    for k, inst in enumerate(prog):
+        op, r1, r2 = inst[0], inst[1], inst[2]
+        a, b = names[r1], names[r2]
+        v = f"t{k}"
+        if op == "vadd32":
+            body.append(f"    let {v} = vaddq_s32({a}, {b});")
+        elif op == "vsub32":
+            body.append(f"    let {v} = vsubq_s32({a}, {b});")
+        elif op == "vxor128":
+            body.append(f"    let {v} = veorq_s32({a}, {b});")
+        elif op == "vshl32":
+            s = consts[r2 - n_inputs] & 31
+            body.append(f"    let {v} = vshlq_n_s32({a}, {s});")
+        elif op == "vpcmpgtb":
+            body.append(f"    let {v} = vreinterpretq_s32_s8(vcltq_s8("
+                        f"vreinterpretq_s8_s32({b}), "
+                        f"vreinterpretq_s8_s32({a})));")
+        elif op == "vpshufb":
+            body.append(f"    let {v} = vreinterpretq_s32_u8(vqtbl1q_u8("
+                        f"vreinterpretq_u8_s32({a}), "
+                        f"vreinterpretq_u8_s32({names[r2]})));")
+        names.append(v)
+    body.append(f"    {names[-1]}")
+    return body
+
+
 def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     n_base = _guard(res, n_inputs)
     width = res.get("width", 128)
     prog, consts = res["prog"], res["consts"]
     I = _intrinsics(width)
     sha = hashlib.sha256((res.get("lean") or "").encode()).hexdigest()
+    neon = _neon_eligible(prog, consts, n_inputs, width)
     lines = ["// Aegis-bv V24 — SIMD prouvé Lean 4 (bv_decide), "
              f"width={width}.",
              "// MINIMALITÉ NON ÉTABLIE.",
              "#[cfg(target_arch = \"x86_64\")]",
              "use std::arch::x86_64::*;", ""]
+    if neon:
+        lines += ["#[cfg(target_arch = \"aarch64\")]",
+                  "use std::arch::aarch64::*;", ""]
     from ir import input_names
     inames = input_names(n_inputs)
     args = ", ".join(f"{n}: {I['ty']}" for n in inames)
@@ -239,10 +313,20 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     feats = ",".join(I["feature"].split(","))
     if any(p[0] == "vpshufb" for p in prog) and "ssse3" not in feats:
         feats = f"{feats},ssse3" if feats else "ssse3"
+    if neon:
+        lines.append("#[cfg(target_arch = \"x86_64\")]")
     lines.append(f"#[target_feature(enable = \"{feats}\")]")
     lines.append(f"pub unsafe fn {name}({args}) -> {I['ty']} {{")
     lines += body
     lines.append("}")
+    if neon:
+        lines += ["",
+                  "#[cfg(target_arch = \"aarch64\")]",
+                  "#[target_feature(enable = \"neon\")]",
+                  f"pub unsafe fn {name}({', '.join(n_ + ': int32x4_t' for n_ in inames)}) -> int32x4_t {{",
+                  "    #![allow(unused_variables)]"]
+        lines += _neon_body(prog, consts, n_inputs, inames)
+        lines.append("}")
     return "\n".join(lines) + "\n"
 
 

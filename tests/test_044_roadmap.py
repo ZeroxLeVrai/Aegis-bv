@@ -282,10 +282,13 @@ class TestOptAegis(unittest.TestCase):
         with mock.patch("opt_aegis.llvm_verify", return_value="SKIP_NO_OPT"):
             new_text, report = optimize_module(
                 self.MODULE, optimize_fn=fake_optimize, verbose=False)
-        self.assertEqual(report["blocks"], 1)
+        # 0.4.5 : le parseur AST ajoute le segment pur %w = add %v, 1 de @g
+        # (variable libre %v typée i64 via le load) que le scanner regex
+        # rejetait — report["blocks"] compte donc les deux.
+        self.assertEqual(report["blocks"], 2)
         self.assertEqual(report["proved"], 1)
         self.assertEqual(report["verify"], "SKIP_NO_OPT")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
         self.assertIn("aegis_f_0", calls[0])
         self.assertIn("xor i64 %a, %a", new_text)
         self.assertNotIn("%s =", new_text)
@@ -397,10 +400,10 @@ class TestAutoPolymorphic(unittest.TestCase):
 class TestVersion044(unittest.TestCase):
     def test_version_alignment(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.4.4")
+        self.assertEqual(aegis_bv.__version__, "0.4.5")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.4.4"', f.read())
+            self.assertIn('version = "0.4.5"', f.read())
 
 
 if __name__ == "__main__":

@@ -47,12 +47,39 @@ def llvm_verify(text, timeout=60):
             os.remove(path)
 
 
+def _merge_blocks(blocks, ast_blocks):
+    """Fusionne les blocs du scanner (prioritaires) et du parseur AST :
+    un bloc AST dont le span chevauche un bloc scanner est écarté, les
+    autres sont ajoutés, puis la liste est triée par position et
+    re-numérotée par fonction (clés (func, index) cohérentes)."""
+    if not ast_blocks:
+        return blocks
+    ranges = [(b["spans"][0][0], b["spans"][-1][1])
+              for b in blocks if b.get("spans")]
+    merged = list(blocks)
+    for ab in ast_blocks:
+        s, e = ab["spans"][0]
+        if any(s < re_ and rs < e for rs, re_ in ranges):
+            continue
+        merged.append(ab)
+    merged.sort(key=lambda b: b["spans"][0][0])
+    counts = {}
+    for b in merged:
+        c = counts.get(b["func"], 0)
+        b["index"] = c
+        counts[b["func"]] = c + 1
+    return merged
+
+
 def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                     width=64, verbose=True):
     """Passe complète : scan → optimisation par bloc → réécriture in-place.
 
     optimize_fn : injectable (tests) ; défaut = pipeline.optimize (lean
-    inline — seuls les blocs PROVED sont réécrits). Retourne
+    inline — seuls les blocs PROVED sont réécrits). Le découpage combine
+    le scanner regex historique et le parseur AST (ll_ast) : les blocs AST
+    supplémentaires (blocs que les regex ratent) s'ajoutent sans jamais
+    remplacer un bloc scanner. Retourne
     (module_text_final, report) ; en cas d'échec de `opt -passes=verify`,
     le module ORIGINAL est rendu avec report["verify"]="FAIL" (fail-closed).
     """
@@ -61,6 +88,15 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     if optimize_fn is None:
         from pipeline import optimize as optimize_fn
     blocks, skipped = scan_ll_blocks(text)
+    ast_extra = 0
+    try:
+        from ll_ast import ast_scan_blocks
+        ast_blocks = ast_scan_blocks(text)
+    except Exception:
+        ast_blocks = []
+    if ast_blocks:
+        blocks = _merge_blocks(blocks, ast_blocks)
+        ast_extra = sum(1 for b in blocks if b.get("src") == "ast")
     omap = {}
     rows = []
     for b in blocks:
@@ -84,20 +120,35 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
             omap[(b["func"], b["index"])] = {
                 "prog": res["prog"], "consts": res["consts"],
                 "n_inputs": b["n_inputs"]}
-    new_text, rewritten = (rewrite_ll_blocks(text, omap)
+    new_text, rewritten = (rewrite_ll_blocks(text, omap, blocks=blocks)
                            if omap else (text, []))
     verify = llvm_verify(new_text)
     if verify == "FAIL":
         return text, {"blocks": len(blocks), "proved": len(omap),
-                      "rewritten": [], "skipped": skipped, "rows": rows,
-                      "verify": "FAIL"}
+                      "ast_extra": ast_extra, "rewritten": [],
+                      "skipped": skipped, "rows": rows, "verify": "FAIL"}
+    mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
+    if new_text != text:
+        try:
+            from mem_sym import memory_pass
+            mem_text, mem = memory_pass(new_text, verbose=verbose)
+            mem_verify = llvm_verify(mem_text)
+            if mem_verify == "FAIL":
+                mem = {"forward": 0, "redundant": 0, "cert": "VERIFY_FAIL"}
+            else:
+                new_text = mem_text
+        except Exception:
+            mem = {"forward": 0, "redundant": 0, "cert": "ERROR"}
     if verbose:
-        print(f"  ▶ {len(blocks)} bloc(s) pur(s), {len(skipped)} ignoré(s), "
-              f"{len(omap)} prouvé(s), {len(rewritten)} réécrit(s), "
-              f"verify={verify}")
+        print(f"  ▶ {len(blocks)} bloc(s) pur(s) ({ast_extra} via AST), "
+              f"{len(skipped)} ignoré(s), {len(omap)} prouvé(s), "
+              f"{len(rewritten)} réécrit(s), verify={verify}, "
+              f"mémoire=fwd:{mem['forward']} rld:{mem['redundant']} "
+              f"({mem['cert']})")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
-                      "rewritten": rewritten, "skipped": skipped,
-                      "rows": rows, "verify": verify}
+                      "ast_extra": ast_extra, "rewritten": rewritten,
+                      "skipped": skipped, "rows": rows, "verify": verify,
+                      "memory": mem}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,

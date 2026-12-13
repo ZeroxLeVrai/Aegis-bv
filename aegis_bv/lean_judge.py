@@ -446,6 +446,30 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     """Retourne (status, info, temps). Status ∈ {OK, CEX, TIMEOUT, FAIL, NO_LEAN}."""
     import subprocess
     t0 = time.time()
+    # 0.4.5 roadmap 4 : serveur Lean persistant (LSP stdio) — preuves en
+    # ~50 ms au lieu de 4–7 s. Repli subprocess transparent sur TOUT
+    # incident (serveur absent, exception, timeout) : le TCB est inchangé,
+    # seuls les temps de preuve baissent. AEGIS_LEAN_SERVER=0 désactive.
+    srv_res = None
+    try:
+        from lean_server import run_via_server
+        srv_res = run_via_server(lean_code, path, arity, timeout)
+    except Exception:
+        srv_res = None
+    if srv_res is not None:
+        status, info, dt = srv_res
+        if status == "FAIL" and info:
+            cex = extract_cex(info, arity)
+            if cex is not None:
+                return ("CEX", cex, dt)
+        if os.environ.get("AEGIS_KEEP_LEAN") == "1" \
+                and not os.path.exists(path):
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(lean_code)
+            except OSError:
+                pass
+        return (status, info, dt)
     try:
         with open(path, "w") as f:
             f.write(lean_code)

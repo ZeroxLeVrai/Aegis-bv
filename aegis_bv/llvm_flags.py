@@ -130,70 +130,9 @@ def build_conditional_lean(name, targ, cand, arity, hyps, width=64):
     from lean_judge import LEAN_HEADER, _validate_name
     _validate_name(name)
     sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
-    sign = f"({1 << (width - 1)} : BitVec {width})"
     binders = []
     for i, h in enumerate(hyps):
-        op = h["op"]
-        flags = h["flags"]
-        if "lhs" not in h:
-            raise ValueError(f"drapeau non modélisé : {flags} (opérandes "
-                             "indéterminables)")
-        a = h["lhs"]
-        b = h.get("rhs")
-        r = h.get("res")
-        if "nsw" in flags and op in ("add", "sub", "mul"):
-            if r is None:
-                raise ValueError(f"drapeau non modélisé : {flags} ({op})")
-            binders.append(f"(h{i} : ((({a}) ^^^ ({r})) &&& "
-                           f"(({b}) ^^^ ({r})) &&& {sign}) = "
-                           f"(0 : BitVec {width}))")
-        elif "nuw" in flags and op in ("add", "mul"):
-            binders.append(f"(h{i} : ({a}) ≤ ({r}))" if op == "add" else
-                           f"(h{i} : (({a}) * ({b})) ≥ ({r}))")
-        elif "nuw" in flags and op == "sub":
-            binders.append(f"(h{i} : ({b}) ≤ ({a}))")
-        elif "nsw" in flags and op == "shl":
-            k = h.get("amt")
-            if k is None or not 0 <= k < width:
-                raise ValueError("shl nsw exige un montant constant < width")
-            top = width - k - 1
-            ones = (1 << (k + 1)) - 1
-            binders.append(f"(h{i} : (({a}) >>> {top}) = (0 : BitVec "
-                           f"{width}) ∨ (({a}) >>> {top}) = "
-                           f"({ones} : BitVec {width}))")
-        elif "nuw" in flags and op == "shl":
-            k = h.get("amt")
-            if k is None or not 0 < k < width:
-                raise ValueError("shl nuw exige un montant constant < width")
-            binders.append(f"(h{i} : (({a}) >>> {width - k}) = "
-                           f"(0 : BitVec {width}))")
-        elif "exact" in flags and op in ("lshr", "ashr"):
-            k = h.get("amt", 0)
-            mask = (1 << k) - 1
-            binders.append(f"(h{i} : (({a}) &&& "
-                           f"({mask} : BitVec {width})) = "
-                           f"(0 : BitVec {width}))")
-        elif "exact" in flags and op == "udiv":
-            binders.append(f"(h{i} : (({a}) % ({b})) = (0 : BitVec {width}))")
-        elif "disjoint" in flags and op == "or":
-            binders.append(f"(h{i} : (({a}) &&& ({b})) = "
-                           f"(0 : BitVec {width}))")
-        elif op == "trunc" and ("nuw" in flags or "nsw" in flags):
-            w2 = h.get("w2")
-            if w2 is None or not 0 < w2 < width:
-                raise ValueError("trunc nuw/nsw exige une largeur cible "
-                                 "valide")
-            if "nuw" in flags:
-                binders.append(f"(h{i} : (({a}) >>> {w2}) = "
-                               f"(0 : BitVec {width}))")
-            else:
-                top = w2 - 1
-                high = ((1 << (width - top)) - 1) << top
-                binders.append(f"(h{i} : (({a}) >>> {top}) = "
-                               f"(0 : BitVec {width}) ∨ (({a}) >>> {top}) = "
-                               f"({high} : BitVec {width}))")
-        else:
-            raise ValueError(f"drapeau non modélisé : {flags} ({op})")
+        binders.append(f"(h{i} : {_no_poison_prop(h, width)})")
     bs = (" " + " ".join(binders)) if binders else ""
     call_c = f"{name}_cand x" if arity == 1 else f"{name}_cand x y"
     call_t = f"{name}_targ x" if arity == 1 else f"{name}_targ x y"
@@ -208,6 +147,187 @@ def build_conditional_lean(name, targ, cand, arity, hyps, width=64):
 
 _SAMESIGN_RE = re.compile(
     r"(icmp\s+)samesign\s+(ult|ule|ugt|uge)\s+")
+
+
+def _no_poison_prop(h, width):
+    """Prop Lean « PAS de poison pour cette instruction » (forme positive,
+    identique aux binders de build_conditional_lean). Lève ValueError si
+    non modélisable (fail-closed)."""
+    op = h["op"]
+    flags = h["flags"]
+    if "lhs" not in h:
+        raise ValueError(f"drapeau non modélisé : {flags} (opérandes "
+                         "indéterminables)")
+    a = h["lhs"]
+    b = h.get("rhs")
+    r = h.get("res")
+    if "nsw" in flags and op in ("add", "sub", "mul"):
+        if r is None:
+            raise ValueError(f"drapeau non modélisé : {flags} ({op})")
+        sign = f"({1 << (width - 1)} : BitVec {width})"
+        return (f"((({a}) ^^^ ({r})) &&& (({b}) ^^^ ({r})) &&& "
+                f"{sign}) = (0 : BitVec {width})")
+    if "nuw" in flags and op == "add":
+        return f"({a}) ≤ ({r})"
+    if "nuw" in flags and op == "sub":
+        return f"({b}) ≤ ({a})"
+    if "nuw" in flags and op == "mul":
+        return f"(({a}) * ({b})) ≥ ({r})"
+    if op == "shl" and "nsw" in flags:
+        k = h.get("amt")
+        if k is None or not 0 <= k < width:
+            raise ValueError("shl nsw exige un montant constant < width")
+        top = width - k - 1
+        ones = (1 << (k + 1)) - 1
+        return (f"((({a}) >>> {top}) = (0 : BitVec {width}) ∨ "
+                f"(({a}) >>> {top}) = ({ones} : BitVec {width}))")
+    if op == "shl" and "nuw" in flags:
+        k = h.get("amt")
+        if k is None or not 0 < k < width:
+            raise ValueError("shl nuw exige un montant constant < width")
+        return f"(({a}) >>> {width - k}) = (0 : BitVec {width})"
+    if "exact" in flags and op in ("lshr", "ashr"):
+        k = h.get("amt", 0)
+        mask = (1 << k) - 1
+        return (f"(({a}) &&& ({mask} : BitVec {width})) = "
+                f"(0 : BitVec {width})")
+    if "exact" in flags and op == "udiv":
+        return f"(({a}) % ({b})) = (0 : BitVec {width})"
+    if "disjoint" in flags and op == "or":
+        return f"(({a}) &&& ({b})) = (0 : BitVec {width})"
+    if op == "trunc" and ("nuw" in flags or "nsw" in flags):
+        w2 = h.get("w2")
+        if w2 is None or not 0 < w2 < width:
+            raise ValueError("trunc nuw/nsw exige une largeur cible valide")
+        if "nuw" in flags:
+            return f"(({a}) >>> {w2}) = (0 : BitVec {width})"
+        top = w2 - 1
+        high = ((1 << (width - top)) - 1) << top
+        return (f"((({a}) >>> {top}) = (0 : BitVec {width}) ∨ "
+                f"(({a}) >>> {top}) = ({high} : BitVec {width}))")
+    raise ValueError(f"drapeau non modélisé : {flags} ({op})")
+
+
+def poison_cond_lean(h, width):
+    """Condition de POISON (expression BOOL Lean, calculable) d'une
+    instruction à drapeaux — sémantique LLVM exacte. Retourne None si non
+    modélisable (fail-closed : l'appelant lève plutôt que d'émettre un
+    théorème mal typé). Connectifs Bool uniquement (==, !=, &&, ||, !) :
+    l'expression alimente la composante poison d'une paire (val, poison)."""
+    op = h["op"]
+    flags = h["flags"]
+    if "lhs" not in h:
+        return None
+    a = h["lhs"]
+    b = h.get("rhs")
+    r = h.get("res")
+    zero = f"(0 : BitVec {width})"
+    one = f"(1 : BitVec {width})"
+    top = f"({1 << (width - 1)} : BitVec {width})"
+
+    def ult(x_, y_):
+        """x < y non signé, forme Bool : bit de poids fort de (x - y)."""
+        return f"((({x_}) - ({y_})) >>> {width - 1}) == {one}"
+
+    try:
+        if "nsw" in flags and op in ("add", "sub", "mul") and r:
+            return (f"((({a}) ^^^ ({r})) &&& (({b}) ^^^ ({r})) &&& "
+                    f"{top}) != {zero}")
+        if "nuw" in flags and op == "add" and r:
+            return ult(r, a)
+        if "nuw" in flags and op == "sub":
+            return ult(a, b)
+        if "nuw" in flags and op == "mul" and r:
+            return (f"((({a}) != {zero}) && (((({r}) / ({a})) != "
+                    f"({b})) || (((({r}) / ({b})) != ({a})) && "
+                    f"(({b}) != {zero}))))")
+        if op == "shl" and ("nsw" in flags or "nuw" in flags):
+            k = h.get("amt")
+            if k is None or not 0 <= k < width:
+                return None
+            if "nsw" in flags:
+                t = width - k - 1
+                ones = (1 << (k + 1)) - 1
+                return (f"(! (((({a}) >>> {t}) == {zero}) || "
+                        f"(({a}) >>> {t}) == ({ones} : BitVec "
+                        f"{width})))")
+            return f"((({a}) >>> {width - k}) != {zero})"
+        if "exact" in flags and op in ("lshr", "ashr"):
+            k = h.get("amt", 0)
+            mask = (1 << k) - 1
+            return f"((({a}) &&& ({mask} : BitVec {width})) != {zero})"
+        if "exact" in flags and op == "udiv":
+            return f"((({a}) % ({b})) != {zero})"
+        if "disjoint" in flags and op == "or":
+            return f"((({a}) &&& ({b})) != {zero})"
+        if op == "trunc" and ("nuw" in flags or "nsw" in flags):
+            w2 = h.get("w2")
+            if w2 is None or not 0 < w2 < width:
+                return None
+            if "nuw" in flags:
+                return f"((({a}) >>> {w2}) != {zero})"
+            t = w2 - 1
+            ones = (1 << (width - t)) - 1
+            return (f"(! (((({a}) >>> {t}) == {zero}) || "
+                    f"(({a}) >>> {t}) == ({ones} : BitVec "
+                    f"{width})))")
+    except (KeyError, ValueError, TypeError):
+        return None
+    return None
+
+
+def build_poison_refinement_lean(name, targ, cand, arity, hyps, width=64):
+    """Théorème de raffinement Alive2 en sémantique (val, poison).
+
+    Chaque registre LLVM est une paire `(BitVec w × Bool)` ; le théorème
+    exprime : pour toute entrée où la source n'est PAS poison (les
+    hypothèses h_i — formes positives issues des drapeaux de la spec,
+    hyps_targ), le candidat n'est pas poison non plus (hyps_cand vides :
+    aucun drapeau dans le code réécrit) et produit la MÊME valeur :
+
+      (h_i : ¬ poison_i) → ((cand x).2 = false ∧ (cand x).1 = (targ x).1)
+
+    C'est la définition exacte du raffinement d'Alive2, prouvée par
+    bv_decide — sans Z3 ni C++."""
+    from lean_judge import LEAN_HEADER, _validate_name
+    _validate_name(name)
+    sig = f"(x : BitVec {width})" if arity == 1 else f"(x y : BitVec {width})"
+    conds_prop = []
+    conds_bool = []
+    for h in hyps:
+        conds_prop.append(_no_poison_prop(h, width))
+        c = poison_cond_lean(h, width)
+        if c is None:
+            raise ValueError(f"drapeau non modélisé : {h.get('flags')} "
+                             f"({h.get('op')}) — condition de poison "
+                             "indéterminable")
+        conds_bool.append(c)
+    targ_poison = " || ".join(f"({c})" for c in conds_bool) \
+        if conds_bool else "false"
+    binders = "".join(f" (h{i} : {p})" for i, p in enumerate(conds_prop))
+    code = (LEAN_HEADER + "\n"
+            + f"def {name}_targ {sig} : BitVec {width} × Bool := "
+              f"⟨{targ}, {targ_poison}⟩\n"
+            + f"def {name}_cand {sig} : BitVec {width} × Bool := "
+              f"⟨{cand}, false⟩\n"
+            + f"theorem {name} {sig}{binders} :\n"
+            + f"    ({name}_cand x).2 = false ∧ "
+              f"({name}_cand x).1 = ({name}_targ x).1 := by\n"
+            + f"  refine ⟨rfl, ?_⟩\n"
+            + f"  simp only [{name}_cand, {name}_targ] <;> bv_decide\n"
+            + f"\n#print axioms {name}\n")
+    return code
+
+
+def certify_poison_refinement(name, targ, cand, arity, hyps, width=64,
+                              timeout=60):
+    """Émet puis EXÉCUTE le théorème de raffinement poison (fail-closed :
+    le statut de run_lean fait foi — OK seulement si Lean prouve sans
+    sorry). Retourne (status, info, dt)."""
+    from lean_judge import run_lean
+    code = build_poison_refinement_lean(name, targ, cand, arity, hyps,
+                                        width=width)
+    return run_lean(code, name + ".lean", arity=arity, timeout=timeout)
 
 
 def rewrite_samesign(text):
