@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""0.4.1 (roadmap 10) — runner « Aegis-bv vs Clang -O3 ».
+"""0.5.0 — runner « Aegis-bv vs Clang -O3 ».
 
 Usage :
     python3 benchmarks/run.py [--limit N] [--json CHEMIN] [--cpu CPU]
+                              [--profile PROFIL]
 
 Pour chacun des 50 benchmarks : clang -O3 -S -emit-llvm → llvm-mca
 (mesure clang), puis pipeline Aegis-bv complet → llvm-mca sur l'IR
-AVANT et APRÈS optimisation. Fail-soft : llvm-mca ou clang absent →
-mesure None, comptée honnêtement dans le résumé ; l'équivalence du
-candidat reste prouvée par les oracles du pipeline (Lean 4 inclus) —
-aucune ligne n'est produite pour un candidat non prouvé.
+AVANT et APRÈS optimisation. Le pipeline respecte le plan de ressources
+du profil actif (resolve_resource_plan : timeout SMT 15 s en balanced,
+budget nœuds et threads du moteur — 0.5.0, ex-banc réel). Fail-soft :
+llvm-mca ou clang absent → mesure None, comptée honnêtement dans le
+résumé ; l'équivalence du candidat reste prouvée par les oracles du
+pipeline (Lean 4 inclus) — aucune ligne n'est produite pour un candidat
+non prouvé.
 """
 import argparse
 import json
@@ -25,11 +29,23 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
 from benchmarks import suite  # noqa: E402
 
 
-def _optimize(bench):
+def _resolve_plan(profile=None):
+    """0.5.0 — plan de ressources du profil actif (jamais les oracles)."""
+    from resources import resolve_resource_plan
+    return resolve_resource_plan(
+        profile=profile or os.environ.get("AEGIS_PROFILE") or "balanced")
+
+
+def _optimize(bench, plan=None):
     """Pipeline Aegis-bv complet sur une spec du banc (oracles + Lean)."""
     from pipeline import optimize
+    if plan is None:
+        plan = _resolve_plan()
     return optimize(bench["prog"], bench["consts"], bench["n_inputs"],
                     name=f"bench_{bench['name']}", width=bench["width"],
+                    smt_time_budget=plan["smt_budget"],
+                    node_budget=plan["node_budget"],
+                    engine_threads=plan["threads"],
                     use_cache=False, verbose=False, lean="inline")
 
 
@@ -46,10 +62,18 @@ def main(argv=None):
                     help="0.4.8 : écrit le rapport Markdown comparatif "
                          "(défaut : benchmarks/report.md si --report sans "
                          "valeur n'est pas requis — passer un chemin)")
+    ap.add_argument("--profile", default=None, metavar="PROFIL",
+                    help="0.5.0 : profil de ressources (eco/balanced/max/"
+                         "extreme, défaut : AEGIS_PROFILE ou balanced) — "
+                         "borne le timeout SMT (15 s en balanced), le "
+                         "budget nœuds et les threads du moteur")
     args = ap.parse_args(argv)
 
+    plan = _resolve_plan(args.profile)
+
     rows = suite.run_suite(clang=args.clang, cpu=args.cpu,
-                           limit=args.limit, optimize_fn=_optimize)
+                           limit=args.limit,
+                           optimize_fn=lambda bench: _optimize(bench, plan))
     measured_clang = sum(1 for r in rows if r.get("clang"))
     aegis_rows = [r for r in rows if "aegis_after" in r]
     measured_aegis = sum(1 for r in aegis_rows if r.get("aegis_after"))

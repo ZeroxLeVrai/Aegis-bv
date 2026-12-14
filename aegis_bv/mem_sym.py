@@ -255,14 +255,33 @@ def rewrite_memory(text, candidates_per_func):
     return new_text, applied
 
 
+def lut_fold_pass(text, verbose=False):
+    """0.5.0 — pré-passe de pliage des tables de constantes (LUT) : les
+    loads sur des globaux `constant` indexés par une expression PROUVÉE
+    in-bounds deviennent des arbres de select purs (ll_ast.fold_constant_luts).
+    Après pliage, ces loads ne sont plus des barrières mémoire : la passe
+    de forwarding ci-dessous voit un flux purement SSA. Fail-closed :
+    index non prouvé, table mutable ou non littérale → texte inchangé."""
+    try:
+        from ll_ast import fold_constant_luts
+    except Exception:
+        return text, 0
+    new_text, n = fold_constant_luts(text)
+    if verbose and n:
+        print(f"  ▶ passe LUT : {n} table(s) de constantes pliée(s)")
+    return new_text, n
+
+
 def memory_pass(text, certify=None, verbose=False):
     """Passe mémoire complète : certificat Lean du modèle mémoire, puis
     candidats (forwarding + lectures redondantes) et réécriture.
 
+    0.5.0 : le pliage LUT est exécuté AVANT la collecte des candidats —
+    un load de table constante plié disparaît (aucune barrière résiduelle).
     FAIL-CLOSED : sans Lean (ou si le certificat ne prouve pas), le texte
     est rendu INCHANGÉ avec cert="NO_LEAN" ou le statut d'échec. Retourne
     (nouveau_texte, rapport)."""
-    report = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
+    report = {"forward": 0, "redundant": 0, "lut": 0, "cert": "SKIPPED"}
     if certify is None:
         import os
         if os.environ.get("AEGIS_MEM") == "0":
@@ -276,6 +295,7 @@ def memory_pass(text, certify=None, verbose=False):
                       f"({report['cert']}) — aucune réécriture mémoire")
             return text, report
     report["cert"] = "OK"
+    text, report["lut"] = lut_fold_pass(text, verbose=verbose)
     try:
         from ll_ast import parse_module
         mod = parse_module(text)

@@ -237,6 +237,42 @@ def _aux_thms(name, sig, width, arity, cand_nat):
     return "\n".join(out)
 
 
+def _fact_aux_thms(name, sig, width, arity, nat_facts):
+    """0.5.0 — externalisation des faits omega du chemin constdiv (banc
+    réel : bench_div_1/2/3/5/7 s'auto-référençaient via des `have …
+    := by omega` INLINE contenant des divisions imbriquées ((x*M/W)/2^s
+    = x/d) — le terme de preuve omega devient profond et le kernel Lean
+    refuse (« deep recursion detected »)). Même mécanisme que les strips
+    hst (cf. _aux_thms) : chaque fait devient un THÉORÈME AUXILIAIRE
+    EXPORTÉ, petit terme indépendant, réutilisé ensuite comme lemme
+    opaque par le théorème principal — le kernel ne re-vérifie que des
+    petits morceaux. Mécaniquement sûr : chaque auxiliaire reste une
+    preuve `omega` complète, aucun axiome ajouté. Les blocs multi-lignes
+    (hmask), les `have` en mode terme (`Nat.div_add_mod`) et les
+    `try rw/omega` restent inline ; l'ORDRE des lignes est préservé
+    (chaque `try rw` suit son `have`). Retourne (texte_aux,
+    lignes_transformées)."""
+    names = input_names(arity)
+    aux, lines = [], []
+    for fact in (nat_facts or []):
+        for ln in fact.splitlines():
+            s = ln.strip()
+            m = re.match(r"^have (\w+) : (.+) := by omega$", s)
+            if m:
+                nm, stmt = m.group(1), m.group(2)
+                mv = re.search(r"(\w+)\.toNat", stmt)
+                var = mv.group(1) if mv else names[0]
+                k = names.index(var) if var in names else 0
+                bound = f"{names[k]}.toNat < 2 ^ {width}"
+                aux.append(f"theorem {name}_{nm}_aux {sig} (hlt : {bound}) :\n"
+                           f"    {stmt} := by omega")
+                lines.append(f"  have {nm} := {name}_{nm}_aux "
+                             f"{names[k]} {_bound_name(k)}")
+            else:
+                lines.append(("  " + s) if s else "")
+    return ("\n".join(aux) + "\n" if aux else ""), lines
+
+
 def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
              mode="nat"):
     names = input_names(arity)
@@ -249,10 +285,15 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
             block.append(f"  have hst{i} := {name}_hst{i}_aux "
                          f"{names[k]} {_bound_name(k)}")
             block.append(f"  try rw [hst{i}]")
+        # 0.5.0 : les faits omega constdiv (hQ/hsp/hT/hst2/hst3) sont eux
+        # aussi externalisés (cf. _fact_aux_thms) — banc réel div_1..7.
+        _aux_txt, fact_lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+        block.extend(fact_lines)
     else:
         block.extend(_auto_strips(cand_nat))
-    block.extend("  " + ln for fact in (nat_facts or [])
-                 for ln in fact.splitlines())
+        block.extend("  " + ln for fact in (nat_facts or [])
+                     for ln in fact.splitlines())
     block.append("  try omega")
     simp_set = _RING_SIMP if mode == "ring" else _NAT_SIMP
     lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
@@ -274,11 +315,12 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
     prioritaire dès que la spec/candidat contient udiv/urem/mulhu.
     nat_mode (P0.1) : "nat" (défaut, strips inline), "split" (piste (c) :
     strips en théorèmes auxiliaires exportés — contourne « kernel deep
-    recursion »), "bv" (piste (b) : chemin nat ignoré, bv_decide direct
-    renforcé — peut exploser sur le produit 2w bits, mais tenté
-    honnêtement), "ring" (0.4.1 : transfert toNat + omega pour les
-    identités de multiplication par constante — cf. _RING_SIMP). Aucun
-    mode n'affaiblit le fail-closed : #print axioms
+    recursion » ; 0.5.0 : externalise AUSSI les faits omega constdiv
+    hQ/hsp/hT — banc réel div_1/2/3/5/7), "bv" (piste (b) : chemin nat
+    ignoré, bv_decide direct renforcé — peut exploser sur le produit 2w
+    bits, mais tenté honnêtement), "ring" (0.4.1 : transfert toNat +
+    omega pour les identités de multiplication par constante — cf.
+    _RING_SIMP). Aucun mode n'affaiblit le fail-closed : #print axioms
     est émis dans tous les cas."""
     _validate_name(name)
     sig = _lean_sig(arity, width)
@@ -293,6 +335,10 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
         aux = _aux_thms(name, sig, width, arity, cand_n) if mode == "split" \
             else ""
+        if mode == "split":
+            fact_aux, _lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+            aux = (aux + "\n" + fact_aux) if fact_aux else aux
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                        nat_facts, mode=mode)
         return (LEAN_HEADER_NAT + "\n" + d_targ + "\n" + d_cand + "\n" + aux

@@ -1531,3 +1531,238 @@ def ast_scan_blocks(text):
                         "defs": list(seg["defs"].keys()), "src": src})
             idx += 1
     return out
+
+
+# ── 0.5.0 — pliage des tables de constantes (Constant Lookup Table Folding) ──
+#
+# Motif (Base64, UTF-8, CRC, …) :
+#     @T = constant [16 x i32] [i32 65, …]
+#     %and = and i32 %x, 15
+#     %gep = getelementptr inbounds [16 x i32], ptr @T, i64 0, i64 %and
+#     %v   = load i32, ptr %gep, align 4
+# → %v remplacé par un ARBRE DE SELECT pur (%v = select …) construit sur
+# les valeurs litérales de la table, index PROUVÉ in-bounds (masque `and`
+# borné, littéral, zext/trunc d'une sous-expression bornée) — sinon le
+# candidat est rejeté (fail-closed). Un global LLVM `constant` n'est
+# jamais modifiable (écrire dedans est un UB) : retirer le load est
+# sain ; l'arbre de select reste un îlot pur optimisable par le
+# superoptimiseur et certifiable par Lean 4 (bv_decide).
+
+_GLOB_HEAD_RE = re.compile(
+    r"^@([\w.$]+)\s*=\s*(?:unnamed_addr\s+)?(constant|global)\s+"
+    r"\[(\d+)\s*x\s*i(\d+)\]\s*(.*)$")
+_GLOB_ELEM_RE = re.compile(r"^i(\d+)\s+(-?(?:0x[0-9a-fA-F]+|\d+))$")
+_LUT_GEP_RE = re.compile(
+    r"^%([\w.$]+) = getelementptr (inbounds )?\(?"
+    r"\[\s*(\d+)\s*x\s*i(\d+)\s*\]\s*,\s*ptr @([\w.$]+)\s*,\s*i\d+ 0\s*,\s*"
+    r"i\d+ (%[\w.$]+|-?(?:0x[0-9a-fA-F]+|\d+))\)?$")
+_LUT_LOAD_RE = re.compile(
+    r"^%([\w.$]+) = (atomic |volatile )?load i(\d+)\s*,\s*ptr %([\w.$]+)"
+    r"(?:\s*,\s*align \d+)?$")
+_LUT_AND_RE = re.compile(
+    r"^%([\w.$]+) = and i(\d+) (%[\w.$]+|-?(?:0x[0-9a-fA-F]+|\d+))\s*,\s*"
+    r"(%[\w.$]+|-?(?:0x[0-9a-fA-F]+|\d+))$")
+_LUT_ZEXT_RE = re.compile(
+    r"^%([\w.$]+) = zext i(\d+) (%[\w.$]+) to i(\d+)$")
+_LUT_TRUNC_RE = re.compile(
+    r"^%([\w.$]+) = trunc i(\d+) (%[\w.$]+) to i(\d+)$")
+_LUT_LIT_RE = re.compile(r"^-?(?:0x[0-9a-fA-F]+|\d+)$")
+
+
+def parse_globals(text):
+    """Tables globales CONSTANTES à éléments entiers littéraux — les seules
+    pliables. Un `global` (mutable), `zeroinitializer`, `c"…"`, flottant,
+    ou un élément non littéral rend la table NON pliable (absente de la
+    carte — fail-closed). Valeurs ramenées en complémentaire à deux sur
+    leur largeur."""
+    out = {}
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        m = _GLOB_HEAD_RE.match(lines[i].strip())
+        if not m:
+            i += 1
+            continue
+        name, kw, size, bits, rest = (m.group(1), m.group(2),
+                                      int(m.group(3)), int(m.group(4)),
+                                      m.group(5))
+        depth = rest.count("[") - rest.count("]")
+        while depth > 0 and i + 1 < len(lines):
+            i += 1
+            rest += " " + lines[i].strip()
+            depth += lines[i].count("[") - lines[i].count("]")
+        if kw != "constant" or depth != 0 or size <= 0:
+            i += 1
+            continue
+        j, k = rest.find("["), rest.rfind("]")
+        if j < 0 or k < j:
+            i += 1
+            continue
+        parts = [p.strip() for p in rest[j + 1:k].split(",")]
+        if len(parts) != size:
+            i += 1
+            continue
+        vals, ok = [], True
+        msk = (1 << bits) - 1
+        for p in parts:
+            em = _GLOB_ELEM_RE.match(p)
+            if not em or int(em.group(1)) != bits:
+                ok = False
+                break
+            vals.append(int(em.group(2), 0) & msk)
+        if ok:
+            out[name] = {"bits": bits, "size": size, "values": vals}
+        i += 1
+    return out
+
+
+def _lut_bound(opnd, defs, size, depth=0):
+    """Borne de l'index : plus grand décalage POSSIBLE, strictement < size,
+    sinon None (fail-closed). Motifs prouvés : littéral ; `and %x, C` avec
+    C < size (le masque borne la valeur) ; zext d'une sous-expression
+    bornée ; trunc d'une sous-expression bornée quand 2^bits ≤ size."""
+    if depth > 8:
+        return None
+    s = opnd.strip()
+    if _LUT_LIT_RE.match(s):
+        v = int(s, 0)
+        return v if 0 <= v < size else None
+    d = defs.get(s[1:] if s.startswith("%") else s)
+    if d is None:
+        return None
+    m = _LUT_AND_RE.match(d)
+    if m:
+        for cand in (m.group(3), m.group(4)):
+            if _LUT_LIT_RE.match(cand):
+                c = int(cand, 0) & ((1 << int(m.group(2))) - 1)
+                # le masque borne la valeur : in-bounds ssi C < size
+                return c if 0 <= c < size else None
+        return None
+    m = _LUT_ZEXT_RE.match(d)
+    if m:
+        return _lut_bound(m.group(3), defs, size, depth + 1)
+    m = _LUT_TRUNC_RE.match(d)
+    if m and (1 << int(m.group(4))) <= size:
+        return _lut_bound(m.group(3), defs, size, depth + 1)
+    return None
+
+
+def _lut_fresh(names, base):
+    n = 0
+    while f"{base}{n}" in names:
+        n += 1
+    names.add(f"{base}{n}")
+    return f"{base}{n}"
+
+
+def _lut_select_lines(dst, idx, idx_ty, bits, values, names, indent="  "):
+    """Arbre de select pur remplaçant le load : 2(n-1) instructions
+    (icmp eq + select) pour n entrées — idx est PROUVÉ < n. Les icmp
+    comparent l'index aux INDICES 1..n-1 (v[0] est la feuille par défaut)
+    dans le type de l'index du GEP (idx_ty), pas aux valeurs de la table."""
+    lines = []
+    n = len(values)
+    if n == 1:
+        lines.append(f"{indent}%{dst} = add i{bits} {values[0]}, 0")
+        return lines
+    prev = str(values[0])
+    for k in range(1, n):
+        cname = _lut_fresh(names, "%lutc")
+        sname = _lut_fresh(names, "%luts")
+        lines.append(f"{indent}{cname} = icmp eq {idx_ty} %{idx}, {k}")
+        lines.append(f"{indent}{sname} = select i1 {cname}, i{bits} "
+                     f"{values[k]}, i{bits} {prev}")
+        prev = sname
+    lines.append(f"{indent}%{dst} = {prev}")
+    return lines
+
+
+def lut_candidates(func, globals_tbl):
+    """Candidats LUT d'une fonction (bloc par bloc, defs LOCALES au bloc —
+    un nom SSA ne peut pas traverser un bloc). Chaque candidat :
+    {load_line, gep_line, dst, bits, values, idx}."""
+    out = []
+    for b in func.blocks:
+        defs = {}
+        for inst in b.insts:
+            norm = re.sub(r"\s+", " ", inst.text).strip()
+            if inst.dst:
+                defs[inst.dst] = norm
+        gep_ptrs = {inst.dst: inst for inst in b.insts
+                    if inst.op == "getelementptr" and inst.dst}
+        for inst in b.insts:
+            if inst.op != "load" or not inst.dst:
+                continue
+            if inst.line_first is None or inst.line_first != inst.line_last:
+                continue
+            m = _LUT_LOAD_RE.match(re.sub(r"\s+", " ", inst.text).strip())
+            if not m or m.group(2):
+                continue  # volatile/atomic → fail-closed
+            dst, bits, ptr = m.group(1), int(m.group(3)), m.group(4)
+            g = gep_ptrs.get(ptr)
+            if g is None or g.line_first is None or g.line_first != g.line_last:
+                continue
+            gm = _LUT_GEP_RE.match(re.sub(r"\s+", " ", g.text).strip())
+            if not gm or not gm.group(2):
+                continue  # sans `inbounds` → fail-closed
+            tab = globals_tbl.get(gm.group(5))
+            if tab is None or int(gm.group(4)) != bits \
+                    or int(gm.group(3)) != tab["size"]:
+                continue
+            bound = _lut_bound(gm.group(6), defs, tab["size"])
+            if bound is None:
+                continue
+            idx = gm.group(6)
+            if not idx.startswith("%"):
+                continue  # index littéral : pas de select utile ici
+            ty = re.search(rf",\s*(i\d+)\s+{re.escape(idx)}\s*$", gm.group(0))
+            if ty is None:
+                continue  # type d'index indéterminable → fail-closed
+            out.append({"load_line": inst.line_first, "gep_line": g.line_first,
+                        "dst": dst, "bits": bits, "values": tab["values"],
+                        "idx": idx[1:], "idx_ty": ty.group(1)})
+    return out
+
+
+def fold_constant_luts(text):
+    """Passe LUT complète : parse des globaux constantes, détection par
+    fonction, réécriture texte (de bas en haut). Retourne (nouveau_texte,
+    n_folds). FAIL-CLOSED : sans borne d'index prouvée ou table non
+    littérale, le texte est rendu inchangé."""
+    try:
+        mod = parse_module(text)
+        globals_tbl = parse_globals(text)
+    except Exception:
+        return text, 0
+    if not globals_tbl:
+        return text, 0
+    starts = _line_offsets(text)
+    nlines = len(starts)
+    new_text = text
+    n_folds = 0
+    for f in mod.functions:
+        cands = lut_candidates(f, globals_tbl)
+        if not cands:
+            continue
+        names = {i.dst for b in f.blocks for i in b.insts if i.dst}
+        for c in sorted(cands, key=lambda c: -c["load_line"]):
+            lo = c["gep_line"]
+            hi = c["load_line"]
+            if hi < lo or hi - 1 >= nlines:
+                continue
+            s = starts[lo - 1]
+            e = starts[hi] if hi < nlines else len(new_text)
+            seg = new_text[s:e]
+            if ";" in seg or "\r" in seg:
+                continue
+            lines = seg.split("\n")
+            head = lines[0][:len(lines[0]) - len(lines[0].lstrip())]
+            emit = _lut_select_lines(c["dst"], c["idx"], c["idx_ty"],
+                                     c["bits"], c["values"], names,
+                                     indent=head or "  ")
+            lines = [ln for k, ln in enumerate(lines)
+                     if k != 0 and k != hi - lo]
+            new_text = new_text[:s] + "\n".join(emit) + "\n" + \
+                "\n".join(lines) + new_text[e:]
+            n_folds += 1
+    return new_text, n_folds

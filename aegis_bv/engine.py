@@ -17,9 +17,9 @@ import time
 
 from ir import parse_spec_ir, prog_cost  # noqa: F401  (ré-export pratique)
 
-V13_DIR = os.path.dirname(os.path.abspath(__file__))
-ENGINE_RS = os.path.join(V13_DIR, "engine.rs")
-BUILD_DIR = os.path.join(V13_DIR, ".build")
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+ENGINE_RS = os.path.join(PKG_DIR, "engine.rs")
+BUILD_DIR = os.path.join(PKG_DIR, ".build")
 ENGINE_BIN = os.path.join(BUILD_DIR, "aegis_engine")
 
 COMPILE_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
@@ -39,9 +39,9 @@ def _src_fingerprint():
     # include!-és par engine.rs — un include! modifié DOIT recompiler).
     import hashlib
     h = hashlib.sha256()
-    for name in sorted(os.listdir(V13_DIR)):
+    for name in sorted(os.listdir(PKG_DIR)):
         if name.endswith(".rs"):
-            with open(os.path.join(V13_DIR, name), "rb") as f:
+            with open(os.path.join(PKG_DIR, name), "rb") as f:
                 h.update(name.encode())
                 h.update(b"\x00")
                 h.update(f.read())

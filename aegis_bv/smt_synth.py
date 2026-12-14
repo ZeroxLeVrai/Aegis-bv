@@ -241,6 +241,145 @@ def _bz_simd(ctx, op, a, b, width=128):
     raise ValueError(f"op SIMD non binaire : {op}")
 
 
+# ── 0.5.0 — encodage SMT du SIMD complet (banc réel : KeyError sur les
+# benchs 128 bits car le pool inclut des opcodes sans branche de terme) ──
+
+def _lane_pat(lane_bits, width, val):
+    """Motif de `val` répété dans chaque voie de `lane_bits` bits."""
+    m = (1 << lane_bits) - 1
+    v = val & m
+    out = 0
+    for k in range(width // lane_bits):
+        out |= v << (lane_bits * k)
+    return out
+
+
+def _bz_swarm_w(ctx, a, b, width, lane_bits, sub=False):
+    """Addition/soustraction ENVELOPPÉE par voie de `lane_bits` bits —
+    miroir exact de ir._swarm_bin. low = (a&L)+(b&L) ne déborde jamais
+    d'une voie (somme ≤ 2^lb - 2) : aucun report inter-voies, le XOR des
+    bits de poids fort referme chaque voie (vadd32 généralisé)."""
+    L = _lane_pat(lane_bits, width, (1 << (lane_bits - 1)) - 1)
+    H = _lane_pat(lane_bits, width, 1 << (lane_bits - 1))
+    if sub:
+        nb = ctx.xor(b, ctx.val((1 << width) - 1))
+        ones = _lane_pat(lane_bits, width, 1)
+        t = _bz_swarm_w(ctx, a, nb, width, lane_bits, sub=False)
+        return _bz_swarm_w(ctx, t, ones, width, lane_bits, sub=False)
+    low = ctx.add(ctx.and_(a, ctx.val(L)), ctx.and_(b, ctx.val(L)))
+    return ctx.xor(ctx.xor(low, ctx.and_(a, ctx.val(H))),
+                   ctx.and_(b, ctx.val(H)))
+
+
+def _bz_sat_swarm_w(ctx, a, b, width, lane_bits, sub=False):
+    """Saturation SIGNÉE par voie — miroir exact de ir._sat_lane_w /
+    ir._sat_swarm_w (direction = signe de l'opérande a, jamais du
+    résultat enveloppé) : ovf(add) = sa==sb ∧ sr≠sa, ovf(sub) = sa≠sb ∧
+    sr≠sa ; saturé = 0x7F… si sa==0 sinon 0x80…"""
+    m = (1 << lane_bits) - 1
+    out = ctx.zero()
+    for k in range(width // lane_bits):
+        ak = ctx.and_(ctx.shr(a, ctx.val(lane_bits * k)), ctx.val(m))
+        bk = ctx.and_(ctx.shr(b, ctx.val(lane_bits * k)), ctx.val(m))
+        r = ctx.and_(ctx.sub(ak, bk) if sub else ctx.add(ak, bk),
+                     ctx.val(m))
+        sa = ctx.and_(ctx.shr(a, ctx.val(lane_bits * k + lane_bits - 1)),
+                      ctx.one())
+        sb = ctx.and_(ctx.shr(b, ctx.val(lane_bits * k + lane_bits - 1)),
+                      ctx.one())
+        sr = ctx.and_(ctx.shr(r, ctx.val(lane_bits - 1)), ctx.one())
+        eqs = ctx.eq(sa, sb)
+        eqr = ctx.eq(sa, sr)
+        ovf = ctx.and_b(eqs, ctx.not_(eqr)) if not sub \
+            else ctx.and_b(ctx.not_(eqs), ctx.not_(eqr))
+        hi = ctx.shl(ctx.val((1 << (lane_bits - 1)) - 1),
+                     ctx.val(lane_bits * k))
+        lo = ctx.shl(ctx.val(1 << (lane_bits - 1)), ctx.val(lane_bits * k))
+        sat = ctx.ite(ctx.eq(sa, ctx.zero()), hi, lo)
+        out = ctx.or_(out, ctx.ite(ovf, sat,
+                                   ctx.shl(r, ctx.val(lane_bits * k))))
+    return out
+
+
+def _bz_vextract32(ctx, a, lane):
+    """Extraction de voie 32 (lane = imm & (width//32 - 1), miroir
+    ir._lane_get) — le résultat est ZERO-EXTENDI sur la largeur totale."""
+    if lane == 0:
+        return ctx.and_(a, ctx.val(0xFFFFFFFF))
+    return ctx.and_(ctx.shr(a, ctx.val(32 * lane)), ctx.val(0xFFFFFFFF))
+
+
+def _bz_vinsert32(ctx, a, b, width, lane):
+    """Insertion de voie 32 (miroir ir._lane_put) : la voie `lane` de a
+    est remplacée par les 32 bits bas de b."""
+    lo = 32 * lane
+    keep = ((1 << width) - 1) ^ (0xFFFFFFFF << lo)
+    return ctx.or_(ctx.and_(a, ctx.val(keep)),
+                   ctx.shl(ctx.and_(b, ctx.val(0xFFFFFFFF)), ctx.val(lo)))
+
+
+def _bz_vperm32(ctx, a, b, width):
+    """Permutation intra-vecteur (miroir ir_eval vperm32) : la voie k de
+    la sortie est la voie `(b >> 2k) & 3` de a. L'indice source est un
+    champ de 2 bits (< 4) : encodable dès que lanes ≥ 4 (128/256/512) ;
+    lanes < 4 (64) → ir_eval lèverait, on lève aussi (fail-closed)."""
+    lanes = width // 32
+    if lanes < 4:
+        raise ValueError(f"vperm32 : {lanes} voies — indice 2 bits hors "
+                         "vecteur (fail-closed)")
+    out = ctx.zero()
+    for k in range(lanes):
+        src = ctx.and_(ctx.shr(b, ctx.val(2 * k)), ctx.val(3))
+        acc = ctx.and_(ctx.shr(a, ctx.val(32 * (lanes - 1))),
+                       ctx.val(0xFFFFFFFF))
+        for s in range(lanes - 2, -1, -1):
+            lane_s = ctx.and_(ctx.shr(a, ctx.val(32 * s)),
+                              ctx.val(0xFFFFFFFF))
+            acc = ctx.ite(ctx.eq(src, ctx.val(s)), lane_s, acc)
+        out = ctx.or_(out, ctx.shl(acc, ctx.val(32 * k)))
+    return out
+
+
+# Opcodes SIMD dont l'encodage Bitwuzla existe (pool de synthèse et
+# prog_to_bz) — les ops étendues (lut3/pmaddwd/vpmovmskb) restent hors
+# pool SMT mais encodables via ext_bz_equiv côté équivalence.
+_BZ_SIMD_ENC = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
+                "vxor256", "vxor512", "vextract32", "vinsert32", "vperm32",
+                "vsaddsat32", "vssubsat32",
+                "vadd8", "vsub8", "vadd16", "vsub16",
+                "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
+
+
+def _bz_simd_full(ctx, op, a, b, width, imm=0):
+    """Terme Bitwuzla d'une op SIMD générique — None si non encodable
+    (fail-soft : l'appelant écarte l'opcode, jamais de KeyError)."""
+    try:
+        if op in ("vxor128", "vxor256", "vxor512"):
+            return ctx.xor(a, b)
+        if op in ("vadd32", "vsub32"):
+            return _bz_simd(ctx, op, a, b, width)
+        if op in ("vadd8", "vsub8", "vadd16", "vsub16"):
+            lb = 8 if op.endswith("8") else 16
+            return _bz_swarm_w(ctx, a, b, width, lb,
+                               sub=op.startswith("vsub"))
+        if op in ("vsaddsat32", "vssubsat32"):
+            return _bz_sat_swarm_w(ctx, a, b, width, 32,
+                                   sub=(op == "vssubsat32"))
+        if op in ("vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
+            lb = 8 if op.endswith("8") else 16
+            return _bz_sat_swarm_w(ctx, a, b, width, lb, sub="sub" in op)
+        if op == "vextract32":
+            return _bz_vextract32(ctx, a, int(imm) & (width // 32 - 1))
+        if op == "vinsert32":
+            return _bz_vinsert32(ctx, a, b, width,
+                                 int(imm) & (width // 32 - 1))
+        if op == "vperm32":
+            return _bz_vperm32(ctx, a, b, width)
+    except ValueError:
+        return None
+    return None
+
+
 def _bz_vshl32_const(ctx, a, amt, width=128):
     k = amt & 31
     return ctx.and_(ctx.shl(a, ctx.val(k)),
@@ -298,6 +437,13 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
             e = _bz_vpshufb_const(ctx, a, consts[r2 - n_inputs] & MASK128)
         elif op in ("vadd32", "vsub32", "vxor128", "vxor256", "vxor512"):
             e = _bz_simd(ctx, op, a, b, width)
+        elif op in _BZ_SIMD_ENC:
+            # 0.5.0 : SIMD complet (vextract/vinsert/vperm, sat, 8/16) —
+            # miroir exact de ir.ir_eval ; ValueError non encodable →
+            # propagée (fail-closed, jamais de KeyError silencieux).
+            e = _bz_simd_full(ctx, op, a, b, width, imm=inst[4])
+            if e is None:
+                raise ValueError(f"op SIMD non encodable : {op} (fail-closed)")
         elif op in EXT_OPS:
             e = ext_bz_equiv(ctx, op, a, b, regs[r3], inst[4], width)
         elif op == SELECT:
@@ -608,6 +754,15 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
     # moteur Rust) — évalués et certifiables, jamais émis ici.
     ops = [o for o in base_ops
            if o not in ("mulhu", "udiv", "urem", "zext", "sext", "trunc")]
+    # 0.5.0 — fail-soft : ne garder que les opcodes dont l'encodage
+    # Bitwuzla existe dans le builder de termes ci-dessous. Le banc réel
+    # levait un KeyError sur les benchs 128 (pool SYNTH_OPS incluant
+    # vextract32/vperm32/…/EXT_OPS sans branche de terme). Les ops
+    # étendues restent encodables pour l'ÉQUIVALENCE (prog_to_bz via
+    # ext_bz_equiv) mais sortent du domaine de SYNTHÈSE.
+    _enc = set(_BZ_SIMD_ENC) | set(SHIFTS) | set(ICMPS) | {SELECT} | \
+        {"add", "sub", "mul", "xor", "and", "or"}
+    ops = [o for o in ops if o in _enc]
     n_ops = len(ops)
     ops_by_name = {op: k for k, op in enumerate(ops)}
     K = free_consts
@@ -771,6 +926,20 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                     terms.append((op_sels[i][k], tv))
                 elif op in ("vadd32", "vsub32", "vxor128"):
                     terms.append((op_sels[i][k], _bz_simd(ctx, op, r1v, r2v)))
+                elif op in ("vxor256", "vxor512"):
+                    terms.append((op_sels[i][k], ctx.xor(r1v, r2v)))
+                elif op in ("vadd8", "vsub8", "vadd16", "vsub16",
+                            "vsaddsat8", "vssubsat8", "vsaddsat16",
+                            "vssubsat16", "vsaddsat32", "vssubsat32",
+                            "vextract32", "vinsert32", "vperm32"):
+                    # 0.5.0 : SIMD complet dans le pool — le candidat est
+                    # émis avec imm=0 (protocole run_engine) : extract/
+                    # insert voie 0, vperm indices 2 bits (toujours < 4
+                    # voies à 128). Encodage absent → jamais (pool filtré).
+                    e = _bz_simd_full(ctx, op, r1v, r2v, width, imm=0)
+                    if e is None:
+                        raise ValueError(f"encodage SMT manquant : {op}")
+                    terms.append((op_sels[i][k], e))
                 elif op in ICMPS:
                     c = ctx.eq(r1v, r2v) if op == "icmpeq" else (
                         ctx.ult(r1v, r2v) if op == "icmpult" else ctx.slt(r1v, r2v))

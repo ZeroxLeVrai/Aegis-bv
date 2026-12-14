@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.4.9`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.0`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.4.9
+## Aegis-bv 0.5.0
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,28 +28,52 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.4.9** (empreinte < 150 Mo, zéro
-dépendance Python hors stdlib) :
-- **Parseur AST LLVM complet en Python pur** (`ll_ast.py`) : tokenizer +
-  AST récursif descendant pour 100 % de la syntaxe `clang -S -emit-llvm`
-  (structs, vecteurs `<N x i8>`, phi multi-branches, `getelementptr`,
-  métadonnées) — les DAGs purs que les regex ratent sont désormais
-  découverts et réécrits par `opt-aegis`.
-- **Sémantique Alive2 dans Lean 4** (`llvm_flags.py`) : chaque registre est
-  une paire `(val : BitVec w, poison : Bool)` ; le théorème de raffinement
-  poison (nsw/nuw/exact/disjoint) est prouvé par `bv_decide`, sans Z3 ni C++.
-- **Mémoire symbolique** (`mem_sym.py`) : store-load forwarding,
-  élimination de lectures redondantes et arithmétique `getelementptr
-  inbounds` — réécriture UNIQUEMENT si le certificat Lean du modèle
-  mémoire (`mem : BitVec 64 → BitVec 64`) est prouvé (fail-closed, sans
-  Lean : aucune réécriture mémoire).
-- **Serveur Lean 4 persistant** (`lean_server.py`, LSP stdio) : preuves en
-  ~50 ms au lieu de 4–7 s ; repli subprocess transparent sur tout incident
-  (`AEGIS_LEAN_SERVER=0` pour désactiver).
-- **Rust NEON** (`emit_simd.py`) : émission `#[cfg(target_arch =
-  "aarch64")]` (`vqtbl1q_u8`, `vcltq_s8`) quand les ops sont NEON-safe,
-  chemin x86 conservé ; classement pré-preuve des candidats par cycles
-  (`--arch`, jamais un juge).
+**0.5.0** (< 150 MB footprint, zero Python dependencies beyond the
+stdlib):
+- **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
+  recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
+  (structs, `<N x i8>` vectors, multi-edge phis, `getelementptr`,
+  metadata) — pure-DAG patterns that regex passes miss are now discovered
+  and rewritten by `opt-aegis`.
+- **Alive2 semantics in Lean 4** (`llvm_flags.py`): every register is a
+  pair `(val : BitVec w, poison : Bool)`; the poison refinement theorem
+  (nsw/nuw/exact/disjoint) is proved by `bv_decide`, no Z3, no C++.
+- **Symbolic memory** (`mem_sym.py`): store-load forwarding, redundant
+  load elimination and `getelementptr inbounds` arithmetic — rewriting
+  happens ONLY when the Lean certificate of the memory model
+  (`mem : BitVec 64 → BitVec 64`) is proved (fail-closed, without Lean:
+  no memory rewriting). 0.5.0 adds `noalias`-based forwarding between
+  distinct base pointers and constant lookup-table folding.
+- **Constant lookup-table folding** (`ll_ast.py` + `mem_sym.py`): loads
+  from `constant [N x iT]` globals with a provably in-bounds index are
+  rewritten into pure bit-level select trees, optimizable and Lean-4
+  certifiable (Base64/UTF-8/CRC-style LUTs).
+- **Persistent Lean 4 server** (`lean_server.py`, LSP stdio): proofs in
+  ~50 ms instead of 4–7 s; transparent subprocess fallback on any
+  incident (`AEGIS_LEAN_SERVER=0` to disable).
+- **Rust NEON** (`emit_simd.py`): `#[cfg(target_arch = "aarch64")]`
+  emission (`vqtbl1q_u8`, `vcltq_s8`) when ops are NEON-safe, x86 path
+  preserved; pre-proof candidate ranking by cycles (`--arch`, never a
+  judge).
+- **Multi-core native search** (`engine.rs`, pure `std`): the
+  enumerative search is parallelized with `std::thread::scope` over the
+  CPU count from the active profile, with deterministic canonical
+  collection of candidates and immediate CEGIS counterexample
+  propagation to every worker.
+- **Real-cycle final selection**: when several equivalent candidates are
+  proved, the top pick is ranked by `llvm-mca` `Block RThroughput` and
+  total cycles (analytic tie-break, fail-soft) instead of IR opcode count
+  alone.
+- **Bidirectional KnownBits/DemandedBits** (`kb_ext.rs` + `egraph.py`):
+  known-zero/one bits propagate bottom-up while demanded bits propagate
+  top-down, pruning redundant masks and useless extensions before the
+  heavy search even starts.
+- **Drop-in compiler mode (`--compile-c`)**: `aegis-bv --compile-c
+  input.c -o output.c --emit-pcc proofs.json` compiles with
+  `clang -O1 -S -emit-llvm`, extracts and optimizes the pure islands
+  (constant tables, diamonds, small loops), certifies every rewrite with
+  Lean 4, and emits optimized C plus its Proof-Carrying Code pack —
+  fail-closed: any unproved island is emitted unchanged.
 
 ```bash
 # Optimize a whole Rust crate (isolated CARGO_TARGET_DIR, never touches
@@ -166,12 +190,18 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.2.0 (current): Omega meta-cognitive orchestration, systematic TCB guards,
-  micro-architectural candidate ranking, native Rust differential kernels,
-  corrected micro-architectural parity cases, and expanded fail-closed reports.
-- 0.1.0: Granlund–Montgomery constant division/modulo, exact
-  DAG e-graph extraction, `--bench-vs-llvm`, `cargo-aegis`, reusable GitHub
-  Action, web playground; earlier fixes included.
+- 0.5.0 (current): benchmark-driven fixes (native-assembly llvm-mca
+  metrics, fail-soft SIMD SMT encoding, restructured Lean constant-division
+  lemmas, profile-wired SMT budgets), multi-core Rust search, constant
+  lookup-table folding, real-cycle final selection, bidirectional
+  KnownBits/DemandedBits pruning, and the `--compile-c` drop-in compiler
+  mode with Proof-Carrying Code packs.
+- 0.4.x: Granlund–Montgomery constant division/modulo (restructured Lean
+  lemmas), zext/sext/trunc casts, `noalias` memory forwarding, CEGIS
+  counterexample injection, adaptive resource profiles.
+- 0.1.0–0.3.0: exact DAG e-graph extraction, `--bench-vs-llvm`,
+  `cargo-aegis`, reusable GitHub Action, web playground, Omega
+  meta-cognitive orchestration, TCB guards.
 - Full history: see [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation

@@ -88,8 +88,9 @@ def emit_pcc_bundle(out_path, *, name, status, width, n_inputs,
         "payload": payload,
         "integrity": {"algorithm": "SHA-256", "digest": _digest(payload)},
     }
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(bundle, f, ensure_ascii=False, indent=2, sort_keys=True)
+    if out_path is not None:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(bundle, f, ensure_ascii=False, indent=2, sort_keys=True)
     return bundle
 
 
@@ -119,6 +120,32 @@ def verify_pcc_bundle(bundle_path, replay_lean=True):
     except (OSError, ValueError) as exc:
         return {"ok": False, "codes": ["unreadable"],
                 "details": {"error": str(exc)[:200]}}
+    # 0.5.0 — enveloppe multi-packs (--compile-c, plusieurs îlots prouvés) :
+    # ok SEULEMENT si chaque pack enfant est intégralement vérifié.
+    if isinstance(bundle, dict) \
+            and bundle.get("format") == "aegis-pcc-multi":
+        packs = bundle.get("packs")
+        if not isinstance(packs, list) or not packs:
+            return {"ok": False, "codes": ["format"], "details": {}}
+        import tempfile
+        all_ok, all_codes, details = True, [], {"packs": []}
+        for i, pack in enumerate(packs):
+            fd, tmp = tempfile.mkstemp(prefix="aegis_pcc_m_", suffix=".json")
+            os.close(fd)
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(pack, f, ensure_ascii=False)
+                rep = verify_pcc_bundle(tmp, replay_lean=replay_lean)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            details["packs"].append({
+                "index": i, "ok": rep["ok"],
+                "name": (rep.get("details") or {}).get("name")})
+            if not rep["ok"]:
+                all_ok = False
+                all_codes.extend(f"pack{i}:{c}" for c in rep["codes"])
+        return {"ok": all_ok, "codes": all_codes, "details": details}
     if not isinstance(bundle, dict) or bundle.get("format") != FORMAT \
             or bundle.get("format_version") != FORMAT_VERSION:
         return {"ok": False, "codes": ["format"], "details": {}}

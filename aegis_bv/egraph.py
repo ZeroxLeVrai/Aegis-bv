@@ -272,6 +272,76 @@ def _cast_absorption(g):
                         ("const", cs[0] & ((1 << ks[0]) - 1))))))
 
 
+def _db_folds(g):
+    """0.5.0 — plis KnownBits/DemandedBits SONORES (unions sur motifs
+    prouvés, aucun juge ici) :
+    - fusion de masques : and(and(x,M1),M2) ≡ and(x, M1&M2) et
+      or(or(x,M1),M2) ≡ or(x, M1|M2) — seuls les bits demandés au sommet
+      comptent, les deux masques se composent algébriquement ;
+    - identités de bits connus : and(x, tout-uns) ≡ x, and(x, 0) ≡ 0,
+      or/xor/add(x, 0) ≡ x, mul(x, 1) ≡ x ;
+    - extension inutile avant troncature : trunc(zext(x,k), j) ≡
+      trunc(x, j) et trunc(sext(x,k), j) ≡ trunc(x, j) pour j ≤ k (les
+      bits bas traversent l'extension — le DemandedBits de la troncature
+      ne demande que j bits).
+    Le candidat extrait reste intégralement re-vérifié par les oracles."""
+    if g.width <= 1:
+        return
+    ZERO = g.add(("const", 0))
+    ONE = g.add(("const", 1))
+    MASKC = g.add(("const", g.mask))
+    for key in list(g.enodes.keys()):
+        if len(key) != 3:
+            continue
+        op, a, b = key
+        if op not in ("and", "or", "xor", "add", "mul"):
+            continue
+        root = g.enodes[key]
+        for (c_node, other) in ((b, a), (a, b)):
+            cs = [e[1] for e in g.classes.get(c_node, []) if e[0] == "const"]
+            if not cs:
+                continue
+            cv = cs[0]
+            if op == "and" and cv == g.mask:
+                g.union(root, other)
+            elif op == "and" and cv == 0:
+                g.union(root, ZERO)
+            elif op in ("or", "xor", "add") and cv == 0:
+                g.union(root, other)
+            elif op == "mul" and cv == 1:
+                g.union(root, other)
+        if op not in ("and", "or"):
+            continue
+        for (inner, m_node) in ((a, b), (b, a)):
+            for e in g.classes.get(inner, []):
+                if e[0] != op or len(e) != 3:
+                    continue
+                for (x, m1) in ((e[1], e[2]), (e[2], e[1])):
+                    c1 = [k[1] for k in g.classes.get(m1, [])
+                          if k[0] == "const"]
+                    c2 = [k[1] for k in g.classes.get(m_node, [])
+                          if k[0] == "const"]
+                    if c1 and c2:
+                        merged = (c1[0] | c2[0]) if op == "or" \
+                            else (c1[0] & c2[0])
+                        g.union(root, g.add((op, x,
+                                             g.add(("const", merged)))))
+    for key in list(g.enodes.keys()):
+        if key[0] != "trunc" or len(key) != 3:
+            continue
+        root = g.enodes[key]
+        js = [e[1] for e in g.classes.get(key[2], []) if e[0] == "const"]
+        if not js:
+            continue
+        j = js[0]
+        for e in g.classes.get(key[1], []):
+            if e[0] not in ("zext", "sext") or len(e) != 3:
+                continue
+            ks = [c[1] for c in g.classes.get(e[2], []) if c[0] == "const"]
+            if ks and j <= ks[0]:
+                g.union(root, g.add(("trunc", e[1], g.add(("const", j)))))
+
+
 def _semantic_merge(g, max_pairs=SEMANTIC_MAX_PAIRS):
     """B1 : fusion sémantique par bit-extensionalité + VALIDATION Bitwuzla.
 
@@ -528,6 +598,7 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
                     (g.width - (const_b[0] & (g.width - 1))) & (g.width - 1))))))
         _hyperion_identities(g)
         _cast_absorption(g)
+        _db_folds(g)
         if semantic:
             if _semantic_merge(g):
                 added = True
