@@ -377,9 +377,9 @@ class TestLoopIdioms051(unittest.TestCase):
         code = ll_ast.loop_idiom_lean("linear_acc", 64)
         self.assertNotIn("sorry", code)
         from lean_judge import run_lean
-        st, _info, _dt = run_lean(code, "aegis_t051_lin.lean", 0,
-                                  keep=True, timeout=300)
-        self.assertEqual(st, "OK")
+        st, info, _dt = run_lean(code, "aegis_t051_lin.lean", 0,
+                                 keep=True, timeout=300)
+        self.assertEqual(st, "OK", info)
 
 
 def _slp_sample(ty, lanes, align="16", op="add"):

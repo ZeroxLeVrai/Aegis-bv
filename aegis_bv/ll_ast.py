@@ -2465,11 +2465,6 @@ def _linear_acc_lean_code(width):
   | 0 => acc
   | n + 1 => linacc n (acc + C) C
 
-theorem linacc_zero (acc C : BitVec {width}) : linacc 0 acc C = acc := rfl
-
-theorem linacc_succ (n : Nat) (acc C : BitVec {width}) :
-    linacc (n + 1) acc C = linacc n (acc + C) C := rfl
-
 theorem linacc_bv_eq_of_toNat {{x y : BitVec {width}}}
     (h : x.toNat = y.toNat) : x = y := by
   cases x
@@ -2481,11 +2476,11 @@ theorem linacc_toNat (N : Nat) (acc C : BitVec {width}) :
   induction N generalizing acc with
   | zero =>
     have hlt : acc.toNat < 2^{width} := acc.isLt
-    rw [linacc_zero, Nat.zero_mul, Nat.add_zero]
+    simp only [linacc, Nat.zero_mul, Nat.add_zero]
     omega
   | succ n ih =>
-    rw [linacc_succ, ih (acc + C), BitVec.toNat_add, Nat.add_mul,
-      Nat.one_mul]
+    simp only [linacc]
+    rw [ih (acc + C), BitVec.toNat_add, Nat.add_mul, Nat.one_mul]
     omega
 
 theorem linear_acc_{width} (N : Nat) (acc0 C : BitVec {width}) :
