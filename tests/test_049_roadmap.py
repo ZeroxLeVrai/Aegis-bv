@@ -97,7 +97,7 @@ class TestConstDivLean049(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
     def test_lean_proves_urem_and_increment(self):
-        from lean_judge import build_lean, run_lean
+        from lean_judge import build_lean, certify_ex
         for k, d, op, w in ((1, 5, "urem", 64), (2, 7, "udiv", 64),
                             (3, 9, "urem", 64), (5, 11, "urem", 32)):
             with self.subTest(div=k):
@@ -112,8 +112,13 @@ class TestConstDivLean049(unittest.TestCase):
                 code_nc = "\n".join(ln for ln in code.splitlines()
                                     if not ln.strip().startswith("--"))
                 self.assertNotIn("sorry", code_nc)
-                status, info, _dt = run_lean(
-                    code, f"div049_{k}.lean", 1, timeout=120)
+                # Miroir du pipeline : certify_ex escalade nat → split → bv
+                # (le kernel Lean peut rejeter le terme nat par « deep
+                # recursion » ; fail-closed, chaque mode est réellement
+                # prouvé).
+                status, info, _dt, _mode = certify_ex(
+                    f"div049_{k}", targ, cand, 1, width=w,
+                    nat_facts=nfacts, timeout=180)
                 self.assertEqual(status, "OK",
                                  f"div_{k} : Lean refuse ({info})")
 
