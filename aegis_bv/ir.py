@@ -80,7 +80,7 @@ SIMD_OPS = SIMD_OPS + EXT_OPS
 OPS = OPS + EXT_OPS
 COMMUTATIVE = ("add", "mul", "xor", "and", "or", "mulhu")
 COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512",
-                                 "vadd8", "vadd16")
+                                 "vadd8", "vadd16", "vhadd32", "vhxor32")
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
@@ -89,7 +89,8 @@ OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "vxor256", "vxor512",
             "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32",
             "vadd8", "vsub8", "vadd16", "vsub16",
-            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16",
+            "vhadd32", "vhxor32", "vselect32")
 # V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
 # coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
 OP_COST = {op: (5 if op in ("mul", "mulhu") else
@@ -136,7 +137,7 @@ def simd_width_ok(op, width):
     lut3 (ops_ext) : générique par voie → 128/256/512.
     """
     if op in ("vadd32", "vsub32", "vshl32", "lut3", "vperm32",
-              "vsaddsat32", "vssubsat32"):
+              "vsaddsat32", "vssubsat32", "vhadd32", "vhxor32", "vselect32"):
         return width in (128, 256, 512)
     if op in ("vadd8", "vsub8", "vadd16", "vsub16",
               "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):

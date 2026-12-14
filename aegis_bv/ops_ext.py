@@ -9,9 +9,16 @@ lut3(a,b,c,imm) : bit i du résultat = imm[(a_i<<2)|(b_i<<1)|c_i]
 pmaddwd(a,b)    : 4 voies 32 = sext16(a[2k])*sext16(b[2k])
                               + sext16(a[2k+1])*sext16(b[2k+1]).
 vpmovmskb(a)    : bits de signe des 16 octets → 16 bits bas, reste à 0.
+vhadd32(a,b)    : réduction horizontale — somme (mod 2^32) des voies 32 de
+                  (a+b) dans la voie 0, voies hautes à zéro (128/256/512).
+vhxor32(a,b)    : réduction horizontale — xor des voies 32 de (a^b) dans la
+                  voie 0, voies hautes à zéro (128/256/512).
+vselect32(a,b,c): par voie 32 : bit 31 de c_k ? b_k : a_k (128/256/512).
 """
-EXT_OPS = ("lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb")
-EXT_ARITY = {"lut3": 3, "pmaddwd": 2, "vpmovmskb": 1, "vpcmpgtb": 2}
+EXT_OPS = ("lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb",
+           "vhadd32", "vhxor32", "vselect32")
+EXT_ARITY = {"lut3": 3, "pmaddwd": 2, "vpmovmskb": 1, "vpcmpgtb": 2,
+             "vhadd32": 2, "vhxor32": 2, "vselect32": 3}
 EXT_COST = {op: 1 for op in EXT_OPS}
 
 
@@ -69,6 +76,42 @@ def vpcmpgtb_eval(a, b, width=128):
     return r
 
 
+def _lanes32(width):
+    if width not in (128, 256, 512):
+        raise ValueError(f"voie 32 : width ∈ (128,256,512) requis (reçu {width})")
+    return width // 32
+
+
+def _lane32(v, k):
+    return (v >> (32 * k)) & 0xFFFFFFFF
+
+
+def vhadd32_eval(a, b, width=128):
+    n = _lanes32(width)
+    r = 0
+    for k in range(n):
+        r += _lane32(a, k) + _lane32(b, k)
+    return r & 0xFFFFFFFF
+
+
+def vhxor32_eval(a, b, width=128):
+    n = _lanes32(width)
+    r = 0
+    for k in range(n):
+        r ^= _lane32(a, k) ^ _lane32(b, k)
+    return r
+
+
+def vselect32_eval(a, b, c, width=128):
+    n = _lanes32(width)
+    r = 0
+    for k in range(n):
+        o = 32 * k
+        sel = (_lane32(c, k) >> 31) & 1
+        r |= ((_lane32(b, k) if sel else _lane32(a, k)) & 0xFFFFFFFF) << o
+    return r
+
+
 def ext_eval(op, a, b, c=0, imm=0, width=128):
     # V24 : lut3 est générique bit-à-bit → 128/256/512 ; pmaddwd et vpmovmskb
     # restent 128 SEULEMENT (nombre de voies figé dans leur sémantique).
@@ -76,6 +119,15 @@ def ext_eval(op, a, b, c=0, imm=0, width=128):
         if width not in (128, 256, 512):
             raise ValueError(f"lut3 exige width ∈ (128,256,512) (reçu {width})")
         return lut3_eval(a, b, c, imm, width)
+    if op in ("vhadd32", "vhxor32", "vselect32"):
+        if width not in (128, 256, 512):
+            raise ValueError(
+                f"{op} exige width ∈ (128,256,512) (reçu {width})")
+        if op == "vhadd32":
+            return vhadd32_eval(a, b, width)
+        if op == "vhxor32":
+            return vhxor32_eval(a, b, width)
+        return vselect32_eval(a, b, c, width)
     if width != 128:
         raise ValueError(f"{op} exige width=128 (reçu {width})")
     if op == "pmaddwd":
@@ -150,6 +202,26 @@ def ext_lean(op, a, b, c, imm, width=128):
     if op == "vpmovmskb":
         bits = [_slice(a, 8 * i + 7, 1) for i in range(15, -1, -1)]
         return f"(BitVec.zeroExtend {width} {_concat(bits)})"
+    if op in ("vhadd32", "vhxor32"):
+        n = width // 32
+        sym = "+" if op == "vhadd32" else "^^^"
+        parts = [f"({_slice(a, 32 * k, 32)} {sym} {_slice(b, 32 * k, 32)})"
+                 for k in range(n)]
+        acc = parts[0]
+        for t in parts[1:]:
+            acc = f"({acc} {sym} {t})"
+        return f"(BitVec.zeroExtend {width} {acc})"
+    if op == "vselect32":
+        lanes = []
+        for k in range(width // 32 - 1, -1, -1):
+            o = 32 * k
+            ak = _slice(a, o, 32)
+            bk = _slice(b, o, 32)
+            ck = _slice(c, o, 32)
+            sel = f"(BitVec.extractLsb' 31 1 {ck})"
+            mask = f"((0 : BitVec 32) - (BitVec.zeroExtend 32 {sel}))"
+            lanes.append(f"({ak} ^^^ (({ak} ^^^ {bk}) &&& {mask}))")
+        return _concat(lanes)
     if op == "vpcmpgtb":
         # 0.4.4 — par octet i : a_i >s b_i ⟺ (a_i ^ 0x80) >u (b_i ^ 0x80).
         # Le >u 8 bits est calculé à 9 bits (emprunt = bit 8) ; le masque
@@ -204,7 +276,7 @@ def ext_bz(ctx, op, a, b, c, imm, width=128):
         for t in terms[1:]:
             out = ctx.or_(out, t)
         return out
-    if op in ("pmaddwd", "vpmovmskb"):
+    if op in ("pmaddwd", "vpmovmskb", "vhadd32", "vhxor32", "vselect32"):
         raise ValueError(f"{op} : encodage SMT de synthèse réservé au "
                          f"vérificateur d'équivalence (voir ext_bz_equiv)")
     raise ValueError(op)
@@ -233,6 +305,38 @@ def ext_bz_equiv(ctx, op, a, b, c, imm, width=128):
             lanes.append(ctx.add(ctx.mul(a0, b0), ctx.mul(a1, b1)))
         out = lanes[0]
         for t in lanes[1:]:
+            out = _bz_concat(ctx, out, t)
+        return out
+    if op in ("vhadd32", "vhxor32"):
+        n = width // 32
+        s32 = ctx.tm.mk_bv_sort(32)
+        acc = None
+        for k in range(n):
+            ak = cut(a, 32 * k, 32)
+            bk = cut(b, 32 * k, 32)
+            t = ctx.add(ak, bk) if op == "vhadd32" else ctx.xor(ak, bk)
+            if acc is None:
+                acc = t
+            else:
+                acc = ctx.add(acc, t) if op == "vhadd32" else ctx.xor(acc, t)
+        zw = ctx.tm.mk_bv_value(ctx.tm.mk_bv_sort(width - 32), "0", 10)
+        return _bz_concat(ctx, zw, acc)
+    if op == "vselect32":
+        n = width // 32
+        s32 = ctx.tm.mk_bv_sort(32)
+        one32 = ctx.tm.mk_bv_value(s32, "1", 10)
+        z32 = ctx.tm.mk_bv_value(s32, "0", 10)
+        sh31 = ctx.tm.mk_bv_value(s32, "31", 10)
+        lanes = []
+        for k in range(n):
+            ak = cut(a, 32 * k, 32)
+            bk = cut(b, 32 * k, 32)
+            ck = cut(c, 32 * k, 32)
+            sign = ctx.and_(ctx.shr(ck, sh31), one32)
+            mask = ctx.sub(z32, sign)
+            lanes.append(ctx.xor(ak, ctx.and_(ctx.xor(ak, bk), mask)))
+        out = lanes[n - 1]
+        for t in reversed(lanes[:n - 1]):
             out = _bz_concat(ctx, out, t)
         return out
     if op == "vpmovmskb":

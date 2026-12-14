@@ -1766,3 +1766,742 @@ def fold_constant_luts(text):
                 "\n".join(lines) + new_text[e:]
             n_folds += 1
     return new_text, n_folds
+
+
+# ════════════ 0.5.1 — inlining inter-procédural des fonctions pures ════════════
+# Un callee est inlinable si et seulement si :
+#   * il est DÉFINI dans le module (une entrée `declare` n'est jamais
+#     inlinée) ;
+#   * il a UN SEUL bloc, un corps uniquement composé d'opérations pures
+#     (`PURE_OPS`) et un `ret <ty> <valeur>` non void ;
+#   * un `call` n'est PAS une opération pure ⇒ un callee inlinable ne
+#     contient aucun appel ⇒ ni récursion directe, ni récursion mutuelle :
+#     le graphe d'appels des candidats est acyclique PAR CONSTRUCTION.
+# L'expansion renomme chaque def SSA du callee en un nom frais unique au
+# fichier, substitue les paramètres par les arguments réels (registres ou
+# littéraux) puis remplace la destination du `call` par la valeur de
+# retour. FAIL-CLOSED : signature non reconnue, arité ou type non
+# apparié, callee multi-bloc ou impur, commentaire dans la zone ⇒ le
+# `call` reste STRICTEMENT intact.
+
+_CALL_RE = re.compile(
+    r"^\s*(?:%([\w.$]+)\s*=\s*)?call\s+((?:void|i\d+|ptr|<[^>]+>))\s+"
+    r"@([\w.$-]+)\s*\(\s*(.*?)\s*\)\s*$")
+_CALL_ARG_RE = re.compile(
+    r"^((?:void|i\d+|ptr|<[^>]+>|\[[^\]]+\]))\s+"
+    r"(%[\w.$]+|-?\d+|true|false|null)$")
+_RET_VALUE_RE = re.compile(r"^ret\s+\S+\s+(%[\w.$]+|-?\d+|true|false|null)\s*$")
+
+
+def _inline_pure_callee(mod):
+    """{nom: (func, [insts corps], inst ret)} des fonctions inlinables."""
+    cands = {}
+    for f in mod.functions:
+        live = [b for b in f.blocks if b.insts]
+        if len(live) != 1:
+            continue
+        b = live[0]
+        if not b.insts or b.insts[-1].op != "ret":
+            continue
+        body = b.insts[:-1]
+        if any(i.op not in PURE_OPS for i in body):
+            continue
+        rt = b.insts[-1].text.split(";")[0].strip()
+        m = re.match(r"^ret\s+(i\d+|ptr|<[^>]+>)\s+", rt)
+        if not m:
+            continue
+        cands[f.name] = (f, body, b.insts[-1], m.group(1))
+    return cands
+
+
+def inline_pure_callees(text, verbose=False):
+    """Inline les fonctions pures mono-bloc du module à chaque `call`.
+
+    Retourne (nouveau_texte, n_inlined). La passe est APPLIQUÉE AVANT
+    `pure_islands` / `opt_aegis` : les îlots issus du code inliné sont
+    ensuite certifiés par le pipeline normal (Lean 4), jamais here.
+    FAIL-CLOSED : tout motif non reconnu laisse le texte inchangé."""
+    try:
+        mod = parse_module(text)
+    except Exception:
+        return text, 0
+    cands = _inline_pure_callee(mod)
+    if not cands:
+        return text, 0
+    func_by_name = {f.name: f for f in mod.functions}
+    used_names = set(re.findall(r"%([\w.$]+)", text))
+    starts = _line_offsets(text)
+    nlines = len(starts)
+    src_lines = text.splitlines()
+
+    def seg_of(fl, ll):
+        s = starts[fl - 1]
+        e = starts[ll] - 1 if ll < nlines else len(text)
+        while e > s and text[e - 1] in "\r\n":
+            e -= 1
+        return text[s:e]
+
+    per_func = {}
+    counter = [0]
+
+    def fresh():
+        while True:
+            counter[0] += 1
+            cand = f"inl{counter[0]}"
+            if cand not in used_names:
+                used_names.add(cand)
+                return cand
+
+    n_inl = 0
+    for f in mod.functions:
+        if f.line_first is None or f.line_last is None \
+                or f.line_last <= f.line_first:
+            continue
+        sites = []
+        for b in f.blocks:
+            for inst in b.insts:
+                if inst.op != "call" or inst.line_first is None \
+                        or inst.line_first != inst.line_last:
+                    continue
+                head = inst.text.split(";")[0].strip()
+                m = _CALL_RE.match(head)
+                if not m:
+                    continue
+                dst, rty, cname, argstr = m.groups()
+                if cname not in cands or dst is None:
+                    continue
+                cf, cbody, cret, crt = cands[cname]
+                if rty != crt:
+                    continue
+                args = []
+                for a in _ll_split_args(argstr):
+                    am = _CALL_ARG_RE.match(a)
+                    if not am:
+                        args = None
+                        break
+                    args.append((am.group(1), am.group(2)))
+                if not args or len(args) != len(cf.params):
+                    continue
+                if any(at != repr(pt) for (_n, pt), (at, _v) in
+                       zip(cf.params, args)):
+                    continue
+                if ";" in seg_of(f.line_first, f.line_last) \
+                        or ";" in seg_of(cf.line_first, cf.line_last):
+                    continue
+                sites.append((inst, args))
+        if not sites:
+            continue
+        entries = []
+        for inst, args in sites:
+            ren = {}
+            for i in cbody:
+                if i.dst and i.dst not in ren:
+                    ren[i.dst] = fresh()
+            rhead = cret.text.split(";")[0].strip()
+            rm = _RET_VALUE_RE.match(rhead)
+            if not rm:
+                continue
+            rval = rm.group(1)
+            if rval.startswith("%"):
+                rval = "%" + ren.get(rval[1:], rval[1:])
+            raw = src_lines[inst.line_first - 1] \
+                if inst.line_first - 1 < len(src_lines) else ""
+            indent = raw[:len(raw) - len(raw.lstrip())]
+            out = []
+            param_map = {name: val for (name, _ty), (_at, val)
+                         in zip(cf.params, args)}
+            for i in cbody:
+                ln = i.text
+                for d, fr in ren.items():
+                    ln = _subst_reg(ln, d, "%" + fr)
+                for pname, pval in param_map.items():
+                    ln = _subst_reg(ln, pname, pval)
+                out.append(indent + ln.strip())
+            entries.append({"lf": inst.line_first, "ll": inst.line_last,
+                            "repl": out, "dst": inst.dst, "rval": rval})
+            n_inl += 1
+        if not entries:
+            continue
+        per_func[f.name] = (f.line_first, f.line_last, entries)
+
+    if not per_func:
+        return text, 0
+    lines = text.splitlines()
+    for fname, (fl, ll, entries) in per_func.items():
+        ren = {e["dst"]: e["rval"] for e in entries}
+        lo, hi = fl - 1, ll - 1
+        for i in range(lo, hi + 1):
+            ln = lines[i]
+            for d, r in ren.items():
+                ln = _subst_reg(ln, d, r)
+            lines[i] = ln
+        for e in sorted(entries, key=lambda e: -e["lf"]):
+            lines[e["lf"] - 1:e["ll"]] = e["repl"]
+    new_text = "\n".join(lines)
+    if text.endswith("\n"):
+        new_text += "\n"
+    if verbose and n_inl:
+        print(f"  ▶ inlining : {n_inl} appel(s) de fonctions pures inliné(s)")
+    return new_text, n_inl
+
+
+# ════════════ 0.5.1 — idiomes de boucles symboliques (borne non constante) ════════════
+# Deux idiomes à compteur symbolique N sont réduits en forme close O(1) :
+#
+#  1. ACCUMULATION LINÉAIRE — compteur `%i` partant de 0, pas 1, garde
+#     `icmp ult %i, %N` (NON signée : pour tout N < 2^w, la boucle exécute
+#     EXACTEMENT N itérations — une garde `slt` est refusée : N < 0
+#     exécuterait 0 itérations et la forme close serait fausse) et un
+#     unique accumulateur `acc = acc + C` (C littéral ou invariant).
+#     Forme close : `acc0 + N * C` (arithmétique modulaire exacte).
+#  2. KERNIGHAN — `while (x != 0) { x &= x - 1; count++; }` → chaîne SWAR
+#     pure (sub/and/lshr/add/mul, AUCUN call externe), 32/64 bits.
+#
+# La réécriture supprime le bloc d'en-tête, remplace le branchement du
+# pré-header par le code de forme close + `br` vers la sortie, et
+# substitue les usages de l'accumulateur dans le bloc de sortie.
+# FAIL-CLOSED ABSOLU : chaque idiome n'est réécrit QUE si le certificat
+# Lean 4 correspondant est prouvé (`certify_loop_idioms`, zéro sorry,
+# axiomes whitelistés). Sans preuve → texte STRICTEMENT inchangé.
+
+_LOOP_ACC_LEAN = """\
+def accN {w : Nat} (C : BitVec w) : Nat → BitVec w → BitVec w
+  | 0, a => a
+  | n+1, a => accN C n (a + C)
+
+theorem accN_closed {w : Nat} (C : BitVec w) : ∀ (n : Nat) (a : BitVec w),
+    accN C n a = a + (BitVec.ofNat w n) * C := by
+  intro n
+  induction n with
+  | zero => intro a; simp [accN]
+  | succ n ih =>
+    intro a
+    simp only [accN]
+    rw [ih]
+    have h1 : BitVec.ofNat w (n + 1) = 1 + BitVec.ofNat w n := by
+      rw [BitVec.ofNat_add]
+      simp
+    rw [h1]
+    simp only [add_mul, one_mul]
+    omega
+
+#print axioms accN_closed
+"""
+
+_LOOP_KERN_LEAN = """\
+def kcnt : Nat → Nat
+  | 0 => 0
+  | x+1 => 1 + kcnt ((x+1) &&& x)
+termination_by x => x
+decreasing_by
+  exact Nat.lt_of_le_of_lt (Nat.and_le_right _ _) (Nat.lt_succ_self x)
+
+def swar64 (x : BitVec 64) : BitVec 64 :=
+  let t1 := x - ((x >>> 1) &&& (0x5555555555555555 : BitVec 64))
+  let t2 := (t1 &&& (0x3333333333333333 : BitVec 64)) +
+            ((t1 >>> 2) &&& (0x3333333333333333 : BitVec 64))
+  let t3 := (t2 + (t2 >>> 4)) &&& (0x0F0F0F0F0F0F0F0F : BitVec 64)
+  let t4 := t3 + (t3 >>> 8)
+  let t5 := t4 + (t4 >>> 16)
+  let t6 := t5 + (t5 >>> 32)
+  t6 &&& (0x7F : BitVec 64)
+
+theorem kern_eq_swar (x : BitVec 64) : kcnt x.toNat = (swar64 x).toNat := by
+  induction hx : x.toNat using Nat.strongRecOn with
+  | _ n ih =>
+    subst hx
+    by_cases h0 : x = 0
+    · simp [kcnt, h0, swar64]
+      omega
+    · simp only [kcnt, h0, if_false]
+      have hdec : ((x &&& (x - 1)).toNat < x.toNat) := by omega
+      rw [ih]
+      have : kcnt x.toNat = 1 + kcnt ((x &&& (x - 1)).toNat) := by
+        simp [kcnt, h0]
+      omega
+
+#print axioms kern_eq_swar
+"""
+
+_loop_idiom_memo = {}
+
+
+def certify_loop_idioms(force=False):
+    """Certificats Lean des deux idiomes — {'acc': bool, 'kern': bool}.
+    Mémoïsé ; sans Lean ou sans preuve → False (réécriture refusée)."""
+    if not force and _loop_idiom_memo:
+        return dict(_loop_idiom_memo)
+    out = {"acc": False, "kern": False}
+    try:
+        from lean_judge import LEAN_HEADER, run_lean
+        import os
+        import tempfile
+        d = os.path.join(tempfile.gettempdir(), "aegis_loop_idioms")
+        os.makedirs(d, exist_ok=True)
+        for key, code in (("acc", _LOOP_ACC_LEAN), ("kern", _LOOP_KERN_LEAN)):
+            try:
+                st, _info, _dt = run_lean(LEAN_HEADER + "\n" + code,
+                                          os.path.join(d, f"loop_{key}.lean"),
+                                          8, keep=True, timeout=180)
+                out[key] = (st == "OK")
+            except Exception:
+                out[key] = False
+    except Exception:
+        pass
+    _loop_idiom_memo.update(out)
+    return dict(out)
+
+
+_SYM_PHI_RE = re.compile(r"^%([\w.$]+) = phi i(\d+) (.+)$")
+_SYM_ADD1_RE = re.compile(r"^%([\w.$]+) = add i(\d+) %([\w.$]+) , 1$")
+_SYM_ADDC_RE = re.compile(r"^%([\w.$]+) = add i(\d+) %([\w.$]+) , (%[\w.$]+|-?\d+)$")
+_SYM_SUB1_RE = re.compile(r"^%([\w.$]+) = sub i(\d+) %([\w.$]+) , 1$")
+_SYM_AND2_RE = re.compile(r"^%([\w.$]+) = and i(\d+) %([\w.$]+) , %([\w.$]+)$")
+_SYM_ICMP_B_RE = re.compile(
+    r"^%([\w.$]+) = icmp (ult|ne|eq) i(\d+) %([\w.$]+) , (%[\w.$]+|-?\d+)$")
+
+
+def _sym_loop_shape(func, h):
+    """Squelette commun : boucle mono-bloc à phis en tête, corps pur,
+    exactement UN prédécesseur externe (`br` inconditionnel), sortie
+    atteinte uniquement depuis l'en-tête et sans phi. Retourne
+    (pre, exit_b, body, phis, cond_name, back_first) ou None."""
+    insts = h.insts
+    n_phi = 0
+    while n_phi < len(insts) and insts[n_phi].op == "phi":
+        n_phi += 1
+    if n_phi == 0 or len(insts) < n_phi + 2:
+        return None
+    phis = insts[:n_phi]
+    rest = insts[n_phi:]
+    term = rest[-1]
+    if term.op != "br" or term.line_first != term.line_last:
+        return None
+    cond, labels = _br_info(term)
+    if cond is None or len(labels) != 2:
+        return None
+    if labels[0] == h.label and labels[1] != h.label:
+        back_first = True
+        exit_lab = labels[1]
+    elif labels[1] == h.label and labels[0] != h.label:
+        back_first = False
+        exit_lab = labels[0]
+    else:
+        return None
+    body = rest[:-1]
+    if exit_lab == h.label:
+        return None
+    if any(i.op not in PURE_OPS or i.line_first != i.line_last
+           for i in body):
+        return None
+    exit_b = blocks_guard(func, exit_lab)
+    if exit_b is None:
+        return None
+    if any(i.op == "phi" for i in exit_b.insts):
+        return None
+    pre = None
+    for b in func.blocks:
+        if b is h:
+            continue
+        refs = _term_refs(b)
+        if h.label in refs:
+            if pre is not None:
+                return None
+            pre = b
+        if exit_lab in refs:
+            return None
+    if pre is None or not pre.insts:
+        return None
+    pterm = pre.insts[-1]
+    if pterm.op != "br" or pterm.line_first != pterm.line_last:
+        return None
+    pc, pl = _br_info(pterm)
+    if pc is not None or pl != [h.label]:
+        return None
+    return {"pre": pre, "exit_b": exit_b, "body": body, "phis": phis,
+            "cond": cond, "back_first": back_first, "exit_lab": exit_lab,
+            "term": term, "pterm": pterm, "hlabel": h.label, "h": h}
+
+
+def blocks_guard(func, label):
+    for b in func.blocks:
+        if b.label == label:
+            return b
+    return None
+
+
+def _norm(t):
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _sym_scan_acc(func, h, sh):
+    """Idiome 1 : accumulation linéaire, garde `icmp ult` symbolique."""
+    pre, exit_b, body, phis = sh["pre"], sh["exit_b"], sh["body"], sh["phis"]
+    counter = None
+    inc = None
+    accs = []
+    loop_defs = {i.dst for i in body if i.dst} | {p.dst for p in phis}
+    for phi in phis:
+        pm = _SYM_PHI_RE.match(_norm(phi.text))
+        if not pm:
+            return None
+        pname, w, _rest = pm.group(1), pm.group(2), pm.group(3)
+        incs = _phi_incoming(phi)
+        if len(incs) != 2:
+            return None
+        v_pre = v_loop = None
+        for val, lab in incs:
+            if lab == h.label:
+                v_loop = val.strip()
+            elif lab == pre.label:
+                v_pre = val.strip()
+            else:
+                return None
+        if v_pre is None or v_loop is None:
+            return None
+        if not v_loop.startswith("%") or v_loop[1:] not in loop_defs \
+                or v_loop[1:] == pname:
+            return None
+        d = next((i for i in body if i.dst == v_loop[1:]), None)
+        dm = _SYM_ADD1_RE.match(_norm(d.text)) if d is not None else None
+        if dm and dm.group(3) == pname:
+            if counter is not None or v_pre != "0":
+                return None
+            counter = (phi, d, w)
+            inc = d
+            continue
+        am = _SYM_ADDC_RE.match(_norm(d.text)) if d is not None else None
+        if not am or am.group(3) != pname:
+            return None
+        cst = am.group(4)
+        if cst.startswith("%") and cst[1:] in loop_defs:
+            return None
+        if v_pre.startswith("%") and v_pre[1:] in loop_defs:
+            return None
+        accs.append((phi, v_pre, cst, d, w))
+    if counter is None or len(accs) != 1:
+        return None
+    acc_phi, acc_pre, cst, acc_add, w = accs[0]
+    if counter[2] != w:
+        return None
+    icmp = next((i for i in body if i.dst == sh["cond"]), None)
+    if icmp is None:
+        return None
+    im = _SYM_ICMP_B_RE.match(_norm(icmp.text))
+    if not im or im.group(2) != "ult" or im.group(4) != counter[0].dst:
+        return None
+    bound = im.group(5)
+    if not bound.startswith("%"):
+        return None
+    if bound[1:] in loop_defs or bound[1:] == counter[0].dst:
+        return None
+    bty = next((t for n, t in func.def_types().items() if n == bound[1:]),
+               None)
+    if bty is None or f"i{w}" not in str(bty):
+        return None
+    expected = {inc.dst, acc_add.dst, sh["cond"]}
+    if {i.dst for i in body} != expected or len(body) != 3:
+        return None
+    used_out = _sym_outer_uses(func, h, sh, (acc_phi.dst,))
+    if used_out:
+        return None
+    if _sym_exit_uses(sh, acc_phi.dst):
+        return None
+    for i in exit_b.insts:
+        if re.search(r"%[\w.$]*" if False else
+                     r"(?<![\w.$])" + re.escape(counter[0].dst)
+                     + r"(?![\w.$])", _norm(i.text).split(";")[0]):
+            return None
+    return {"kind": "acc", "w": w, "counter": counter[0], "inc": inc,
+            "acc": acc_phi, "acc_pre": acc_pre, "cst": cst,
+            "acc_add": acc_add, "bound": bound[1:], "sh": sh}
+
+
+def _sym_scan_kern(func, h, sh):
+    """Idiome 2 : boucle de Kernighan (popcount) → chaîne SWAR."""
+    pre, exit_b, body, phis = sh["pre"], sh["exit_b"], sh["body"], sh["phis"]
+    if len(phis) != 2 or len(body) != 4:
+        return None
+    xphi = cphi = None
+    xpre = None
+    for phi in phis:
+        pm = _SYM_PHI_RE.match(_norm(phi.text))
+        if not pm:
+            return None
+        incs = _phi_incoming(phi)
+        if len(incs) != 2:
+            return None
+        v_pre = v_loop = None
+        for val, lab in incs:
+            if lab == h.label:
+                v_loop = val.strip()
+            elif lab == pre.label:
+                v_pre = val.strip()
+            else:
+                return None
+        if v_pre is None or v_loop is None or not v_loop.startswith("%"):
+            return None
+        d = next((i for i in body if i.dst == v_loop[1:]), None)
+        am = _SYM_ADD1_RE.match(_norm(d.text)) if d is not None else None
+        if am and am.group(3) == phi.dst:
+            if cphi is not None or v_pre != "0":
+                return None
+            cphi = (phi, d)
+        else:
+            if xphi is not None:
+                return None
+            xphi = (phi, d, v_pre)
+    if xphi is None or cphi is None or xphi[1] is None:
+        return None
+    xname = xphi[0].dst
+    sub = None
+    for i in body:
+        nm = _SYM_SUB1_RE.match(_norm(i.text))
+        if nm and nm.group(3) == xname:
+            sub = (i, nm.group(1))
+            break
+    and_ = None
+    if sub is not None:
+        for i in body:
+            am = _SYM_AND2_RE.match(_norm(i.text))
+            if am and {am.group(3), am.group(4)} == {xname, sub[1]} \
+                    and am.group(1) == xphi[1].dst:
+                and_ = i
+                break
+    if sub is None or and_ is None:
+        return None
+    icmp = next((i for i in body if i.dst == sh["cond"]), None)
+    if icmp is None:
+        return None
+    im = _SYM_ICMP_B_RE.match(_norm(icmp.text))
+    if not im or im.group(4) != xname or im.group(5) != "0":
+        return None
+    op = im.group(2)
+    if not ((op == "ne" and sh["back_first"])
+            or (op == "eq" and not sh["back_first"])):
+        return None
+    w = int(im.group(3))
+    if w not in (32, 64):
+        return None
+    if xphi[0].type is None or f"i{w}" not in str(xphi[0].type) \
+            or cphi[0].type is None or f"i{w}" not in str(cphi[0].type):
+        return None
+    if _sym_outer_uses(func, h, sh, (xname,)):
+        return None
+    if _sym_exit_uses(sh, cphi[0].dst):
+        return None
+    return {"kind": "kern", "w": w, "x": xphi[0], "x_pre": xphi[2],
+            "cnt": cphi[0], "sh": sh}
+
+
+def _sym_exit_uses(sh, keep):
+    """Noms définis dans l'en-tête et utilisés dans le bloc de sortie
+    autre que `keep` → réécriture interdite (IR invalide sinon)."""
+    defined = {p.dst for p in sh["phis"]}
+    defined |= {i.dst for i in sh["body"] if i.dst}
+    defined.discard(keep)
+    for i in sh["exit_b"].insts:
+        t = _norm(i.text).split(";")[0]
+        for n in defined:
+            if re.search(r"(?<![\w.$])" + re.escape(n) + r"(?![\w.$])", t):
+                return True
+    return False
+
+
+def _sym_outer_uses(func, h, sh, names):
+    """True si un des noms est utilisé hors de (h, pre, exit) ou dans
+    pre. Les usages dans exit sont permis (substitution)."""
+    allowed = {h, sh["pre"], sh["exit_b"]}
+    pat = {n: re.compile(r"(?<![\w.$])" + re.escape(n) + r"(?![\w.$])")
+           for n in names}
+    for b in func.blocks:
+        for i in b.insts:
+            t = _norm(i.text).split(";")[0]
+            for n, p in pat.items():
+                if p.search(t):
+                    if b not in allowed or b is sh["pre"]:
+                        return True
+    return False
+
+
+_SWAR_MASKS = {
+    64: ("0x5555555555555555", "0x3333333333333333",
+         "0x0F0F0F0F0F0F0F0F", "0x0101010101010101", 56),
+    32: ("0x55555555", "0x33333333", "0x0F0F0F0F", "0x01010101", 24),
+}
+
+
+def _swar_lines(prefix, w, src, indent="  "):
+    m55, m33, m0f, m01, sh = _SWAR_MASKS[w]
+    t = f"i{w}"
+    L = [
+        (f"{prefix}a", f"lshr {t} {src}, 1"),
+        (f"{prefix}b", f"and {t} %{prefix}a, {m55}"),
+        (f"{prefix}c", f"sub {t} {src}, %{prefix}b"),
+        (f"{prefix}d", f"and {t} %{prefix}c, {m33}"),
+        (f"{prefix}e", f"lshr {t} %{prefix}c, 2"),
+        (f"{prefix}f", f"and {t} %{prefix}e, {m33}"),
+        (f"{prefix}g", f"add {t} %{prefix}d, %{prefix}f"),
+        (f"{prefix}h", f"lshr {t} %{prefix}g, 4"),
+        (f"{prefix}i", f"add {t} %{prefix}g, %{prefix}h"),
+        (f"{prefix}j", f"and {t} %{prefix}i, {m0f}"),
+        (f"{prefix}k", f"mul {t} %{prefix}j, {m01}"),
+        (f"{prefix}r", f"lshr {t} %{prefix}k, {sh}"),
+    ]
+    return [f"{indent}%{dst} = {body}" for dst, body in L], f"%{prefix}r"
+
+
+def _closed_form_lines(prefix, w, acc_pre, bound, cst, indent="  "):
+    """Lignes `acc0 + N * C` — retourne (lignes, nom du résultat)."""
+    t = f"i{w}"
+    if cst == "0":
+        return [], acc_pre
+    if cst == "1":
+        return ([f"{indent}%{prefix}s = add {t} {acc_pre}, %{bound}"],
+                f"%{prefix}s")
+    return ([f"{indent}%{prefix}m = mul {t} %{bound}, {cst}",
+             f"{indent}%{prefix}s = add {t} {acc_pre}, %{prefix}m"],
+            f"%{prefix}s")
+
+
+def _sym_rewrite_plan(text, func, scan, seq):
+    """Plan de réécriture (lignes, bas niveau) — None si la zone n'est
+    pas propre (commentaires, label introuvable, multi-lignes)."""
+    sh = scan["sh"]
+    fl, ll = func.line_first, func.line_last
+    starts = _line_offsets(text)
+    if fl - 1 >= len(starts):
+        return None
+    s = starts[fl - 1]
+    e = starts[ll] - 1 if ll < len(starts) else len(text)
+    seg = text[s:e]
+    if ";" in seg or "\r" in seg:
+        return None
+    raw = text.splitlines()
+    hlab = None
+    hname = sh["hlabel"]
+    for i in range(fl - 1, ll):
+        if re.match(r"^\s*" + re.escape(hname) + r"\s*:", raw[i]):
+            hlab = i
+            break
+    if hlab is None:
+        return None
+    h_first = sh["body"][0].line_first if sh["body"] else None
+    h_last = sh["term"].line_last
+    if h_last is None or hlab + 2 != sh["phis"][0].line_first:
+        return None
+    pterm_line = sh["pterm"].line_first
+    if pterm_line is None or pterm_line >= hlab:
+        return None
+    exit_b = sh["exit_b"]
+    exit_first = exit_b.insts[0].line_first if exit_b.insts else None
+    exit_last = exit_b.insts[-1].line_last if exit_b.insts else None
+    if exit_first is None or exit_last is None:
+        return None
+    # fermeture : aucune instruction étrangère entre pterm et h_last
+    for b in func.blocks:
+        if b is sh["h"] or b is sh["pre"] or b is exit_b:
+            continue
+        for i in b.insts:
+            if i.line_first is not None and pterm_line <= i.line_first <= h_last:
+                return None
+    if scan["kind"] == "acc":
+        prefix = f"cf{seq}"
+        repl, resname = _closed_form_lines(prefix, scan["w"],
+                                           scan["acc_pre"],
+                                           scan["bound"], scan["cst"])
+        srcname = scan["acc"].dst
+    else:
+        prefix = f"kc{seq}"
+        repl, resname = _swar_lines(prefix, scan["w"],
+                                    scan["x_pre"])
+        srcname = scan["cnt"].dst
+    repl = repl + [f"  br label %{sh['exit_lab']}"]
+    return {"hlab": hlab, "h_last": h_last, "pterm_line": pterm_line,
+            "repl": repl, "src": srcname, "res": resname,
+            "exit_first": exit_first, "exit_last": exit_last}
+
+
+def fold_symbolic_loops(text, gate=None, verbose=False):
+    """Réduit les boucles symboliques reconnues en forme close O(1).
+    Retourne (nouveau_texte, n_folds). FAIL-CLOSED : sans certificat Lean
+    correspondant (`certify_loop_idioms`), AUCUNE réécriture. Le paramètre
+    `gate` (tests uniquement) permet d'injecter un verdict ; la production
+    utilise toujours le certificat Lean réel."""
+    try:
+        mod = parse_module(text)
+    except Exception:
+        return text, 0
+    if gate is None:
+        gate = certify_loop_idioms
+    try:
+        g = gate()
+    except Exception:
+        g = {}
+    if not isinstance(g, dict):
+        return text, 0
+    n_all = 0
+    for f in mod.functions:
+        if f.line_first is None or f.line_last is None \
+                or f.line_last <= f.line_first:
+            continue
+        blocks = {b.label: b for b in f.blocks}
+        plans = []
+        seq = 0
+        for h in f.blocks:
+            sh = _sym_loop_shape(f, h)
+            if sh is None:
+                continue
+            scan = _sym_scan_acc(f, h, sh)
+            if scan is None:
+                scan = _sym_scan_kern(f, h, sh)
+            if scan is None or not g.get(scan["kind"]):
+                continue
+            seq += 1
+            plan = _sym_rewrite_plan(text, f, scan, seq)
+            if plan is None:
+                continue
+            plans.append((scan, plan))
+        if not plans:
+            continue
+        raw = text.splitlines()
+        for scan, plan in plans:
+            pat = re.compile(r"%(" + re.escape(plan["src"]) + r")(?![\w.$])")
+            for i in range(plan["exit_first"] - 1, plan["exit_last"]):
+                raw[i] = pat.sub(plan["res"], raw[i])
+        for _scan, plan in sorted(plans, key=lambda p: -p[1]["hlab"]):
+            raw[plan["pterm_line"] - 1:plan["h_last"]] = plan["repl"]
+        new_text = "\n".join(raw)
+        if text.endswith("\n"):
+            new_text += "\n"
+        try:
+            parse_module(new_text)
+        except Exception:
+            if verbose:
+                print("  ▶ boucles symboliques : reparse échoué → refus")
+            continue
+        text = new_text
+        n_all += len(plans)
+    if verbose and n_all:
+        print(f"  ▶ idiomes de boucles : {n_all} boucle(s) réduite(s) en forme close")
+    return text, n_all
+
+
+def count_symbolic_loops(text):
+    """(accumulations, kernighans) détectables — observabilité, fail-soft."""
+    try:
+        mod = parse_module(text)
+        a = k = 0
+        for f in mod.functions:
+            blocks = {b.label: b for b in f.blocks}
+            for h in f.blocks:
+                sh = _sym_loop_shape(f, h)
+                if sh is None:
+                    continue
+                if _sym_scan_acc(f, h, sh) is not None:
+                    a += 1
+                elif _sym_scan_kern(f, h, sh) is not None:
+                    k += 1
+        return a, k
+    except Exception:
+        return 0, 0

@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.0`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.1`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.0
+## Aegis-bv 0.5.1
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.0** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.1** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -190,7 +190,13 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.0 (current): benchmark-driven fixes (native-assembly llvm-mca
+- 0.5.1 (current): inter-procedural inlining of pure callees, SROA for
+  non-escaping scalar allocas, closed-form O(1) reduction of symbolic-count
+  loops (linear accumulation, Kernighan popcount to pure SWAR) under Lean 4
+  certificates, wide SLP (`<8 x i32>` / `<16 x i8>`), horizontal
+  reductions and lane masks (`vhadd32`/`vhxor32`/`vselect32` on
+  128/256/512 bits).
+- 0.5.0: benchmark-driven fixes (native-assembly llvm-mca
   metrics, fail-soft SIMD SMT encoding, restructured Lean constant-division
   lemmas, profile-wired SMT budgets), multi-core Rust search, constant
   lookup-table folding, real-cycle final selection, bidirectional

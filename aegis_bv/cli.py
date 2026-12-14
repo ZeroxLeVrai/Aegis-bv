@@ -508,10 +508,20 @@ def _compile_c_mode(args):
     except Exception:
         pass
     ll, n_lut = fold_constant_luts(ll)
+    from ll_ast import inline_pure_callees, fold_symbolic_loops
+    try:
+        ll, n_inl = inline_pure_callees(ll, verbose=False)
+    except Exception:
+        n_inl = 0
+    try:
+        ll, n_loop = fold_symbolic_loops(ll, verbose=False)
+    except Exception:
+        n_loop = 0
     from frontend import scan_ll_blocks
     blocks, skipped = scan_ll_blocks(ll)
     print(f"--compile-c : {len(blocks)} îlot(s) pur(s) "
-          f"({len(skipped)} ignoré(s), {n_lut} table(s) de constantes pliée(s))")
+          f"({len(skipped)} ignoré(s), {n_lut} table(s) pliée(s), "
+          f"{n_inl} appel(s) inliné(s), {n_loop} boucle(s) réduite(s))")
     if not blocks:
         return 4
     from pipeline import optimize
@@ -610,7 +620,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.5.0"
+        _ver = "0.5.1"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"

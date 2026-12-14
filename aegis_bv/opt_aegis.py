@@ -183,6 +183,17 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
         from pipeline import optimize as optimize_fn
     text, m2r = mem2reg_prepass(text)
     text, n_intr = _intrinsic_prepass(text)
+    n_inlined = n_loops = 0
+    try:
+        from ll_ast import inline_pure_callees as _ipc
+        text, n_inlined = _ipc(text, verbose=verbose)
+    except Exception:
+        n_inlined = 0
+    try:
+        from ll_ast import fold_symbolic_loops as _fsl
+        text, n_loops = _fsl(text, verbose=verbose)
+    except Exception:
+        n_loops = 0
     blocks, skipped = scan_ll_blocks(text)
     ast_extra = 0
     n_islands = 0
@@ -245,7 +256,8 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                       "skipped": skipped, "rows": rows, "verify": "FAIL",
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
-                      "diamonds": n_diamonds, "unrolled": n_unrolled}
+                      "diamonds": n_diamonds, "unrolled": n_unrolled,
+                      "inlined": n_inlined, "loops_sym": n_loops}
     mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
     if new_text != text:
         try:
@@ -266,14 +278,16 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
               f"({mem['cert']}), îlots={n_islands}, "
               f"drapeaux={n_flags_blocks}, mem2reg={m2r}, "
               f"intrinsèques={n_intr}, losanges={n_diamonds}, "
-              f"déroulés={n_unrolled}")
+              f"déroulés={n_unrolled}, inlinés={n_inlined}, "
+              f"boucles_sym={n_loops}")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
                       "ast_extra": ast_extra, "rewritten": rewritten,
                       "skipped": skipped, "rows": rows, "verify": verify,
                       "memory": mem,
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
-                      "diamonds": n_diamonds, "unrolled": n_unrolled}
+                      "diamonds": n_diamonds, "unrolled": n_unrolled,
+                      "inlined": n_inlined, "loops_sym": n_loops}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,

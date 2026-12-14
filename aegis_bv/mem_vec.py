@@ -37,10 +37,7 @@ _SCALAR_OP_RE = re.compile(
     r"^\s*(%[\w.$-]+)\s*=\s*(add|sub|xor) i32 (%[\w.$-]+), ((?:-?\d+|%[\w.$-]+))(.*)$")
 _STORE_RE = re.compile(r"^\s*store\b")
 
-_kernel_memo = {}
-
-
-def _find_def_align(func_lines, base):
+def _find_def_align(func_lines, base, min_align=16):
     """True si l'alignement 16 de `base` est PROUVABLE textuellement.
 
     Sources acceptées : définition `%base = ... align 16`, paramètre de
@@ -55,20 +52,50 @@ def _find_def_align(func_lines, base):
         m = pats[0].match(ln)
         if m:
             a = re.search(r"align (\d+)", m.group(1))
-            if a and int(a.group(1)) >= 16:
+            if a and int(a.group(1)) >= min_align:
                 return True
             continue
         if pats[1].search(ln) or pats[2].search(ln):
             a = re.search(r"align (\d+)", ln)
-            if a and int(a.group(1)) >= 16:
+            if a and int(a.group(1)) >= min_align:
                 return True
     return False
 
 
-def find_fusable_groups(text):
-    """Détecte les groupes fusionnables. Retourne une liste de groupes :
-    {func, start, end (indices de lignes), base, op, regs, second}.
-    Aucune mutation : purement analytique ; le rewrite est séparé."""
+_CFGS = (
+    {"elem": "i32", "lanes": 4, "align": 16},
+    {"elem": "i32", "lanes": 8, "align": 32},
+    {"elem": "i8", "lanes": 16, "align": 16},
+)
+
+
+def _cfg_res(elem):
+    """Regexes paramétrées par le type d'élément scalaire."""
+    g = r"(%[\w.$-]+)"
+    return {
+        "gep": re.compile(
+            r"^\s*" + g + r"\s*=\s*getelementptr inbounds "
+            + elem + r", ptr (%[\w.$-]+), i64 (\d+)\s*$"),
+        "load": re.compile(
+            r"^\s*" + g + r"\s*=\s*load " + elem
+            + r", ptr (%[\w.$-]+)(.*)$"),
+        "op": re.compile(
+            r"^\s*" + g + r"\s*=\s*(add|sub|xor) " + elem
+            + r" (%[\w.$-]+), ((?:-?\d+|%[\w.$-]+))(.*)$"),
+        "store": re.compile(
+            r"^\s*store " + elem + r" (%[\w.$-]+), ptr (%[\w.$-]+)(.*)$"),
+    }
+
+
+def _find_groups_cfg(text, cfg):
+    """Détecte les groupes pour UNE configuration (elem, lanes, align).
+
+    Retourne une liste de groupes {func, start, end, base, op, second,
+    elem, lanes, align}. Aucune mutation : purement analytique.
+    """
+    elem, lanes, align = cfg["elem"], cfg["lanes"], cfg["align"]
+    res = _cfg_res(elem)
+    offs_want = list(range(lanes))
     lines = text.splitlines()
     groups = []
     func_starts = [i for i, ln in enumerate(lines)
@@ -79,48 +106,49 @@ def find_fusable_groups(text):
         gep_of = {}
         gep_def = {}
         for i, ln in enumerate(body):
-            m = _GEP_RE.match(ln)
+            m = res["gep"].match(ln)
             if m:
                 gep_of[m.group(1)] = (m.group(2), int(m.group(3)))
                 gep_def.setdefault(m.group(1), i)
         loads_of = {}
         for i, ln in enumerate(body):
-            m = _LOAD_RE.match(ln)
+            m = res["load"].match(ln)
             if m and m.group(2) in gep_of:
                 loads_of[m.group(1)] = (m.group(2), i,
                                         gep_of[m.group(2)], m.group(3))
         taken = []  # spans (start, end) déjà revendiqués dans cette fonction
-        # candidats : 4 ops scalaires de même opcode, i32
+        # candidats : `lanes` ops scalaires de même opcode, même type
         ops_at = {}
         for i, ln in enumerate(body):
-            m = _SCALAR_OP_RE.match(ln)
+            m = res["op"].match(ln)
             if m:
                 ops_at.setdefault(m.group(2), []).append((i, m))
         for op, insts in ops_at.items():
-            if len(insts) < 4:
+            if len(insts) < lanes:
                 continue
-            for s in range(len(insts) - 3):
-                quad = insts[s:s + 4]
-                if quad[3][0] - quad[0][0] > 12:
+            for s in range(len(insts) - lanes + 1):
+                quad = insts[s:s + lanes]
+                if quad[lanes - 1][0] - quad[0][0] > 3 * lanes:
                     continue  # fenêtre contiguë
-                # voies : opérande 1 = 4 loads contigus (offsets 0..3, même base)
-                lanes = []
+                # voies : opérande 1 = `lanes` loads contigus (offsets
+                # 0..lanes-1, même base)
+                lane_list = []
                 ok = True
                 for _i, m in quad:
                     ld = loads_of.get(m.group(3))
                     if not ld:
                         ok = False
                         break
-                    lanes.append(ld)
+                    lane_list.append(ld)
                 if not ok:
                     continue
-                bases = {ld[2][0] for ld in lanes}
-                offs = [ld[2][1] for ld in lanes]
-                if len(bases) != 1 or offs != [0, 1, 2, 3]:
+                bases = {ld[2][0] for ld in lane_list}
+                offs = [ld[2][1] for ld in lane_list]
+                if len(bases) != 1 or offs != offs_want:
                     continue
-                base = lanes[0][2][0]
-                # second opérande : soit 4 loads contigus (autre base),
-                # soit une diffusion (même registre scalaire)
+                base = lane_list[0][2][0]
+                # second opérande : soit `lanes` loads contigus (autre
+                # base), soit une diffusion (même registre scalaire)
                 sec = [m.group(4) for _i, m in quad]
                 second = None
                 # diffusion : même opérande scalaire (registre SSA ou
@@ -140,24 +168,24 @@ def find_fusable_groups(text):
                         continue
                     sbases = {ld[2][0] for ld in slanes}
                     soffs = [ld[2][1] for ld in slanes]
-                    if len(sbases) != 1 or soffs != [0, 1, 2, 3]:
+                    if len(sbases) != 1 or soffs != offs_want:
                         continue
                     second = ("loads", slanes[0][2][0])
                 if second is None:
                     continue
-                lo = min([ld[1] for ld in lanes] + [quad[0][0]]
-                         + ([ld[1] for ld in slanes] if second[0] == "loads" else []))
-                hi = quad[3][0]
-                # stores des résultats aux offsets 0..3 en ordre, juste après
+                lo = min([ld[1] for ld in lane_list] + [quad[0][0]]
+                         + ([ld[1] for ld in slanes]
+                            if second[0] == "loads" else []))
+                hi = quad[lanes - 1][0]
+                # stores des résultats aux offsets 0..lanes-1 en ordre,
+                # juste après
                 st_idx = []
                 st_ptrs = set()
                 cur = hi + 1
                 for k, (_i, m) in enumerate(quad):
                     found = None
                     for j in range(cur, min(cur + 4, len(body))):
-                        sm = re.match(
-                            r"^\s*store i32 (%[\w.$-]+), ptr (%[\w.$-]+)(.*)$",
-                            body[j])
+                        sm = res["store"].match(body[j])
                         if sm and sm.group(1) == m.group(1) \
                                 and sm.group(2) in gep_of \
                                 and gep_of[sm.group(2)] == (base, k):
@@ -173,10 +201,10 @@ def find_fusable_groups(text):
                     continue
                 hi = st_idx[-1]
                 # span complet : UNIQUEMENT les GEP réellement référencés
-                # par les charges et stores du quadruplet courant (pas tous
+                # par les charges et stores du groupe courant (pas tous
                 # les GEP de la base dans toute la fonction — un second
                 # groupe sur la même base resterait sinon englouti).
-                used_ptrs = {ld[0] for ld in lanes} | st_ptrs
+                used_ptrs = {ld[0] for ld in lane_list} | st_ptrs
                 if second[0] == "loads":
                     used_ptrs |= {ld[0] for ld in slanes}
                 grp_geps = {gep_def[p] for p in used_ptrs if p in gep_def}
@@ -184,11 +212,12 @@ def find_fusable_groups(text):
                     continue
                 lo = min(lo, min(grp_geps))
                 # SPUR : chaque ligne du span doit appartenir au groupe
-                # (GEP du groupe, charges du groupe, ops quad, stores).
-                # Sinon : refus (on ne détruirait pas une instruction étrangère).
+                # (GEP du groupe, charges du groupe, ops, stores).
+                # Sinon : refus (on ne détruirait pas une instruction
+                # étrangère).
                 allowed = set(grp_geps)
-                allowed |= {ld[1] for ld in lanes}
-                allowed |= {quad[i][0] for i in range(4)}
+                allowed |= {ld[1] for ld in lane_list}
+                allowed |= {quad[i][0] for i in range(lanes)}
                 allowed |= set(st_idx)
                 if second[0] == "loads":
                     for v in sec:
@@ -197,12 +226,13 @@ def find_fusable_groups(text):
                             allowed.add(ld[1])
                             # GEP alimentant cette charge
                             for j, ln in enumerate(body):
-                                gm = _GEP_RE.match(ln)
+                                gm = res["gep"].match(ln)
                                 if gm and gm.group(1) == ld[0]:
                                     allowed.add(j)
                 if any(j not in allowed for j in range(lo, hi + 1)):
                     continue
-                # aucun store/call/volatile entre lo et hi (hors stores du groupe)
+                # aucun store/call/volatile entre lo et hi (hors stores
+                # du groupe)
                 alias = False
                 for j in range(lo, hi + 1):
                     ln = body[j]
@@ -216,8 +246,9 @@ def find_fusable_groups(text):
                 if alias:
                     continue
                 # alignement prouvable ?
-                loads_align16 = all("align 16" in (ld[3] or "") for ld in lanes)
-                if not (_find_def_align(body, base) or loads_align16):
+                loads_aligned = all(
+                    f"align {align}" in (ld[3] or "") for ld in lane_list)
+                if not (_find_def_align(body, base, align) or loads_aligned):
                     continue
                 # temporaires du groupe non utilisés hors du groupe —
                 # UNIQUEMENT les noms référencés par CE groupe (les GEP
@@ -226,7 +257,7 @@ def find_fusable_groups(text):
                 gnames = set()
                 for _i, m in quad:
                     gnames.add(m.group(1))
-                gnames |= {ld[0] for ld in lanes}
+                gnames |= {ld[0] for ld in lane_list}
                 gnames |= {p for p in used_ptrs if p in gep_def}
                 if second[0] == "loads":
                     gnames |= {ld[0] for ld in slanes}
@@ -236,7 +267,7 @@ def find_fusable_groups(text):
                         continue
                     for g in gnames:
                         # '%' n'est pas un caractère de mot : frontières
-                        # explicites plutôt que \b
+                        # explicites plutôt que \\b
                         if re.search(r"(?<![\w.$-])" + re.escape(g)
                                      + r"(?![\w.$-])", ln):
                             outside = True
@@ -257,96 +288,149 @@ def find_fusable_groups(text):
                     "func": lines[fs].strip()[:60],
                     "fline": fs, "start": fs + lo, "end": fs + hi,
                     "base": base, "op": op, "second": second,
+                    "elem": elem, "lanes": lanes, "align": align,
                 })
     return groups
 
 
-def _kernel_lean_code(op):
-    """Théorème Lean : équivalence par voie entre l'op scalaire i32 et le
-    noyau SWAR packé (miroir exact de ir_eval vadd32/vsub32/vxor128)."""
-    L = "0x7FFFFFFF7FFFFFFF7FFFFFFF7FFFFFFF"
-    H = "0x80000000800000008000000080000000"
-    M = "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
-    ONES = "0x00000001000000010000000100000001"
+def find_fusable_groups(text):
+    """Détecte les groupes fusionnables sur TOUTES les configurations
+    (<4 x i32> align 16, <8 x i32> align 32, <16 x i8> align 16).
+
+    Fusion gloutonne anti-chevauchement : le plus long span gagne à
+    start égal (un groupe <8 x i32> prime sur les <4 x i32> qu'il
+    contient). Retourne une liste de groupes ; aucune mutation.
+    """
+    all_groups = []
+    for cfg in _CFGS:
+        all_groups.extend(_find_groups_cfg(text, cfg))
+    all_groups.sort(key=lambda g: (g["start"], -(g["end"] - g["start"])))
+    picked = []
+    for g in all_groups:
+        if any(not (g["end"] < p["start"] or g["start"] > p["end"])
+               for p in picked):
+            continue
+        picked.append(g)
+    return picked
+
+
+def _kernel_lean_code(op, elem="i32", lanes=4):
+    """Théorème Lean : équivalence par voie entre l'op scalaire et le
+    noyau SWAR packé (miroir exact de ir_eval vadd32/vsub32/vxor128,
+    généralisé à toute largeur de voie et tout nombre de voies)."""
+    lb = int(elem[1:])
+    W = lb * lanes
+
+    def lane_hex(val):
+        return format(val, "X").zfill(lb // 4)
+
+    L = "0x" + lane_hex(2 ** (lb - 1) - 1) * lanes
+    H = "0x" + lane_hex(2 ** (lb - 1)) * lanes
+    M = "0x" + "F" * (W // 4)
+    ONES = "0x" + lane_hex(1) * lanes
+    anames = [f"a{k}" for k in range(lanes)]
+    bnames = [f"b{k}" for k in range(lanes)]
+
+    def fold(names):
+        s = f"{names[lanes - 1]} ++ {names[lanes - 2]}"
+        for k in range(lanes - 3, -1, -1):
+            s = f"({s}) ++ {names[k]}"
+        return s
+
     if op == "add":
-        s = (f"(((((A &&& ({L} : BitVec 128)) + (B &&& ({L} : BitVec 128))) "
-             f"&&& ({M} : BitVec 128)) ^^^ (A &&& ({H} : BitVec 128))) "
-             f"^^^ (B &&& ({H} : BitVec 128)))")
+        s = (f"(((((A &&& ({L} : BitVec {W})) + (B &&& ({L} : BitVec {W}))) "
+             f"&&& ({M} : BitVec {W})) ^^^ (A &&& ({H} : BitVec {W}))) "
+             f"^^^ (B &&& ({H} : BitVec {W})))")
     elif op == "sub":
-        nb = f"(B ^^^ ({M} : BitVec 128))"
-        inner = (f"(((((A &&& ({L} : BitVec 128)) + ({nb} &&& ({L} : BitVec 128))) "
-                 f"&&& ({M} : BitVec 128)) ^^^ (A &&& ({H} : BitVec 128))) "
-                 f"^^^ ({nb} &&& ({H} : BitVec 128)))")
-        s = (f"(((((inner &&& ({L} : BitVec 128)) + ({ONES} : BitVec 128)) "
-             f"&&& ({M} : BitVec 128)) ^^^ (inner &&& ({H} : BitVec 128))) "
-             f"^^^ ({ONES} &&& ({H} : BitVec 128)))").replace("inner", "(" + inner + ")")
+        nb = f"(B ^^^ ({M} : BitVec {W}))"
+        inner = (f"(((((A &&& ({L} : BitVec {W})) + ({nb} &&& ({L} : BitVec {W}))) "
+                 f"&&& ({M} : BitVec {W})) ^^^ (A &&& ({H} : BitVec {W}))) "
+                 f"^^^ ({nb} &&& ({H} : BitVec {W})))")
+        s = (f"(((((inner &&& ({L} : BitVec {W})) + ({ONES} : BitVec {W})) "
+             f"&&& ({M} : BitVec {W})) ^^^ (inner &&& ({H} : BitVec {W}))) "
+             f"^^^ ({ONES} &&& ({H} : BitVec {W})))").replace(
+            "inner", "(" + inner + ")")
     else:  # xor : voies triviales
         s = "(A ^^^ B)"
     lane_sym = {"add": "+", "sub": "-", "xor": "^^^"}[op]
-    lanes = []
-    for k in range(4):
+    tname = ("memvec_" + op if elem == "i32" and lanes == 4
+             else f"memvec_v{lanes}i{lb}_{op}")
+    lanes_txt = []
+    for k in range(lanes):
         a = "a0" if k == 0 else f"a{k}"
         b = "b0" if k == 0 else f"b{k}"
         conj = "∧" if k else ""
-        lanes.append(f"  {conj} BitVec.extractLsb' {32 * k} 32 S = {a} {lane_sym} {b}")
-    body = "\n".join(lanes)
-    return f"""theorem memvec_{op} (a0 a1 a2 a3 b0 b1 b2 b3 : BitVec 32) :
-    let A : BitVec 128 := ((a3 ++ a2) ++ a1) ++ a0
-    let B : BitVec 128 := ((b3 ++ b2) ++ b1) ++ b0
-    let S : BitVec 128 := {s}
+        lanes_txt.append(
+            f"  {conj} BitVec.extractLsb' {lb * k} {lb} S = {a} {lane_sym} {b}")
+    body = "\n".join(lanes_txt)
+    return f"""theorem {tname} ({' '.join(anames)} {' '.join(bnames)} : BitVec {lb}) :
+    let A : BitVec {W} := {fold(anames)}
+    let B : BitVec {W} := {fold(bnames)}
+    let S : BitVec {W} := {s}
 {body} := by
   bv_decide
 
-#print axioms memvec_{op}
+#print axioms {tname}
 """
 
 
-def certify_kernel(op, timeout=180):
-    """Prouve (Lean 4 bv_decide) le noyau vectoriel de `op` une seule fois.
+_cert_memo = {}
+
+
+def certify_kernel(op, elem="i32", lanes=4, timeout=180):
+    """Prouve (Lean 4 bv_decide) le noyau vectoriel une seule fois.
 
     Retourne True seulement si bv_decide clôt TOUTES les voies. Aucun
-    repli silencieux : sans Lean ou sans preuve → False (refus de fusion).
+    repli silencieux : sans Lean ou sans preuve → False (refus de
+    fusion).
     """
-    if op in _kernel_memo:
-        return _kernel_memo[op]
+    key = (op, elem, lanes)
+    if key in _cert_memo:
+        return _cert_memo[key]
     try:
         from lean_judge import LEAN_HEADER, run_lean
-        code = LEAN_HEADER + "\n" + _kernel_lean_code(op)
+        code = LEAN_HEADER + "\n" + _kernel_lean_code(op, elem, lanes)
         d = os.path.join(tempfile.gettempdir(), "aegis_memvec")
         os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, f"kernel_{op}.lean")
+        if elem == "i32" and lanes == 4:
+            name = f"kernel_{op}.lean"
+        else:
+            name = f"kernel_{op}_{elem}{lanes}.lean"
+        path = os.path.join(d, name)
         st, info, _dt = run_lean(code, path, 8, keep=True, timeout=timeout)
         ok = (st == "OK")
     except Exception:
         ok = False
-    _kernel_memo[op] = ok
+    _cert_memo[key] = ok
     return ok
 
 
 def _render_group(group, fresh):
     """Émet le remplacement LLVM vectoriel du groupe (lignes).
 
-    V24.1 — SSA : les deux `load <4 x i32>` (base %a et seconde base %b)
+    V24.1 — SSA : les deux `load <N x T>` (base %a et seconde base %b)
     reçoivent des noms STRICTEMENT distincts (%{fresh}va / %{fresh}vb) ;
     l'ancien nommage réutilisait %{fresh}vptr pour les deux charges,
     invalide en LLVM SSA (défini deux fois)."""
     base, op = group["base"], group["op"]
+    elem, lanes, align = group["elem"], group["lanes"], group["align"]
+    vty = f"<{lanes} x {elem}>"
     out = []
-    out.append(f"  %{fresh}va = load <4 x i32>, ptr {base}, align 16")
+    out.append(f"  %{fresh}va = load {vty}, ptr {base}, align {align}")
     if group["second"][0] == "splat":
         val = group["second"][1]
         fv = fresh
-        out.append(f"  %{fv}s0 = insertelement <4 x i32> poison, i32 {val}, i32 0")
-        out.append(f"  %{fv}vs = shufflevector <4 x i32> %{fv}s0, "
-                   f"<4 x i32> poison, <4 x i32> zeroinitializer")
+        out.append(f"  %{fv}s0 = insertelement {vty} poison, {elem} {val}, i32 0")
+        out.append(f"  %{fv}vs = shufflevector {vty} %{fv}s0, "
+                   f"{vty} poison, {vty} zeroinitializer")
         rhs = f"%{fv}vs"
     else:
         qb = group["second"][1]
         fq = fresh
-        out.append(f"  %{fq}vb = load <4 x i32>, ptr {qb}, align 16")
+        out.append(f"  %{fq}vb = load {vty}, ptr {qb}, align {align}")
         rhs = f"%{fq}vb"
-    out.append(f"  %{fresh}vr = {op} <4 x i32> %{fresh}va, {rhs}")
-    out.append(f"  store <4 x i32> %{fresh}vr, ptr {base}, align 16")
+    out.append(f"  %{fresh}vr = {op} {vty} %{fresh}va, {rhs}")
+    out.append(f"  store {vty} %{fresh}vr, ptr {base}, align {align}")
     return out
 
 
@@ -366,7 +450,7 @@ def vectorize_mem(text, certify=True, verbose=False):
     fused = []
     n = 0
     for g in groups:
-        if certify and not certify_kernel(g["op"]):
+        if certify and not certify_kernel(g["op"], g["elem"], g["lanes"]):
             if verbose:
                 print(f"    mem_vec : noyau {g['op']} non certifié → refus")
             continue

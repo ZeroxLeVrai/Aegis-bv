@@ -17,7 +17,8 @@ SIMD_ALLOWED = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
                 "vextract32", "vinsert32", "vperm32",
                 "vsaddsat32", "vssubsat32",
                 "vadd8", "vsub8", "vadd16", "vsub16",
-                "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
+                "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16",
+                "vhadd32", "vhxor32", "vselect32")
 # 0.4.8 : ops 8/16 → intrinsics natifs (table op → clé de _intrinsics).
 _SIMD816_KEY = {"vadd8": "add8", "vsub8": "sub8",
                 "vadd16": "add16", "vsub16": "sub16",
@@ -132,6 +133,77 @@ def _extract_scalar(width, name, lane):
         return f"_mm256_extract_epi32({name}, {lane})"
     return (f"_mm_extract_epi32(_mm512_extracti32x4_epi32({name}, "
             f"{lane >> 2}), {lane & 3})")
+
+
+def _horiz_fold_lines(width, a, b, op, v, I, lang):
+    """Réduction horizontale (vhadd32/vhxor32) : fold scalaire des voies
+    extraites, puis insertion du résultat dans la voie 0 (voies hautes à
+    zéro). C : accumulateur uint32_t (wrapping défini) ; Rust : i32
+    wrapping_add. 512 : insertion via _mm512_mask_blend_epi32 (mask 1)."""
+    lanes = width // 32
+    lines = []
+    if lang == "c":
+        ty = "uint32_t" if op == "vhadd32" else "int32_t"
+        e0 = _extract_scalar(width, a, 0)
+        e1 = _extract_scalar(width, b, 0)
+        if op == "vhadd32":
+            init = f"(uint32_t){e0} + (uint32_t){e1}"
+        else:
+            init = f"{e0} ^ {e1}"
+        lines.append(f"    {ty} h = {init};")
+        for k in range(1, lanes):
+            ea = _extract_scalar(width, a, k)
+            eb = _extract_scalar(width, b, k)
+            if op == "vhadd32":
+                lines.append(f"    h += (uint32_t){ea} + (uint32_t){eb};")
+            else:
+                lines.append(f"    h ^= {ea} ^ {eb};")
+        hcast = "(int)h"
+        if width == 128:
+            ins = f"_mm_cvtsi32_si128({hcast})"
+        elif width == 256:
+            ins = f"_mm256_insert_epi32({I['zero']}(), {hcast}, 0)"
+        else:
+            ins = (f"_mm512_mask_blend_epi32(1, {I['zero']}(), "
+                   f"{I['set1']}({hcast}))")
+        lines.append(f"    {I['ty']} {v} = {ins};")
+    else:
+        if op == "vhadd32":
+            init = (f"{_extract_scalar(width, a, 0)}"
+                    f".wrapping_add({_extract_scalar(width, b, 0)})")
+        else:
+            init = f"{_extract_scalar(width, a, 0)} ^ {_extract_scalar(width, b, 0)}"
+        lines.append(f"    let mut h: i32 = {init};")
+        for k in range(1, lanes):
+            ea = _extract_scalar(width, a, k)
+            eb = _extract_scalar(width, b, k)
+            if op == "vhadd32":
+                lines.append(
+                    f"    h = h.wrapping_add({ea}).wrapping_add({eb});")
+            else:
+                lines.append(f"    h ^= {ea} ^ {eb};")
+        if width == 128:
+            ins = "_mm_cvtsi32_si128(h)"
+        elif width == 256:
+            ins = "_mm256_insert_epi32::<0>(_mm256_setzero_si256(), h)"
+        else:
+            ins = (f"_mm512_mask_blend_epi32(1, {I['zero']}(), "
+                   f"{I['set1']}(h))")
+        lines.append(f"    let {v} = {ins};")
+    return lines
+
+
+def _select32_expr(width, a, b, c):
+    """Sélection par voie selon le bit 31 de chaque voie 32.
+
+    blendv est BYTE-granulaire : le masque doit d'abord propager le bit
+    31 de chaque voie sur ses 4 octets (_mm*_srai_epi32(c, 31)) ; 512
+    utilise _mm512_movepi32_mask (bit 31 par dword, exact)."""
+    if width == 128:
+        return f"_mm_blendv_epi8({a}, {b}, _mm_srai_epi32({c}, 31))"
+    if width == 256:
+        return f"_mm256_blendv_epi8({a}, {b}, _mm256_srai_epi32({c}, 31))"
+    return f"_mm512_mask_blend_epi32(_mm512_movepi32_mask({c}), {a}, {b})"
 
 
 def _perm_indices(mask, lanes):
@@ -268,6 +340,11 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
                         f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
         elif op in _SIMD816_KEY:
             body.append(f"    {I['ty']} {v} = {I[_SIMD816_KEY[op]]}({a}, {b});")
+        elif op in ("vhadd32", "vhxor32"):
+            body += _horiz_fold_lines(width, a, b, op, v, I, "c")
+        elif op == "vselect32":
+            body.append(f"    {I['ty']} {v} = "
+                        f"{_select32_expr(width, a, b, names[r3])};")
         elif op == "vextract32":
             lane = int(inst[4]) & (width // 32 - 1)
             body.append(f"    {I['ty']} {v} = {I['and']}("
@@ -321,7 +398,8 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
 # (registre d'entrée ou temporaire) ⇒ pas de variante NEON, chemin x86 seul.
 _NEON_OK = {"vadd32", "vsub32", "vxor128", "vshl32", "vpcmpgtb", "vpshufb",
             "vadd8", "vsub8", "vadd16", "vsub16",
-            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"}
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16",
+            "vhadd32", "vhxor32", "vselect32"}
 # 0.4.8 : ops 8/16 NEON — (type scalaire, intrinsic enveloppé/saturant).
 _NEON_816 = {"vadd8": ("s8", "vaddq_s8", None),
              "vsub8": ("s8", "vsubq_s8", None),
@@ -369,7 +447,7 @@ def _neon_body(prog, consts, n_inputs, inames):
         body.append(_neon_const(128, k, c))
         names.append(f"c{k}")
     for k, inst in enumerate(prog):
-        op, r1, r2 = inst[0], inst[1], inst[2]
+        op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
         a, b = names[r1], names[r2]
         v = f"t{k}"
         if op == "vadd32":
@@ -394,6 +472,20 @@ def _neon_body(prog, consts, n_inputs, inames):
             body.append(f"    let {v} = vreinterpretq_s32_u8(vqtbl1q_u8("
                         f"vreinterpretq_u8_s32({a}), "
                         f"vreinterpretq_u8_s32({names[r2]})));")
+        elif op == "vselect32":
+            body.append(f"    let {v} = vbslq_s32("
+                        f"vshrq_n_s32({names[r3]}, 31), {b}, {a});")
+        elif op in ("vhadd32", "vhxor32"):
+            if op == "vhadd32":
+                fold = (f"vaddvq_s32(vaddq_s32({a}, {b}))")
+            else:
+                fold = (f"vgetq_lane_s32(veorq_s32({a}, {b}), 0)"
+                        f" ^ vgetq_lane_s32(veorq_s32({a}, {b}), 1)"
+                        f" ^ vgetq_lane_s32(veorq_s32({a}, {b}), 2)"
+                        f" ^ vgetq_lane_s32(veorq_s32({a}, {b}), 3)")
+            body.append(f"    let h: i32 = {fold};")
+            body.append(f"    let {v} = vcombine_s32("
+                        f"vset_lane_s32(h, vdup_n_s32(0)), vdup_n_s32(0));")
         names.append(v)
     body.append(f"    {names[-1]}")
     return body
@@ -445,6 +537,11 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
                         f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
         elif op in _SIMD816_KEY:
             body.append(f"    let {v} = {I[_SIMD816_KEY[op]]}({a}, {b});")
+        elif op in ("vhadd32", "vhxor32"):
+            body += _horiz_fold_lines(width, a, b, op, v, I, "rust")
+        elif op == "vselect32":
+            body.append(f"    let {v} = "
+                        f"{_select32_expr(width, a, b, names[r3])};")
         elif op == "vextract32":
             lane = int(inst[4]) & (width // 32 - 1)
             body.append(f"    let {v} = {I['and']}("
@@ -487,7 +584,8 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     feats = ",".join(I["feature"].split(","))
     if any(p[0] == "vpshufb" for p in prog) and "ssse3" not in feats:
         feats = f"{feats},ssse3" if feats else "ssse3"
-    if any(p[0] in ("vextract32", "vinsert32") for p in prog) \
+    if any(p[0] in ("vextract32", "vinsert32", "vhadd32", "vhxor32",
+                    "vselect32") for p in prog) \
             and "sse4.1" not in feats:
         feats = f"{feats},sse4.1" if feats else "sse4.1"
     if neon:

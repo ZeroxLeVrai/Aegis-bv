@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.0`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.1`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.0 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.1 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -150,7 +150,13 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.0 (actuelle) : correctifs issus du banc réel (métriques llvm-mca sur
+- 0.5.1 (actuelle) : inlining inter-procédural des fonctions pures, SROA
+  des `alloca` scalaires non échappés, réduction O(1) des boucles à
+  compteur symbolique (accumulation linéaire, popcount de Kernighan en
+  SWAR pur) sous certificats Lean 4, SLP large (`<8 x i32>` / `<16 x i8>`),
+  réductions horizontales et masques par voie (`vhadd32`/`vhxor32`/
+  `vselect32` sur 128/256/512 bits).
+- 0.5.0 : correctifs issus du banc réel (métriques llvm-mca sur
   assembleur natif, encodage SMT SIMD fail-soft, lemmes Lean de division
   par constante restructurés, budgets SMT câblés au profil), recherche
   Rust multi-cœur, pliage des tables de constantes, sélection finale par

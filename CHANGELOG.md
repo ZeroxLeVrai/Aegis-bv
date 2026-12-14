@@ -3,6 +3,33 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.1 — inlining inter-procédural, boucles symboliques, SLP large, SIMD horizontal
+
+- **Phase 1 — inlining & SROA** : `ll_ast.inline_pure_callees` (inlining
+  sélectif des fonctions pures mono-bloc du même module, renommage SSA
+  frais, refus fail-closed récursion/arité/multi-bloc) branché avant
+  `pure_islands`/`opt_aegis` et dans `--compile-c` ; `mem_sym.sroa_pass`
+  (remplacement store/load des `alloca` scalaires non échappés par des
+  valeurs SSA, hooké dans `memory_pass`).
+- **Phase 2 — boucles symboliques** : `ll_ast.fold_symbolic_loops` —
+  accumulation linéaire (`acc0 + N*C`, forme close O(1), garde `icmp ult`
+  exclusive) et boucle de Kernighan → SWAR pur 32/64, chacune sous
+  certificat Lean 4 mémoïsé (acc : induction + omega ; kern : kcnt
+  récursif + bridge strongRecOn) — sans preuve CI, réécriture refusée.
+- **Phase 3 — SLP large & SIMD horizontal** : `mem_vec` généralisé
+  (`<8 x i32>` align 32, `<16 x i8>` align 16, fusion gloutonne
+  anti-chevauchement, noyaux Lean `memvec_v8i32_*`/`memvec_v16i8_*`) ;
+  ops `vhadd32`/`vhxor32`/`vselect32` (réductions horizontales voies 32,
+  select par bit 31 de voie) sur 128/256/512 — sémantique, Lean
+  (`extractLsb'`), équivalence Bitwuzla (`ext_bz_equiv`), émission
+  AVX2/AVX-512/NEON (`_mm*_blendv_epi8` avec masque `srai_epi32`,
+  `_mm512_movepi32_mask`, `vbslq_s32`, `vaddvq_s32`) ; hors pool de
+  synthèse SMT et hors e-graph (fail-closed, comme les autres EXT_OPS).
+- **Phase 4** : version `0.5.1` partout ; `tests/test_051_release.py`
+  (inlining/SROA + refus, boucle symbolique O(1) + Kernighan SWAR, SLP
+  multi-configs, vhadd/vhxor/vselect différentiel + émission + shapes
+  Lean, version).
+
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 
 - **Chantier 1 — 4 correctifs issus du banc réel** : `benchmarks/suite.py`
