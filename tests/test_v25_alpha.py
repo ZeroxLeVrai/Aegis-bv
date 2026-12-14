@@ -424,6 +424,41 @@ class TestConstDivSynth(unittest.TestCase):
         status, info, _dt = certify("v25_div3", targ, cand, 1, width=64)
         self.assertEqual(status, "OK", msg=f"Lean : {str(info)[:600]}")
 
+    @unittest.skipUnless(HAVE_LEAN, "lean absent (PATH)")
+    def test_div_suite8_lean_nat_split(self):
+        """Couverture constdiv : les 8 diviseurs du banc
+        (benchmarks/suite.py, div_0..div_7) doivent être PROUVÉS par le
+        chemin nat/split (transfert toNat + omega). Le repli bv_decide
+        (SAT 2w bits) est volontairement exclu : trop lent en CI, et un
+        échec nat/split signale exactement la décomposition à corriger.
+        Message d'assertion = sortie Lean par mode (diagnostic direct)."""
+        from lean_judge import build_lean, run_lean
+        for k, d in enumerate([3, 5, 7, 9, 10, 11, 13, 17]):
+            w = 64 if k < 4 else 32
+            op = "udiv" if k % 2 == 0 else "urem"
+            spec = [(op, 0, 1, 0, 0)]
+            with self.subTest(div=d, op=op, width=w):
+                res = const_div.synthesize(spec, [d], 1, width=w)
+                self.assertIsNotNone(res,
+                                     f"pas de candidat pour {op} {d} w={w}")
+                prog, csts, _cost = res
+                targ = prog_to_lean(spec, [d], 1, None, w)
+                cand = prog_to_lean(prog, csts, 1, None, w)
+                nfacts = const_div.lean_nat_facts(spec, [d], 1, w)
+                msgs = []
+                ok = False
+                for mode in ("nat", "split"):
+                    code = build_lean(f"v25_div8_{k}", targ, cand, 1,
+                                      width=w, nat_facts=nfacts,
+                                      nat_mode=mode)
+                    st, info, _dt = run_lean(
+                        code, f"aegis_v25_div8_{k}.lean", 1, timeout=120)
+                    msgs.append(f"{mode}={st} : {str(info)[:500]}")
+                    if st == "OK":
+                        ok = True
+                        break
+                self.assertTrue(ok, " || ".join(msgs))
+
     @unittest.skipUnless(HAVE_BW, "bitwuzla absent (PATH)")
     def test_div7_bitwuzla_unsat(self):
         import smt_synth
@@ -726,6 +761,7 @@ class TestPlaygroundApi(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def _post(self, payload, timeout=120):
         import urllib.request
@@ -802,10 +838,12 @@ class TestVersionAndLocales(unittest.TestCase):
             self.assertIn('version = "0.5.1"', f.read())
 
     def test_new_locale_keys_present(self):
-        en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
-                            encoding="utf-8"))
-        fr = json.load(open(os.path.join(ROOT, "locales/fr/strings.json"),
-                            encoding="utf-8"))
+        with open(os.path.join(ROOT, "aegis_bv", "locales/en/strings.json"),
+                  encoding="utf-8") as _f_en:
+            en = json.load(_f_en)
+        with open(os.path.join(ROOT, "aegis_bv", "locales/fr/strings.json"),
+                  encoding="utf-8") as _f_fr:
+            fr = json.load(_f_fr)
         for key in ("cli.bench_none", "cli.bench_before", "cli.bench_after",
                     "cli.bench_gain", "cli.flag_bench_vs_llvm",
                     "cargo.certified", "cargo.building"):

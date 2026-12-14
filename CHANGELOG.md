@@ -40,6 +40,18 @@ Historique des versions. La version courante est documentée dans
   `README.md`, `README.fr.md` et le template de bug ; suite
   `tests/test_051_release.py` (inlining, SROA, boucles symboliques, SLP
   large, réductions/masques — différentiel + émission + garde Lean).
+- **Correctifs CI (post-livraison)** : certificat Lean `linear_acc_*`
+  réécrit en récurrence `Nat` + transfert `toNat` + `omega` (injectivité
+  via `BitVec.eq_of_toNat_eq` — `BitVec.mk` n'existe pas dans le cœur
+  Lean 4.28, où `BitVec w` est un synonyme de `Fin (2^w)`) ; serveur Lean
+  (`lean_server.py`) : `wait` + fermeture des pipes au shutdown
+  (ResourceWarning) ; `locales/` déplacé sous `aegis_bv/locales/`
+  (embarqué dans le wheel via `package-data`, recherche package → dépôt →
+  cache → téléchargement) ; compilation des kernels Rust en CI
+  (`engine.rs` + fragments `include!`-és, kernels autonomes) ; test
+  paramétré constdiv sur les 8 diviseurs du banc (chemins nat/split) ;
+  ligne `[TCB] pipeline` enrichie du coût et du gain (`cost=N
+  (spec=M, gain=…)`).
 
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 

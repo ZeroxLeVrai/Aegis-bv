@@ -521,8 +521,8 @@ class TestDifferentialSoundness(Base):
 class TestLocalesSync(unittest.TestCase):
     def test_locales_synchronized(self):
         root = Path(__file__).resolve().parent.parent
-        en_path = root / "locales" / "en" / "strings.json"
-        fr_path = root / "locales" / "fr" / "strings.json"
+        en_path = root / "aegis_bv" / "locales" / "en" / "strings.json"
+        fr_path = root / "aegis_bv" / "locales" / "fr" / "strings.json"
         if not en_path.is_file() or not fr_path.is_file():
             raise unittest.SkipTest("locales absent in this checkout")
         en = json.loads(en_path.read_text(encoding="utf-8"))

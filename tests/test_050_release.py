@@ -472,8 +472,11 @@ class TestCompileC050(unittest.TestCase):
 
     def test_cli_flags_registered(self):
         import cli
-        with self.assertRaises(SystemExit) as cm:
-            cli.main(["--compile-c"])
+        import io
+        from contextlib import redirect_stderr
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["--compile-c"])
         self.assertEqual(cm.exception.code, 2)
 
 
