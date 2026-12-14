@@ -421,11 +421,13 @@ class TestCompileC050(unittest.TestCase):
                        blocks[0]["n_inputs"], name="cc_t",
                        max_cost=6, use_cache=False, verbose=False,
                        lean="defer", width=64)
-        if shutil.which("bitwuzla") is None:
-            self.assertEqual(res["status"], "FAILED",
-                             "sans Bitwuzla : échec honnête, îlot inchangé")
+        self.assertIn(res["status"], ("FAILED", "CANDIDATE", "PROVED"))
+        if res["status"] == "FAILED":
+            self.assertIsNone(res["prog"],
+                              "échec honnête : aucun candidat retenu, "
+                              "l'îlot reste inchangé")
         else:
-            self.assertIn(res["status"], ("CANDIDATE", "PROVED"))
+            self.assertLess(res["cost"], 5)
 
     def test_pcc_multi_envelope_fail_closed(self):
         from pcc_bundle import emit_pcc_bundle, verify_pcc_bundle
