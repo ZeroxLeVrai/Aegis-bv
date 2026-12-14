@@ -257,22 +257,22 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # 0.5.1 — fermeture SANS ponts `try rw` : les réécritures du
-                # but (hQ/hsp + Nat.add_mul_mod_self_*) construisaient des
-                # termes de preuve trop profonds pour le kernel Lean
-                # (« kernel deep recursion », banc div_1/3/5/7, diag CI).
-                # omega consomme les haves comme hypothèses linéaires (les
-                # moduli sont des littéraux décimaux) et ferme le but seul.
+                # 0.5.1 — schéma calé sur le but post-simp RÉEL (diag CI
+                # trace_state) : le candidat urem donne
+                # `(x + (f % W / 2^s * (W-d)) % W) % W = x % d` où
+                # f = x*M/W — le produit est ENVELOPPÉ d'un `% W` (congruence
+                # toNat_mul), les ponts hsp/add_mul_mod de 0.4.9 ne matchaient
+                # JAMAIS et l'omega final sur le but entier produisait un
+                # terme trop profond pour le kernel. Fermeture : hst0 (strip
+                # auto, f % W → f), rw hQ (f / 2^s → x/d), puis omega sur le
+                # résiduel linéaire petit avec hdm (x = d*q + r).
                 euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
                        f" = {var}.toNat")
-                hsplit = (f"{var}.toNat + ({var}.toNat / {d})"
-                          f" * {W - d} = {var}.toNat % {d}"
-                          f" + ({var}.toNat / {d}) * {W}")
                 line = "\n".join([
                     f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                     f" := by omega",
+                    f"try rw [hQ{d}]",
                     f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
-                    f"have hsp{d} : {hsplit} := by omega",
                     "try omega",
                 ])
             else:
