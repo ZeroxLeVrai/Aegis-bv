@@ -109,7 +109,9 @@ class TestConstDivLean049(unittest.TestCase):
                 cand = ir_mod.prog_to_lean(prog, csts, 1, None, w)
                 code = build_lean(f"div049_{k}", targ, cand, 1, width=w,
                                   nat_facts=nfacts)
-                self.assertNotIn("sorry", code)
+                code_nc = "\n".join(ln for ln in code.splitlines()
+                                    if not ln.strip().startswith("--"))
+                self.assertNotIn("sorry", code_nc)
                 status, info, _dt = run_lean(
                     code, f"div049_{k}.lean", 1, timeout=120)
                 self.assertEqual(status, "OK",
