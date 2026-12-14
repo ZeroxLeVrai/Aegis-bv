@@ -2458,22 +2458,41 @@ _LEAN_LOOP_MEMO = {}
 
 def _linear_acc_lean_code(width):
     """Certificat Lean 4 de l'accumulation linéaire : linacc N acc0 C =
-    acc0 + N*C (induction sur N, arithmétique modulaire BitVec)."""
+    acc0 + N*C (récurrence sur N, transfert toNat + omega — cœur Lean
+    seul, compile avec ou sans header BVDecide)."""
     return f"""def linacc (N : Nat) (acc C : BitVec {width}) : BitVec {width} :=
   match N with
   | 0 => acc
   | n + 1 => linacc n (acc + C) C
 
-theorem linear_acc_{width} (N : Nat) (acc0 C : BitVec {width}) :
-    linacc N acc0 C = acc0 + (BitVec.ofNat {width} N * C) := by
-  induction N with
-  | zero => simp [linacc]
+theorem linacc_zero (acc C : BitVec {width}) : linacc 0 acc C = acc := rfl
+
+theorem linacc_succ (n : Nat) (acc C : BitVec {width}) :
+    linacc (n + 1) acc C = linacc n (acc + C) C := rfl
+
+theorem linacc_bv_eq_of_toNat {{x y : BitVec {width}}}
+    (h : x.toNat = y.toNat) : x = y := by
+  cases x
+  cases y
+  exact congrArg BitVec.mk h
+
+theorem linacc_toNat (N : Nat) (acc C : BitVec {width}) :
+    (linacc N acc C).toNat = (acc.toNat + N * C.toNat) % 2^{width} := by
+  induction N generalizing acc with
+  | zero =>
+    have hlt : acc.toNat < 2^{width} := acc.isLt
+    rw [linacc_zero, Nat.zero_mul, Nat.add_zero]
+    omega
   | succ n ih =>
-    have h1 : BitVec.ofNat {width} (n + 1) = BitVec.ofNat {width} n + 1 :=
-      BitVec.ofNat_succ n
-    simp only [linacc, ih]
-    rw [h1, add_mul, add_assoc, add_comm C (BitVec.ofNat {width} n * C),
-      mul_one]
+    rw [linacc_succ, ih (acc + C), BitVec.toNat_add, Nat.add_mul,
+      Nat.one_mul]
+    omega
+
+theorem linear_acc_{width} (N : Nat) (acc0 C : BitVec {width}) :
+    linacc N acc0 C = acc0 + (BitVec.ofNat {width} (N * C.toNat)) := by
+  apply linacc_bv_eq_of_toNat
+  rw [linacc_toNat, BitVec.toNat_add, BitVec.toNat_ofNat]
+  omega
 
 #print axioms linear_acc_{width}
 """
