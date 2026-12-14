@@ -75,6 +75,7 @@ import Std.Tactic.BVDecide
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 4096
 set_option linter.unusedVariables false
+set_option linter.unusedSimpArgs false
 """
 
 # V24 : config bv_decide RENFORCÉE (escalade uniquement). Preuve standard

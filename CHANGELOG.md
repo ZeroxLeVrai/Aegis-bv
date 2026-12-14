@@ -52,6 +52,25 @@ Historique des versions. La version courante est documentée dans
   paramétré constdiv sur les 8 diviseurs du banc (chemins nat/split) ;
   ligne `[TCB] pipeline` enrichie du coût et du gain (`cost=N
   (spec=M, gain=…)`).
+- **Correctif constdiv « kernel deep recursion » (P0 audit)** : le
+  transfert `toNat` du juge Lean reposait sur une chaîne `simp only` dont
+  le terme de preuve dépassait la profondeur du KERNEL sur les candidats
+  mulhu imbriqués (div_1/2/3/5/7, erreurs `(kernel) deep recursion
+  detected` que `try` n'attrape pas — erreur kernel, pas tactique) ;
+  diagnostic par sondes CI (trace_state du but post-simp, théorème
+  standalone reproduisant l'échec). Le chemin constdiv (faits présents)
+  bascule sur un endgame sans `simp` : `show` sur corps zeta-expansé
+  (defs + `let` consommés par defeq), transfert par `rw` lemma-par-lemma
+  (3 passages `try`-protégés), normalisation des littéraux `v % 2^w` /
+  `2^s` par `have … := by rfl`, strips + faits constdiv externalisés en
+  théorèmes auxiliaires dans les DEUX modes (nat et split), purge
+  `try clear` du contexte gras avant le `omega` final (contexte minimal
+  `{hlt, hdm}`, forme validée par sonde CI). Aucun axiome ajouté, aucun
+  `sorry` — `#print axioms` inchangé (liste blanche stricte) ;
+  `linter.unusedSimpArgs false` dans le préambule Lean (bruit de linter
+  uniquement, ne masque aucune erreur) ; compilation CI de TOUS les
+  kernels Rust (`engine_word.rs`, `kb_ext.rs` ajoutés à la boucle
+  `rustc`).
 
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 
