@@ -1,4 +1,4 @@
-"""Tests 0.4.7 — preuves polymorphes universelles, Constant-Time certifié,
+"""Tests 0.4.8 — preuves polymorphes universelles, Constant-Time certifié,
 Proof-Carrying Code.
 
 1. Polymorphe ∀ (w : Nat) : modes bit-à-bit (commutativité — preuve Lean en
@@ -87,9 +87,9 @@ def _eval_ir(prog, consts, n_inputs, vals):
 
 class TestVersion047(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.4.7")
+        self.assertEqual(aegis_bv.__version__, "0.4.8")
         with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
-            self.assertIn('version = "0.4.7"', f.read())
+            self.assertIn('version = "0.4.8"', f.read())
 
 
 class TestPolymorphic(unittest.TestCase):
@@ -297,7 +297,7 @@ class TestConstantTime(unittest.TestCase):
             self.assertEqual(_eval_ir(prog2, consts2, 2, {0: x, 1: y}), spec)
 
     def test_force_branchless_general_prefix(self):
-        """Préfixe non vide + milieu lisant l'icmp (0.4.7 : réécriture
+        """Préfixe non vide + milieu lisant l'icmp (0.4.8 : réécriture
         généralisée, renumérotation des temporaires)."""
         prog = [("icmpult", 0, 1, 0, 0), ("xor", 2, 0, 0, 0),
                 ("select", 2, 3, 1, 0)]
@@ -443,7 +443,7 @@ class TestPccBundle(unittest.TestCase):
         try:
             bundle = self._emit(p)
             self.assertEqual(bundle["format"], "aegis-pcc")
-            self.assertEqual(bundle["aegis_version"], "0.4.7")
+            self.assertEqual(bundle["aegis_version"], "0.4.8")
             payload = bundle["payload"]
             self.assertEqual(payload["theorem"]["names"], ["t047pcc_eq"])
             self.assertEqual(payload["ct"]["status"], "OK")

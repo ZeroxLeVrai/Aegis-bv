@@ -474,6 +474,15 @@ def parse_ll(text):
     if len(_LL_DEFINE_RE.findall(text)) != 1:
         raise ValueError("le frontend LLVM exige exactement une fonction "
                          "define i64 @ ... (ou utiliser --scan-file)")
+    # 0.4.8 — intrinsèques LLVM standards i64 abaissés en IR pur AVANT le
+    # garde _LL_FORBIDDEN (call → linéaire). Rien d'abaissable → texte
+    # inchangé ; un appel non supporté reste tel quel et sera refusé
+    # ci-dessous (fail-closed).
+    try:
+        from ll_ast import lower_llvm_intrinsics
+        text = lower_llvm_intrinsics(text)
+    except Exception:
+        pass
     for bad in _LL_FORBIDDEN:
         if bad in text:
             raise ValueError(f"construction LLVM non supportée : {bad!r} "
@@ -719,9 +728,19 @@ def parse_ll(text):
                     if not keep[r - n_base]:
                         keep[r - n_base] = True
                         changed = True
-    kept = [inst for inst, k in zip(prog, keep) if k]
+    kept_idx = [i for i, k in enumerate(keep) if k]
+    kept = [prog[i] for i in kept_idx]
     if not kept:
         raise ValueError("aucune instruction i64 exploitable dans le .ll")
+    # Le DCE retire des instructions mortes : les refs pointaient les
+    # positions D'ORIGINE (dst = n_base + position). Sans compactage, un
+    # trou intermédiaire laisse des refs >= n_base + nouvelle position —
+    # validate_regs refuserait tout bloc porteur de code mort. On remappe
+    # r1/r2/r3 (jamais imm : un immédiat peut coïncider avec un indice).
+    mapping = {n_base + i: n_base + j for j, i in enumerate(kept_idx)}
+    kept = [(inst[0], mapping.get(inst[1], inst[1]),
+             mapping.get(inst[2], inst[2]), mapping.get(inst[3], inst[3]),
+             inst[4]) for inst in kept]
     return kept, consts, n_inputs
 
 

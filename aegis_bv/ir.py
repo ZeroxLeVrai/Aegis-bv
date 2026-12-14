@@ -58,21 +58,30 @@ SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
             "vsaddsat32", "vssubsat32")
 SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
-# V21.3 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
+# V24 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
 from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: E402
                      ext_kb)
+# 0.4.8 — SIMD 8/16 bits : additions/soustractions enveloppées et
+# saturantes (signées) par voie 8 et 16 — miroirs exacts des intrinsics
+# x86 adds/subs_epi8/epi16 et NEON vqaddq/vqsubq_s8/s16.
+_SIMD816 = ("vadd8", "vsub8", "vadd16", "vsub16",
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
+SIMD_OPS = SIMD_OPS + _SIMD816
 SYNTH_OPS = OPS
 SIMD_OPS = SIMD_OPS + EXT_OPS
 OPS = OPS + EXT_OPS
 COMMUTATIVE = ("add", "mul", "xor", "and", "or", "mulhu")
-COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512")
+COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512",
+                                 "vadd8", "vadd16")
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
             "udiv", "urem", "mulhu",
             "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb",
             "vxor256", "vxor512",
-            "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32")
+            "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32",
+            "vadd8", "vsub8", "vadd16", "vsub16",
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
 # V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
 # coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
 OP_COST = {op: (5 if op in ("mul", "mulhu") else
@@ -120,6 +129,9 @@ def simd_width_ok(op, width):
     """
     if op in ("vadd32", "vsub32", "vshl32", "lut3", "vperm32",
               "vsaddsat32", "vssubsat32"):
+        return width in (128, 256, 512)
+    if op in ("vadd8", "vsub8", "vadd16", "vsub16",
+              "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
         return width in (128, 256, 512)
     if op in ("vextract32", "vinsert32"):
         return width in (128, 256, 512)
@@ -194,6 +206,60 @@ def _sat_swarm(a, b, width, sub):
     for k in range(lanes):
         out |= _sat_lane(_lane_get(a, width, k), _lane_get(b, width, k),
                          sub) << (32 * k)
+    return out
+
+
+# ── 0.4.8 : voies génériques (8/16/32) — additions/soustractions
+# enveloppées et saturantes par voie de taille quelconque. ──
+
+def _lane_get_w(a, lane_bits, k):
+    """Voie k de `lane_bits` bits (k = 0 → poids faible)."""
+    return (a >> (lane_bits * k)) & ((1 << lane_bits) - 1)
+
+
+def _lane_put_w(a, width, lane_bits, k, v):
+    """Remplace la voie k (les autres voies inchangées)."""
+    m = (1 << lane_bits) - 1
+    lo = lane_bits * k
+    keep = ((1 << width) - 1) ^ (m << lo)
+    return (a & keep) | ((v & m) << lo)
+
+
+def _swarm_bin(a, b, width, lane_bits, sub=False):
+    """Addition/soustraction ENVELOPPÉE par voie — sémantique totale."""
+    m = (1 << lane_bits) - 1
+    out = 0
+    for k in range(width // lane_bits):
+        ak = _lane_get_w(a, lane_bits, k)
+        bk = _lane_get_w(b, lane_bits, k)
+        r = ((ak - bk) if sub else (ak + bk)) & m
+        out |= r << (lane_bits * k)
+    return out
+
+
+def _sat_lane_w(a, b, lane_bits, sub):
+    """Saturation SIGNÉE par voie de `lane_bits` bits — miroir exact de
+    _sat_lane (direction = signe de l'opérande a, pas du résultat)."""
+    m = (1 << lane_bits) - 1
+    r = ((a - b) if sub else (a + b)) & m
+    sa = a >> (lane_bits - 1)
+    sb = b >> (lane_bits - 1)
+    sr = r >> (lane_bits - 1)
+    if sub:
+        ovf = 1 if (sa != sb and sr != sa) else 0
+    else:
+        ovf = 1 if (sa == sb and sr != sa) else 0
+    if not ovf:
+        return r
+    return ((1 << (lane_bits - 1)) - 1) if sa == 0 else (1 << (lane_bits - 1))
+
+
+def _sat_swarm_w(a, b, width, lane_bits, sub):
+    out = 0
+    for k in range(width // lane_bits):
+        out |= _sat_lane_w(_lane_get_w(a, lane_bits, k),
+                           _lane_get_w(b, lane_bits, k),
+                           lane_bits, sub) << (lane_bits * k)
     return out
 
 
@@ -363,6 +429,12 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
             return _sat_swarm(a, b, width, sub=False)
         if op == "vssubsat32":
             return _sat_swarm(a, b, width, sub=True)
+        if op in ("vadd8", "vsub8", "vadd16", "vsub16"):
+            lb = 8 if op.endswith("8") else 16
+            return _swarm_bin(a, b, width, lb, sub=op.startswith("vsub"))
+        if op in ("vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
+            lb = 8 if op.endswith("8") else 16
+            return _sat_swarm_w(a, b, width, lb, sub="sub" in op)
     s = b & (width - 1)
     if op == "shl":
         return (a << s) & m
@@ -763,6 +835,38 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
                 # Sens de saturation = signe de l'opérande a (miroir exact
                 # de _sat_lane — PAS du résultat enveloppé).
                 satv = f"(if ({ak} >>> 31) = {one32} then {kmin} else {kmax})"
+                parts.append(f"(if {ovf} then {satv} else {rk})")
+            e = _lean_concat(parts)
+        elif op in ("vadd8", "vsub8", "vadd16", "vsub16"):
+            # 0.4.8 : enveloppée par voie — l'addition/soustraction BitVec
+            # de lane_bits bits tronque naturellement (sémantique exacte).
+            lb = 8 if op.endswith("8") else 16
+            sym = "-" if "sub" in op else "+"
+            parts = [f"({_lean_lanes(a, width, lb * k, lb)} {sym} "
+                     f"{_lean_lanes(b, width, lb * k, lb)})"
+                     for k in range(width // lb - 1, -1, -1)]
+            e = _lean_concat(parts)
+        elif op in ("vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
+            # 0.4.8 : saturation signée par voie 8/16 — miroir exact de
+            # _sat_lane_w (ovf par bit de signe, sens = signe de a).
+            lb = 8 if op.endswith("8") else 16
+            sub = "sub" in op
+            one = f"(1 : BitVec {lb})"
+            kmax = f"({(1 << (lb - 1)) - 1} : BitVec {lb})"
+            kmin = f"({(1 << (lb - 1))} : BitVec {lb})"
+            parts = []
+            for k in range(width // lb - 1, -1, -1):
+                ak = _lean_lanes(a, width, lb * k, lb)
+                bk = _lean_lanes(b, width, lb * k, lb)
+                sym = "-" if sub else "+"
+                rk = f"({ak} {sym} {bk})"
+                if sub:
+                    ovf = (f"((({ak} ^^^ {bk}) &&& ({ak} ^^^ {rk})) "
+                           f">>> {lb - 1} = {one})")
+                else:
+                    ovf = (f"((({ak} ^^^ {rk}) &&& ({bk} ^^^ {rk})) "
+                           f">>> {lb - 1} = {one})")
+                satv = f"(if ({ak} >>> {lb - 1}) = {one} then {kmin} else {kmax})"
                 parts.append(f"(if {ovf} then {satv} else {rk})")
             e = _lean_concat(parts)
         else:

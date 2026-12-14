@@ -400,10 +400,10 @@ class TestAutoPolymorphic(unittest.TestCase):
 class TestVersion044(unittest.TestCase):
     def test_version_alignment(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.4.7")
+        self.assertEqual(aegis_bv.__version__, "0.4.8")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.4.7"', f.read())
+            self.assertIn('version = "0.4.8"', f.read())
 
 
 if __name__ == "__main__":

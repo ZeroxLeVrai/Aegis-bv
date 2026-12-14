@@ -471,7 +471,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.7"
+        _ver = "0.4.8"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -619,7 +619,7 @@ def main(argv=None):
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
-                    help="Aegis-bv 0.4.7 : boucle méta-cognitive sur un fichier "
+                    help="Aegis-bv 0.4.8 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
                          "uniquement si évidence validée, 1 non prouvé, "
                          "2 structurel)")
@@ -643,20 +643,20 @@ def main(argv=None):
                     help="V20 : exporter le programme prouvé en Rust "
                          "(fail-closed : refusé si non prouvé)")
     ap.add_argument("--certify-ct", action="store_true",
-                    help="0.4.7 : synthèse Constant-Time certifiée — force "
+                    help="0.4.8 : synthèse Constant-Time certifiée — force "
                          "la réécriture branchless (élimination des "
                          "select) et refuse PROVED sans certificat Lean 4 "
                          "CT (équivalence + absence structurelle de fuite)")
     ap.add_argument("--secret-inputs", default=None, metavar="I,J",
-                    help="0.4.7 : indices des entrées secrètes (ex. 0 ou "
+                    help="0.4.8 : indices des entrées secrètes (ex. 0 ou "
                          "0,1) — consignés dans le certificat CT et le "
                          "pack PCC")
     ap.add_argument("--emit-pcc", default=None, metavar="CHEMIN",
-                    help="0.4.7 : émettre un pack Proof-Carrying Code JSON "
+                    help="0.4.8 : émettre un pack Proof-Carrying Code JSON "
                          "auto-suffisant (code optimisé, IR canonique, "
                          "théorème Lean 4, empreinte SHA-256 liée)")
     ap.add_argument("--verify-pcc", default=None, metavar="CHEMIN",
-                    help="0.4.7 : vérifier un pack PCC (intégrité SHA-256 "
+                    help="0.4.8 : vérifier un pack PCC (intégrité SHA-256 "
                          "+ rejeu du juge Lean 4), puis sortir")
     args = ap.parse_args(argv)
     if args.lang:
@@ -668,7 +668,7 @@ def main(argv=None):
         os.environ["AEGIS_STRICT_TCB"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
-    # 0.4.7 : --verify-pcc — vérification d'un pack Proof-Carrying Code
+    # 0.4.8 : --verify-pcc — vérification d'un pack Proof-Carrying Code
     # (intégrité SHA-256 + rejeu du juge Lean 4), puis sortie immédiate
     # (code 0 = vérifié, 1 = refusé — fail-closed : sans Lean local le pack
     # n'est JAMAIS déclaré vérifié).
@@ -683,7 +683,7 @@ def main(argv=None):
         print(tr("cli.verify_pcc_fail", path=args.verify_pcc,
                  codes=",".join(rep["codes"])))
         return 1
-    # 0.4.7 : --secret-inputs "0,1" → [0, 1] (validé ensuite par le
+    # 0.4.8 : --secret-inputs "0,1" → [0, 1] (validé ensuite par le
     # pipeline : un indice hors portée refuse le statut, fail-closed).
     _secret_inputs = None
     if getattr(args, "secret_inputs", None):
@@ -1063,7 +1063,7 @@ def main(argv=None):
             write_emitted(proved, path_emit, lang, n_inputs,
                           name=name, width=args.width)
             print(tr("cli.export_ok", path=path_emit, lang=lang))
-        # ── 0.4.7 : pack Proof-Carrying Code (--emit-pcc, fail-closed) ──
+        # ── 0.4.8 : pack Proof-Carrying Code (--emit-pcc, fail-closed) ──
         # Le pack embarque le code émis EN MÉMOIRE (C99/Rust — None si
         # l'émission est refusée), l'IR canonique, la source du théorème
         # Lean re-vérifié OK ci-dessus et l'empreinte SHA-256 liée.

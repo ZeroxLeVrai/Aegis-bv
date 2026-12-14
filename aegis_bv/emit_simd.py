@@ -15,7 +15,14 @@ SIMD_ALLOWED = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
                 "vxor256", "vxor512",
                 "lut3", "pmaddwd", "vpmovmskb", "vpcmpgtb",
                 "vextract32", "vinsert32", "vperm32",
-                "vsaddsat32", "vssubsat32")
+                "vsaddsat32", "vssubsat32",
+                "vadd8", "vsub8", "vadd16", "vsub16",
+                "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
+# 0.4.8 : ops 8/16 → intrinsics natifs (table op → clé de _intrinsics).
+_SIMD816_KEY = {"vadd8": "add8", "vsub8": "sub8",
+                "vadd16": "add16", "vsub16": "sub16",
+                "vsaddsat8": "sadds8", "vssubsat8": "ssubs8",
+                "vsaddsat16": "sadds16", "vssubsat16": "ssubs16"}
 SIMD_WIDTHS = (128, 256, 512)
 
 
@@ -52,10 +59,12 @@ def _guard(res, n_inputs):
 
 
 def _intrinsics(width):
-    """Table d'intrinsics (mêmes noms en C <immintrin.h> et Rust std::arch).
+    """Table d'intrinsics (mêmes noms en C <imtrin.h> et Rust std::arch).
 
     lut3 : _mm*_ternarylogic_epi32 (AVX512VL) ; le C garde un repli #if sur
     formule and/or/not réelle. Rust émet la cible feature correspondante.
+    0.4.8 : voies 8/16 — add/sub enveloppés (epi8/epi16) et saturants
+    signés (adds/subs) ; 512 exige AVX512BW (feature émis tel quel).
     """
     if width == 128:
         return {"ty": "__m128i", "n64": 2, "feature": "sse2",
@@ -66,6 +75,10 @@ def _intrinsics(width):
                 "ternlog": "_mm_ternarylogic_epi32",
                 "set_epi64x": "_mm_set_epi64x",
                 "shuf": "_mm_shuffle_epi8",
+                "add8": "_mm_add_epi8", "sub8": "_mm_sub_epi8",
+                "add16": "_mm_add_epi16", "sub16": "_mm_sub_epi16",
+                "sadds8": "_mm_adds_epi8", "ssubs8": "_mm_subs_epi8",
+                "sadds16": "_mm_adds_epi16", "ssubs16": "_mm_subs_epi16",
                 "zero": "_mm_setzero_si128", "set1": "_mm_set1_epi32"}
     if width == 256:
         return {"ty": "__m256i", "n64": 4, "feature": "avx2",
@@ -76,9 +89,13 @@ def _intrinsics(width):
                 "ternlog": "_mm256_ternarylogic_epi32",
                 "set_epi64x": "_mm256_set_epi64x",
                 "shuf": "_mm256_shuffle_epi8",
+                "add8": "_mm256_add_epi8", "sub8": "_mm256_sub_epi8",
+                "add16": "_mm256_add_epi16", "sub16": "_mm256_sub_epi16",
+                "sadds8": "_mm256_adds_epi8", "ssubs8": "_mm256_subs_epi8",
+                "sadds16": "_mm256_adds_epi16", "ssubs16": "_mm256_subs_epi16",
                 "zero": "_mm256_setzero_si256", "set1": "_mm256_set1_epi32"}
     if width == 512:
-        return {"ty": "__m512i", "n64": 8, "feature": "avx512f,avx512vl",
+        return {"ty": "__m512i", "n64": 8, "feature": "avx512f,avx512vl,avx512bw",
                 "add": "_mm512_add_epi32", "sub": "_mm512_sub_epi32",
                 "xor": "_mm512_xor_si512", "and": "_mm512_and_si512",
                 "or": "_mm512_or_si512", "slli": "_mm512_slli_epi32",
@@ -86,6 +103,10 @@ def _intrinsics(width):
                 "ternlog": "_mm512_ternarylogic_epi32",
                 "set_epi64x": "_mm512_set_epi64",
                 "shuf": "_mm512_shuffle_epi8",
+                "add8": "_mm512_add_epi8", "sub8": "_mm512_sub_epi8",
+                "add16": "_mm512_add_epi16", "sub16": "_mm512_sub_epi16",
+                "sadds8": "_mm512_adds_epi8", "ssubs8": "_mm512_subs_epi8",
+                "sadds16": "_mm512_adds_epi16", "ssubs16": "_mm512_subs_epi16",
                 "zero": "_mm512_setzero_si512", "set1": "_mm512_set1_epi32"}
     raise SimdEmitRefused(f"largeur non supportée : {width}")
 
@@ -245,6 +266,8 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
         elif op == "vsaddsat32" or op == "vssubsat32":
             body.append(f"    {I['ty']} {v} = "
                         f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
+        elif op in _SIMD816_KEY:
+            body.append(f"    {I['ty']} {v} = {I[_SIMD816_KEY[op]]}({a}, {b});")
         elif op == "vextract32":
             lane = int(inst[4]) & (width // 32 - 1)
             body.append(f"    {I['ty']} {v} = {I['and']}("
@@ -296,7 +319,18 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
 # octets sont ≤ 15 (index direct) ou ≥ 128 (zéro) — seule plage où
 # vqtbl1q_u8 est exactement équivalent à vpshufb. Un contrôle symbolique
 # (registre d'entrée ou temporaire) ⇒ pas de variante NEON, chemin x86 seul.
-_NEON_OK = {"vadd32", "vsub32", "vxor128", "vshl32", "vpcmpgtb", "vpshufb"}
+_NEON_OK = {"vadd32", "vsub32", "vxor128", "vshl32", "vpcmpgtb", "vpshufb",
+            "vadd8", "vsub8", "vadd16", "vsub16",
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"}
+# 0.4.8 : ops 8/16 NEON — (type scalaire, intrinsic enveloppé/saturant).
+_NEON_816 = {"vadd8": ("s8", "vaddq_s8", None),
+             "vsub8": ("s8", "vsubq_s8", None),
+             "vadd16": ("s16", "vaddq_s16", None),
+             "vsub16": ("s16", "vsubq_s16", None),
+             "vsaddsat8": ("s8", "vqaddq_s8", None),
+             "vssubsat8": ("s8", "vqsubq_s8", None),
+             "vsaddsat16": ("s16", "vqaddq_s16", None),
+             "vssubsat16": ("s16", "vqsubq_s16", None)}
 
 
 def _neon_eligible(prog, consts, n_inputs, width):
@@ -347,6 +381,11 @@ def _neon_body(prog, consts, n_inputs, inames):
         elif op == "vshl32":
             s = consts[r2 - n_inputs] & 31
             body.append(f"    let {v} = vshlq_n_s32({a}, {s});")
+        elif op in _NEON_816:
+            st, fn, _x = _NEON_816[op]
+            body.append(f"    let {v} = vreinterpretq_s32_{st}({fn}("
+                        f"vreinterpretq_{st}_s32({a}), "
+                        f"vreinterpretq_{st}_s32({b})));")
         elif op == "vpcmpgtb":
             body.append(f"    let {v} = vreinterpretq_s32_s8(vcltq_s8("
                         f"vreinterpretq_s8_s32({b}), "
@@ -404,6 +443,8 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
         elif op == "vsaddsat32" or op == "vssubsat32":
             body.append(f"    let {v} = "
                         f"{_sat_expr(a, b, op == 'vssubsat32', I, width)};")
+        elif op in _SIMD816_KEY:
+            body.append(f"    let {v} = {I[_SIMD816_KEY[op]]}({a}, {b});")
         elif op == "vextract32":
             lane = int(inst[4]) & (width // 32 - 1)
             body.append(f"    let {v} = {I['and']}("

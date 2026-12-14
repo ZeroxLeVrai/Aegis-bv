@@ -261,7 +261,7 @@ def run_suite(clang="clang", cpu=None, limit=None, optimize_fn=None):
     None et le résumé le compte honnêtement.
     """
     rows = []
-    for bench in (benches()[:limit] if limit else benches()):
+    for bench in (benches()[:limit] if limit is not None else benches()):
         row = {"name": bench["name"], "family": bench["family"]}
         row["clang"] = clang_metrics(bench, clang=clang, cpu=cpu)
         if optimize_fn is not None:
@@ -273,6 +273,9 @@ def run_suite(clang="clang", cpu=None, limit=None, optimize_fn=None):
                 from uarch_twin import mca_metrics
                 row["aegis_cost"] = res.get("cost")
                 row["spec_cost"] = res.get("spec_cost")
+                row["lean_s"] = res.get("lean_s")
+                row["latency"] = res.get("latency")
+                row["spec_latency"] = res.get("spec_latency")
                 row["aegis_before"] = mca_metrics(
                     bench["prog"], bench["consts"], bench["n_inputs"],
                     bench["width"], cpu)
