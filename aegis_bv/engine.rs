@@ -86,7 +86,11 @@ impl SearchStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op { Add, Sub, Mul, Xor, And, Or, Shl, Ashr, Lshr, Rotl, Rotr,
-          IcmpEq, IcmpUlt, IcmpSlt, Select }
+          IcmpEq, IcmpUlt, IcmpSlt, Select,
+          // 0.4.9 : conversions de largeur — évaluation seule (b = k, la
+          // largeur source) ; jamais dans ORDER_* : l'espace de recherche
+          // n'émet pas de cast, il conserve l'IR de la spec intact.
+          Zext, Sext, Trunc }
 
 const ORDER_FULL: [Op; 15] = [
     Op::Xor, Op::Add, Op::Sub, Op::And, Op::Or, Op::Shl, Op::Lshr, Op::Ashr,
@@ -101,7 +105,9 @@ impl Op {
             "and" => Op::And, "or" => Op::Or, "shl" => Op::Shl, "ashr" => Op::Ashr,
             "lshr" => Op::Lshr, "rotl" => Op::Rotl, "rotr" => Op::Rotr,
             "icmpeq" => Op::IcmpEq, "icmpult" => Op::IcmpUlt,
-            "icmpslt" => Op::IcmpSlt, "select" => Op::Select, _ => return None,
+            "icmpslt" => Op::IcmpSlt, "select" => Op::Select,
+            "zext" => Op::Zext, "sext" => Op::Sext, "trunc" => Op::Trunc,
+            _ => return None,
         })
     }
     fn name(self) -> &'static str {
@@ -111,6 +117,7 @@ impl Op {
             Op::Lshr => "lshr", Op::Rotl => "rotl", Op::Rotr => "rotr",
             Op::IcmpEq => "icmpeq", Op::IcmpUlt => "icmpult",
             Op::IcmpSlt => "icmpslt", Op::Select => "select",
+            Op::Zext => "zext", Op::Sext => "sext", Op::Trunc => "trunc",
         }
     }
     #[inline(always)] fn cost(self) -> usize { if matches!(self, Op::Mul) { 5 } else { 1 } }
@@ -137,6 +144,13 @@ impl Op {
             Op::IcmpUlt => if a < b { 1 } else { 0 },
             Op::IcmpSlt => if (a ^ SIGN) < (b ^ SIGN) { 1 } else { 0 },
             Op::Select => if a != 0 { b } else { c },
+            Op::Zext | Op::Trunc => {
+                if b == 0 { 0 } else if b >= 64 { a } else { a & ((1u64 << b) - 1) }
+            }
+            Op::Sext => {
+                if b == 0 { 0 } else if b >= 64 { a }
+                else { let sh = (64 - b) as u32; (((a << sh) as i64) >> sh) as u64 }
+            }
         }
     }
 
@@ -161,6 +175,17 @@ impl Op {
             Op::IcmpUlt => { for i in 0..N_BASE_TESTS { out[i] = if a.0[i] < b.0[i] { 1 } else { 0 }; } }
             Op::IcmpSlt => { for i in 0..N_BASE_TESTS { out[i] = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 }; } }
             Op::Select => { for i in 0..N_BASE_TESTS { out[i] = if a.0[i] != 0 { b.0[i] } else { c.0[i] }; } }
+            Op::Zext | Op::Trunc => {
+                for i in 0..N_BASE_TESTS { let k = b.0[i];
+                    out[i] = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                             else { a.0[i] & ((1u64 << k) - 1) }; }
+            }
+            Op::Sext => {
+                for i in 0..N_BASE_TESTS { let k = b.0[i];
+                    out[i] = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                             else { let sh = (64 - k) as u32;
+                                    (((a.0[i] << sh) as i64) >> sh) as u64 }; }
+            }
         }
         out
     }
@@ -186,6 +211,17 @@ impl Op {
             Op::IcmpUlt => { for i in 0..n { out[i] = if a.0[i] < b.0[i] { 1 } else { 0 }; } }
             Op::IcmpSlt => { for i in 0..n { out[i] = if (a.0[i] ^ SIGN) < (b.0[i] ^ SIGN) { 1 } else { 0 }; } }
             Op::Select => { for i in 0..n { out[i] = if a.0[i] != 0 { b.0[i] } else { c.0[i] }; } }
+            Op::Zext | Op::Trunc => {
+                for i in 0..n { let k = b.0[i];
+                    out[i] = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                             else { a.0[i] & ((1u64 << k) - 1) }; }
+            }
+            Op::Sext => {
+                for i in 0..n { let k = b.0[i];
+                    out[i] = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                             else { let sh = (64 - k) as u32;
+                                    (((a.0[i] << sh) as i64) >> sh) as u64 }; }
+            }
         }
         Vec64(out)
     }
@@ -254,6 +290,19 @@ impl Op {
             }
             Op::Select => {
                 for i in 0..n { let v = if a.0[i] != 0 { b.0[i] } else { c.0[i] };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Zext | Op::Trunc => {
+                for i in 0..n { let k = b.0[i];
+                    let v = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                            else { a.0[i] & ((1u64 << k) - 1) };
+                    if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
+            }
+            Op::Sext => {
+                for i in 0..n { let k = b.0[i];
+                    let v = if k == 0 { 0 } else if k >= 64 { a.0[i] }
+                            else { let sh = (64 - k) as u32;
+                                   (((a.0[i] << sh) as i64) >> sh) as u64 };
                     if (v & tz) | (!v & to) != 0 { return None; } out[i] = v; }
             }
         }

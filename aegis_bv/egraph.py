@@ -24,7 +24,8 @@ import os
 
 from ops_ext import EXT_OPS
 
-from ir import (MASK, SHIFTS, SELECT, OPS, SIMD_OPS, COMMUTATIVE_ALL,
+from ir import (MASK, SHIFTS, CAST_OPS, SELECT, OPS, SIMD_OPS,
+                COMMUTATIVE_ALL,
                 mask_for, op_cost, ir_eval, shift_amt, base_tests, prog_on_tests)
 
 MAX_NODES = 6000
@@ -118,6 +119,11 @@ class EGraph:
                                                & mask_for(128)))))
             elif op in EXT_OPS:
                 raise ValueError(f"{op} : non modélisé par l'e-graph (étage ignoré)")
+            elif op in CAST_OPS:
+                # 0.4.9 — conversions natives : k via le registre constant
+                # r2 (miroir des shifts) ; e-node (op, x, const k).
+                k = shift_amt(inst, consts, n_inputs, width)
+                e = self.add((op, a, self.add(("const", k))))
             elif op in ("vextract32", "vinsert32", "vperm32",
                         "vsaddsat32", "vssubsat32"):
                 raise ValueError(
@@ -202,6 +208,68 @@ def _hyperion_identities(g):
                             hx = g.add(("lshr", x, ONE)); hy = g.add(("lshr", y, ONE))
                             lsb = g.add(("and", g.add(("and", x, y)), ONE))
                             g.union(root, g.add(("add", g.add(("add", hx, hy)), lsb)))
+
+
+def _cast_absorption(g):
+    """0.4.9 — absorption des conversions de largeur (unions sonores).
+
+    Les zext/trunc partagent la valeur `x & (2^k - 1)` (troncature
+    représentée zéro-étendue dans l'IR plat) :
+    - composition   : f(g(x, k2), k1) ≡ f(x, min(k1, k2)) pour f, g ∈
+      {zext, trunc}, et zext(sext(x, k2), k1) ≡ zext(x, min(k1, k2)) ;
+    - masque        : and(zext(x, k), C) ≡ and(x, C & (2^k - 1)) pour C
+      constante (le masque traverse la conversion).
+    sext(sext(x, k2), k1) ≡ sext(x, min(k1, k2)). Toute autre combinaison
+    (sext au-dessus d'une troncature plus large) n'est PAS unie.
+    """
+    if g.width <= 1:
+        return
+    for key in list(g.enodes.keys()):
+        if key[0] not in CAST_OPS or len(key) != 3:
+            continue
+        op, x, k1_node = key
+        root = g.enodes[key]
+        k1s = [e[1] for e in g.classes.get(k1_node, []) if e[0] == "const"]
+        if not k1s:
+            continue
+        k1 = k1s[0]
+        inner = [e for e in g.classes.get(x, [])
+                 if e[0] in CAST_OPS and len(e) == 3]
+        for e in inner:
+            k2s = [c[1] for c in g.classes.get(e[2], []) if c[0] == "const"]
+            if not k2s:
+                continue
+            k2 = k2s[0]
+            if op in ("zext", "trunc"):
+                g.union(root, g.add((op, e[1],
+                                     g.add(("const", min(k1, k2))))))
+            elif e[0] in ("sext", "zext"):
+                g.union(root, g.add(("sext", e[1],
+                                     g.add(("const", min(k1, k2))))))
+        for ea in g.classes.get(x, []):
+            if ea[0] != "and" or len(ea) != 3:
+                continue
+            for (m, other) in ((ea[1], ea[2]), (ea[2], ea[1])):
+                cs = [c[1] for c in g.classes.get(m, []) if c[0] == "const"]
+                if cs and op in ("zext", "trunc"):
+                    g.union(g.add(("and", other, g.add(
+                        ("const", cs[0] & ((1 << k1) - 1))))), root)
+    for key in list(g.enodes.keys()):
+        if key[0] != "and" or len(key) != 3:
+            continue
+        for (c_node, a) in ((key[1], key[2]), (key[2], key[1])):
+            cs = [e[1] for e in g.classes.get(c_node, [])
+                  if e[0] == "const"]
+            if not cs:
+                continue
+            for e in g.classes.get(a, []):
+                if e[0] not in ("zext", "trunc") or len(e) != 3:
+                    continue
+                ks = [c[1] for c in g.classes.get(e[2], [])
+                      if c[0] == "const"]
+                if ks:
+                    g.union(g.add(key), g.add(("and", e[1], g.add(
+                        ("const", cs[0] & ((1 << ks[0]) - 1))))))
 
 
 def _semantic_merge(g, max_pairs=SEMANTIC_MAX_PAIRS):
@@ -459,6 +527,7 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
                 g.union(c_root, g.add(("rotl", a, g.add(("const",
                     (g.width - (const_b[0] & (g.width - 1))) & (g.width - 1))))))
         _hyperion_identities(g)
+        _cast_absorption(g)
         if semantic:
             if _semantic_merge(g):
                 added = True

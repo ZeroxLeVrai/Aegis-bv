@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.8 (1 page)
+# ARCHITECTURE — Aegis-bv 0.4.9 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -97,6 +97,30 @@
 - `benchmarks/report_md.py` : rapport comparatif `clang -O3` vs Aegis
   (cycles llvm-mca, coût IR, latence, temps de preuve, verdicts) —
   `python3 benchmarks/run.py --report benchmarks/report.md`.
+
+## Modules 0.4.9 — constdiv Lean, casts, noalias, CEGIS
+- `const_div.py` : preuves Lean 4 urem/increment restructurées (pont
+  `Nat.div_add_mod` + `omega`, formes validées CI) — diviseurs `urem`
+  d et cibles `udiv`+`urem` désormais prouvées en < 2 s.
+- `resources.py` : timeout SMT Bitwuzla `balanced` 300 s → 15 s (les
+  profils `max`/`extreme` gardent leurs budgets longs) ; court-circuit
+  de la course Rust ∥ Bitwuzla quand un étage spécialisé (constmul OU
+  constdiv) a déjà un candidat à réduction stricte de coût.
+- `ir.py` / `egraph.py` / `engine.rs` : conversions de largeur natives
+  `zext` / `sext` / `trunc` (k = largeur source via registre constant) —
+  évaluation exacte, absorption e-graph (composition `f(f(x,k2),k1)`,
+  traversée de masque `and(zext(x,k),C)`), encodage Lean
+  `zeroExtend`/`signExtend`/`extractLsb'`, évaluation Rust miroir
+  (hors espace de recherche : l'IR de la spec reste intact).
+- `ll_ast.py` / `mem_sym.py` : attribut `noalias` des paramètres parsé
+  (`Func.noalias_params`, émis par rustc pour les `&mut`) — un store via
+  une base `noalias` n'invalide ni le forwarding ni les stores des autres
+  bases `noalias` (Store-to-Load Forwarding entre tableaux séparés) ;
+  toute base inconnue ou partagée reste conservative.
+- `pipeline.py` : boucle CEGIS rapide — tout contre-exemple qui réfute un
+  candidat est injecté immédiatement dans le jeu de tests L1 du moteur
+  Rust (`--cex`, en tête des 16 lanes) ; oracle uniquement, preuves
+  inchangées.
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`

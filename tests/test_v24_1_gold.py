@@ -111,7 +111,7 @@ class TestResourceProfiles(unittest.TestCase):
         plan = self._plan()
         self.assertEqual(plan["profile"], "balanced")
         self.assertEqual(plan["node_budget"], 60_000_000)
-        self.assertEqual(plan["smt_budget"], 300)
+        self.assertEqual(plan["smt_budget"], 15)
         self.assertEqual(resources.DEFAULT_PROFILE, "balanced")
 
     def test_max_profile(self):

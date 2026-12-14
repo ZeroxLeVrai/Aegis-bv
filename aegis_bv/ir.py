@@ -46,6 +46,14 @@ BINOPS = ("add", "sub", "mul", "xor", "and", "or")
 # Nature) : x / 0 = 0, x % 0 = x — x - (x/0)*d = x reste cohérent.
 UDIV_OPS = ("udiv", "urem", "mulhu")
 SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
+# 0.4.9 — conversions de largeur natives (LLVM zext/sext/trunc). La quantité
+# k (largeur SOURCE) transite par le registre constant r2, exactement comme
+# les shifts : b = k. zext/trunc partagent la valeur `a & (2^k - 1)` (dans
+# l'IR plat w bits, une troncature est représentée zéro-étendue) ; sext
+# sign-étend le bit k-1. Le frontend 64 bits continue d'émettre les formes
+# masquées équivalentes (and / xor+sub, prouvées depuis 0.4.1) — les ops
+# natives servent à l'e-graph (absorption) et au juge Lean multi-largeurs.
+CAST_OPS = ("zext", "sext", "trunc")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
 # 0.4.6 — vecteurs par voies 32 : extraction/insertion de voie (constante),
@@ -56,7 +64,7 @@ SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
             "vxor256", "vxor512",
             "vextract32", "vinsert32", "vperm32",
             "vsaddsat32", "vssubsat32")
-SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + ICMPS + (SELECT,)
+SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + CAST_OPS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V24 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
 from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: E402
@@ -76,7 +84,7 @@ COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512",
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
-            "udiv", "urem", "mulhu",
+            "udiv", "urem", "mulhu", "zext", "sext", "trunc",
             "vxor128", "vadd32", "vsub32", "vshl32", "vpshufb",
             "vxor256", "vxor512",
             "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32",
@@ -435,6 +443,20 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
         if op in ("vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
             lb = 8 if op.endswith("8") else 16
             return _sat_swarm_w(a, b, width, lb, sub="sub" in op)
+    if op in CAST_OPS:
+        # b = k (largeur source, registre constant — miroir des shifts).
+        k = b
+        if k <= 0:
+            return 0
+        if k >= width:
+            return a & m
+        mk = (1 << k) - 1
+        if op in ("zext", "trunc"):
+            return a & mk
+        v = a & mk
+        if v & (1 << (k - 1)):
+            v |= (m ^ mk) & m
+        return v & m
     s = b & (width - 1)
     if op == "shl":
         return (a << s) & m
@@ -768,6 +790,22 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
             # directement, là où extractLsb'/zeroExtend le bloquent.
             e = (f"(BitVec.ofNat {W} "
                  f"({a}.toNat * {b}.toNat / {2 ** width}))")
+        elif op in CAST_OPS:
+            # 0.4.9 — conversions de largeur : b = k (registre constant).
+            # zext/trunc : extraction des k bits bas + zeroExtend (la forme
+            # extractLsb'/zeroExtend est celle des encodages SIMD prouvés) ;
+            # sext : signExtend sur la même tranche. Le chemin nat est
+            # volontairement écarté (extractLsb' hors portée omega) : ces
+            # identités relèvent de bv_decide, masques ≤ 64 bits.
+            k = shift_amt(inst, consts, n_inputs, width)
+            if k <= 0:
+                e = "(0 : BitVec %s)" % W
+            elif k >= width:
+                e = a
+            elif op == "sext":
+                e = f"(BitVec.signExtend {W} (BitVec.extractLsb' 0 {k} {a}))"
+            else:
+                e = f"(BitVec.zeroExtend {W} (BitVec.extractLsb' 0 {k} {a}))"
         elif op in ("vxor128", "vxor256", "vxor512"):
             e = f"({a} ^^^ {b})"
         elif op in ("vadd32", "vsub32"):

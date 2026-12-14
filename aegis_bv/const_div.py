@@ -202,15 +202,21 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
 
     Déduit, pour chaque udiv/urem à diviseur constant de la spec, les faits
     arithmétiques du schéma émis — à partir des MÊMES conditions que
-    `synthesize` (magic_udiv + condition de Granlund re-checkée). Les formes
-    sont celles des sondes Lean 4.28 validées (passes P1/W2/W3/W4, diag 8-11) :
-    - udiv simple    : strip auto seul (but `(a*M/W)/2^s = a/d`, omega P1) ;
-    - udiv increment : hT1, strip du sub (hst2), hT2, strip de l'add (hst3) —
-      le but stripé devient `(c + (a-c)/2)/2^(s-1) = a/d` (cœur W4) ;
-    - urem non-pow2  : hQ (cœur P1 sur le quotient) ;
-    - urem increment : hT1/hst2/hT2/hst3 + hQ (cœur W4) ;
+    `synthesize` (magic_udiv + condition de Granlund re-checkée).
+    0.4.9 — schéma restructuré autour des DEUX formes omega validées en CI
+    (div_0/4/6 verts, run 49236711474) :
+    - S1 (hst) : `(x*M/W) % W = x*M/W` — mod d'un terme de division ;
+    - S2 (hQ)  : `(x*M/W)/2^s = x/d` — cœur Granlund-Montgomery.
+    Le reste est fermé SANS omega lourd :
+    - udiv simple    : S1 seul, le but final EST S2 (div_0, validé CI) ;
+    - urem simple    : S1 + S2 réécrits sur le but, puis décomposition
+      euclidienne `Nat.div_add_mod` + réassociation linéaire (omega
+      trivial) + `Nat.add_mul_mod_self_left/right` (remplace le pont
+      hin/hcl dont l'omega échouait en CI sur d ≥ 5) ;
+    - udiv/urem increment : S1 + bornes (hT1/hst2/hT2/hst3) + S2 cœur,
+      avec le fait euclidien hdm en hypothèse supplémentaire de S2 ;
     - urem pow2      : hmask (have, `Nat.and_two_pow_sub_one_eq_mod`) ;
-    - udiv pow2, d=1 : aucun fait (sondes y7/y9).
+    - udiv pow2, d=1 : aucun fait.
     Les strips sont réécrits sur le but (`try rw`) — omega ignore une
     égalité laissée en hypothèse (diag passe 8). Retourne la liste des
     lignes de tactique, ou None si le chemin ne s'applique pas.
@@ -251,30 +257,36 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # Candidat `x + (x/d) * (W-d)` (mul symbolique-en-premier).
-                # L'omega direct sur le but résiduel `(x + P % W) % W = …`
-                # (P = produit non borné) produit un terme qui récure dans
-                # le noyau Lean 4 (diag passes 20-21) : on le remplace par
-                # le pont `hin` (P % W = (W - d*t) % W, classe hst27 dont
-                # le terme est bon marché) puis un petit omega via `hcl`.
+                # 0.4.9 — urem simple : S1 + S2 réécrits sur le but, puis
+                # fermeture EUCLIDIENNE sans omega lourd : x = d*q + r fait
+                # de `x + q*(W-d)` un terme `r + q*W`, dont le mod W tombe
+                # par `Nat.add_mul_mod_self_left/right` (rfl). Le pont
+                # hin/hcl (dont l'omega échouait en CI sur d ≥ 5) disparaît.
+                euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
+                       f" = {var}.toNat")
+                hsplit = (f"{var}.toNat + ({var}.toNat / {d})"
+                          f" * {W - d} = {var}.toNat % {d}"
+                          f" + ({var}.toNat / {d}) * {W}")
                 line = "\n".join([
                     f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                     f" := by omega",
                     f"try rw [hQ{d}]",
-                    f"have hin{d} : {var}.toNat / {d} * {W - d} % {W}"
-                    f" = ({W} - {d} * ({var}.toNat / {d})) % {W} := by omega",
-                    f"rw [hin{d}]",
-                    f"have hcl{d} : ({var}.toNat + ({W} - {d}"
-                    f" * ({var}.toNat / {d})) % {W}) % {W}"
-                    f" = ({var}.toNat % {d}) % {W} := by omega",
-                    f"rw [hcl{d}]",
+                    f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
+                    f"have hsp{d} : {hsplit} := by omega",
+                    f"try rw [hsp{d}]",
+                    "try rw [Nat.add_mul_mod_self_left]",
+                    "try rw [Nat.add_mul_mod_self_right]",
+                    "try omega",
                 ])
             else:
                 mp = m - W
                 cc = f"({var}.toNat * {mp} / {W})"
                 half = f"(({var}.toNat - {cc}) / 2)"
                 core = f"({cc} + {half}) / {2 ** (s - 1)}"
+                euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
+                       f" = {var}.toNat")
                 line = "\n".join([
+                    f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
                     f"have hT1{d} : {cc} <= {var}.toNat := by omega",
                     f"have hst2{d} : ({W} - {cc} + {var}.toNat) % {W}"
                     f" = {var}.toNat - {cc} := by omega",
@@ -285,6 +297,7 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"try rw [hst3{d}]",
                     f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
                     f"try rw [hQ{d}]",
+                    "try omega",
                 ])
         if line not in seen:
             seen.add(line)
