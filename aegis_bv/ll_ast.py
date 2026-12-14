@@ -2466,10 +2466,8 @@ def _linear_acc_lean_code(width):
   | n + 1 => linacc n (acc + C) C
 
 theorem linacc_bv_eq_of_toNat {{x y : BitVec {width}}}
-    (h : x.toNat = y.toNat) : x = y := by
-  cases x
-  cases y
-  exact congrArg (fun n : Nat => (⟨n⟩ : BitVec {width})) h
+    (h : x.toNat = y.toNat) : x = y :=
+  Fin.val_inj.mp h
 
 theorem linacc_toNat (N : Nat) (acc C : BitVec {width}) :
     (linacc N acc C).toNat = (acc.toNat + N * C.toNat) % 2^{width} := by
