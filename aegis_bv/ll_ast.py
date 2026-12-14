@@ -2469,7 +2469,7 @@ theorem linacc_bv_eq_of_toNat {{x y : BitVec {width}}}
     (h : x.toNat = y.toNat) : x = y := by
   cases x
   cases y
-  exact congrArg BitVec.mk h
+  exact congrArg (fun n : Nat => (⟨n⟩ : BitVec {width})) h
 
 theorem linacc_toNat (N : Nat) (acc C : BitVec {width}) :
     (linacc N acc C).toNat = (acc.toNat + N * C.toNat) % 2^{width} := by
