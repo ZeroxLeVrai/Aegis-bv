@@ -10,7 +10,9 @@ retourne un plan déterministe :
   eco      : threads = min(2, cpus), RAM ≤ min(256, 25 % dispo),
              node_budget = 10 M, smt_budget = 15 s ;
   balanced : threads = cpus, RAM ≤ min(512, 35 % dispo),
-             node_budget = 60 M, smt_budget = 300 s ;
+             node_budget = 60 M, smt_budget = 15 s (0.4.9 : les blocages
+             de 5 min observés sur bench_hash_4..7 n'ont jamais produit
+             de candidat — 15 s suffit ; extreme garde 1200 s) ;
   max      : threads = cpus, RAM ≤ min(4096, 60 % dispo),
              node_budget = 500 M, smt_budget = 600 s ;
   extreme  : threads = cpus, RAM ≤ min(16384, 75 % dispo),
@@ -37,7 +39,7 @@ _PROFILE_BASE = {
     "eco": {"ram_frac": 0.25, "ram_cap": 256, "node_budget": 10_000_000,
             "smt_budget": 15, "threads_cap": 2},
     "balanced": {"ram_frac": 0.35, "ram_cap": 512, "node_budget": 60_000_000,
-                 "smt_budget": 300, "threads_cap": None},
+                 "smt_budget": 15, "threads_cap": None},
     "max": {"ram_frac": 0.60, "ram_cap": 4096, "node_budget": 500_000_000,
             "smt_budget": 600, "threads_cap": None},
     "extreme": {"ram_frac": 0.75, "ram_cap": 16384, "node_budget": 2_000_000_000,

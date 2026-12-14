@@ -81,6 +81,21 @@ fn w_eval<W: Word>(op: Op, a: W, b: W, c: W) -> W {
         Op::IcmpUlt => if a.ult(b) { W::o() } else { W::z() },
         Op::IcmpSlt => if a.slt(b) { W::o() } else { W::z() },
         Op::Select => if a != W::z() { b } else { c },
+        Op::Zext | Op::Trunc => {
+            // k brut (sans masque BITS-1) pour coller à ir.py : k >= BITS -> a.
+            let k = b.to_u128();
+            if k == 0 { W::z() }
+            else if k >= W::BITS as u128 { a }
+            else { let ku = k as u32;
+                   a.band(W::from_u128((1u128 << ku) - 1)) }
+        }
+        Op::Sext => {
+            let k = b.to_u128();
+            if k == 0 { W::z() }
+            else if k >= W::BITS as u128 { a }
+            else { let sh = W::BITS - k as u32;
+                   a.shl(sh).ashr(sh) }
+        }
     }
 }
 

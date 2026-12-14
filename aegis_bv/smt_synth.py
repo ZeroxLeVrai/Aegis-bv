@@ -25,8 +25,8 @@ import threading
 import time
 
 from ir import (_simd_lane_consts,
-                MASK, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS, SIMD_OPS,
-                SYNTH_OPS,
+                MASK, CAST_OPS, SHIFTS, ICMPS, SELECT, OPS, SCALAR_OPS,
+                SIMD_OPS, SYNTH_OPS,
                 COMMUTATIVE_ALL, MASK128, SIMD_L32, SIMD_H32, SIMD_ONES32,
                 mask_for, simd_lane_mask, base_tests, prog_on_tests,
                 shift_amt, op_cost, prog_demanded_bits, input_names)
@@ -314,6 +314,21 @@ def prog_to_bz(ctx, prog, consts, n_inputs, X, Y, width=64):
             e = ctx.urem(a, b)
         elif op == "mulhu":
             e = ctx.mulhu(a, b)
+        elif op in CAST_OPS:
+            # 0.4.9 : conversions de largeur — k = largeur source via
+            # registre constant (miroir exact de ir.ir_eval, fail-closed
+            # sur les mêmes bornes k <= 0 / k >= width).
+            k = shift_amt(inst, consts, n_inputs, width)
+            if k <= 0:
+                e = ctx.zero()
+            elif k >= width:
+                e = a
+            elif op == "sext":
+                sh = ctx.val(width - k)
+                e = ctx.ashr(ctx.shl(a, sh), sh)
+            else:
+                mk = ctx.sub(ctx.shl(ctx.one(), ctx.val(k)), ctx.one())
+                e = ctx.and_(a, mk)
         else:
             e = {"add": ctx.add, "sub": ctx.sub, "mul": ctx.mul, "xor": ctx.xor,
                  "and": ctx.and_, "or": ctx.or_}[op](a, b)
@@ -589,7 +604,10 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
     # de 6s). Ces ops restent encodables pour l'équivalence/cex (prog_to_bz)
     # et proviennent de l'étage const_div (générateur, jamais juge).
     base_ops = SYNTH_OPS if width == 128 else SCALAR_OPS
-    ops = [o for o in base_ops if o not in ("mulhu", "udiv", "urem")]
+    # 0.4.9 : les casts sont hors espace de recherche SMT (miroir du
+    # moteur Rust) — évalués et certifiables, jamais émis ici.
+    ops = [o for o in base_ops
+           if o not in ("mulhu", "udiv", "urem", "zext", "sext", "trunc")]
     n_ops = len(ops)
     ops_by_name = {op: k for k, op in enumerate(ops)}
     K = free_consts

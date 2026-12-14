@@ -106,35 +106,85 @@ class SymMem:
         return None
 
 
+def _block_ptr_bases(block, noalias_params):
+    """Résolution des bases `noalias` des pointeurs d'un bloc : un pointeur
+    défini par getelementptr hérite de la base de son opérande pointeur ;
+    un paramètre noalias est sa propre base. Point fixe (GEP en chaîne).
+    Les pointeurs issus d'autres définitions (load, call, …) restent hors
+    carte : base inconnue = raisonnement conservative."""
+    base = {p: p for p in noalias_params}
+    changed = True
+    while changed:
+        changed = False
+        for inst in block.insts:
+            if inst.op != "getelementptr" or not inst.dst or not inst.ops:
+                continue
+            if inst.dst in base:
+                continue
+            ptr = inst.ops[0].strip()
+            if ptr.startswith("ptr "):
+                ptr = ptr[4:].strip()
+            if not ptr.startswith("%"):
+                continue
+            src = base.get(ptr[1:])
+            if src is not None:
+                base[inst.dst] = src
+                changed = True
+    return base
+
+
+def _ptr_base(ptr, bases, noalias_params):
+    # les regex load/store capturent le nom SSA SANS '%' ; les opérandes
+    # GEP le portent — normaliser ici.
+    name = ptr[1:] if ptr.startswith("%") else ptr
+    if not name:
+        return None
+    if name in noalias_params:
+        return name
+    return bases.get(name)
+
+
 def memory_candidates(func):
     """Candidats de réécriture mémoire d'une fonction (un bloc à la fois,
     aucune hypothèse inter-blocs) : store-load forwarding et élimination de
     lectures redondantes. Chaque candidat : dict(kind, line (physique 1-based),
     dst, repl, span). Un store, un call ou une instruction inconnue
     invalident tout ; un load n'invalide rien (il ne modifie pas la
-    mémoire)."""
+    mémoire).
+
+    0.4.9 — raisonnement `noalias` : un store via un pointeur dont la base
+    est un paramètre `noalias` ne peut chevaucher ni les accès via une
+    AUTRE base `noalias`, ni les accès à base inconnue ; il n'invalide donc
+    ni le forwarding vers ces pointeurs, ni (réciproquement) le sien face
+    à un store d'une autre base `noalias`. Toute autre combinaison (base
+    inconnue, même base) reste conservative : invalidation."""
     out = []
     for b in func.blocks:
-        valid_store = None
+        valid_stores = []
         valid_load = None
+        bases = _block_ptr_bases(b, func.noalias_params)
         for inst in b.insts:
             if inst.op == "load":
                 if inst.line_first != inst.line_last:
-                    valid_store = None
+                    valid_stores = []
                     valid_load = None
                     continue
                 norm = re.sub(r"\s+", " ", inst.text).strip()
                 m = _LOAD_RE.match(norm)
                 if not m:
-                    valid_store = None
+                    valid_stores = []
                     valid_load = None
                     continue
                 dst, w, ptr = m.group(1), m.group(2), m.group(3)
-                if valid_store and valid_store[0] == ptr \
-                        and valid_store[2] == w:
+                fwd = None
+                for q, val, sw, _base in reversed(valid_stores):
+                    if q == ptr and sw == w:
+                        fwd = (val, w)
+                        break
+                if fwd:
                     out.append({"kind": "forward",
                                 "line": inst.line_first, "dst": dst,
-                                "repl": valid_store[1], "ptr": ptr,
+                                "repl": fwd[0], "ptr": ptr,
                                 "w": w})
                     valid_load = (ptr, dst, w)
                     continue
@@ -150,13 +200,22 @@ def memory_candidates(func):
                 norm = re.sub(r"\s+", " ", inst.text).strip()
                 m = _STORE_RE.match(norm)
                 if not m:
-                    valid_store = None
+                    valid_stores = []
                     valid_load = None
                     continue
-                valid_store = (m.group(3), m.group(2), m.group(1))
+                new_ptr, new_val, new_w = (m.group(3), m.group(2),
+                                           m.group(1))
+                new_base = _ptr_base(new_ptr, bases, func.noalias_params)
+                if new_base is not None:
+                    valid_stores = [s for s in valid_stores
+                                    if s[3] is not None
+                                    and s[3] != new_base]
+                else:
+                    valid_stores = []
+                valid_stores.append((new_ptr, new_val, new_w, new_base))
                 valid_load = None
             elif inst.op in _MEM_BARRIERS:
-                valid_store = None
+                valid_stores = []
                 valid_load = None
     return out
 

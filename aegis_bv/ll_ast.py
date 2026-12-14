@@ -192,15 +192,19 @@ class Block:
 
 class Func:
     __slots__ = ("name", "ret_type", "params", "blocks",
-                 "line_first", "line_last")
+                 "line_first", "line_last", "noalias_params")
 
-    def __init__(self, name, ret_type, params):
+    def __init__(self, name, ret_type, params, noalias_params=None):
         self.name = name
         self.ret_type = ret_type
         self.params = params
         self.blocks = []
         self.line_first = None
         self.line_last = None
+        # 0.4.9 : noms des paramètres porteurs de l'attribut `noalias`
+        # (émis par rustc pour toutes les références &mut). Vide par
+        # défaut — l'absence d'information reste conservative.
+        self.noalias_params = noalias_params or frozenset()
 
     def def_types(self):
         """{nom SSA: Ty} pour TOUTES les définitions de la fonction."""
@@ -334,6 +338,20 @@ class Parser:
             params.append((pname, ty))
         return params
 
+    @staticmethod
+    def _noalias_names(text):
+        """Noms des paramètres porteurs de `noalias` dans la liste de
+        paramètres d'un define. Seuls les tokens `%nom` nus comptent —
+        les groupes d'attributs (`byval(%t)`, …) ne commencent pas par `%`."""
+        out = set()
+        for p in _split_top(text):
+            toks = p.split()
+            if "noalias" in toks:
+                for t in toks:
+                    if t.startswith("%"):
+                        out.add(t[1:])
+        return frozenset(out)
+
     def _parse_function(self, i):
         ln = self.lines[i]
         txt = self._text(ln)
@@ -347,7 +365,8 @@ class Parser:
         ret_ty = parse_type(m.group(1))
         name = m.group(2)
         params = self._parse_params(m.group(3))
-        func = Func(name, ret_ty, params)
+        func = Func(name, ret_ty, params,
+                    noalias_params=self._noalias_names(m.group(3)))
         self.module.functions.append(func)
         span = self.lines.spans[i] if i < len(self.lines.spans) else None
         if span:

@@ -507,6 +507,11 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if cd is not None and cd[2] < spec_cost:
         log(f"étage constdiv : coût {cd[2]}")
         candidates.append(("constdiv", cd[0], cd[1], cd[2]))
+        # 0.4.9 : comme constmul, un candidat constdiv à réduction stricte
+        # suffit — la course lourde Rust ∥ Bitwuzla est court-circuitée
+        # (plan adaptatif « specialized_candidate_available ») et le
+        # candidat passe directement à la certification Lean 4.
+        specialized_candidate = True
 
     # ── 0.4.8 : synthèse arithmétique non-linéaire (identités modulaires
     # composées — reconstruction div/mod, réassociation mul, chaînes
@@ -801,6 +806,21 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             log("tcb_guard IR candidat refusé : " + ", ".join(_tcb_cand["codes"]))
             continue
         cur_cexs = list(cexs)
+
+        def _feed_cex(cx):
+            # 0.4.9 — boucle CEGIS rapide : un contre-exemple qui réfute un
+            # candidat est injecté IMMÉDIATEMENT dans le jeu de tests L1 du
+            # moteur Rust (via --cex, en tête des 16 lanes) pour toutes les
+            # recherches suivantes — toute une famille de faux candidats
+            # est éliminée d'un coup. Oracle, jamais juge : l'injection
+            # n'affaiblit aucune preuve (les oracles restent complets).
+            if cx is None:
+                return
+            if cx not in cexs:
+                cexs.append(cx)
+            if cx not in cur_cexs:
+                cur_cexs.append(cx)
+
         ok = False
         nfacts = None
         # V23 : preuve rapide 128-bit pour l'étage "logic" (lut3/SWAR).
@@ -814,7 +834,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
-                if cex not in cur_cexs:
+                _cex_new = cex not in cur_cexs
+                _feed_cex(cex)
+                if _cex_new:
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = True
@@ -830,7 +852,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
-                if cex not in cur_cexs:
+                _cex_new = cex not in cur_cexs
+                _feed_cex(cex)
+                if _cex_new:
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = True
@@ -852,7 +876,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
-                if cex not in cur_cexs:
+                _cex_new = cex not in cur_cexs
+                _feed_cex(cex)
+                if _cex_new:
                     log(f"↻ CEX x=0x{cex[0]:016x}")
                 continue
             ok = const_div.verify_rewrites_exact(
@@ -872,7 +898,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     cand, spec_prog, cconsts, n_inputs,
                     spec_consts=consts, width=width)
                 if not bz_ok and cex2 is not None and cex2 not in cur_cexs:
-                    cur_cexs.append(cex2)
+                    _feed_cex(cex2)
                     log(f"↻ CEX Bitwuzla x=0x{cex2[0]:016x}")
                     ok = False
         else:
@@ -895,7 +921,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 if cex is None or cex in cur_cexs:
                     ok = False
                     break
-                cur_cexs.append(cex)
+                _feed_cex(cex)
                 log(f"↻ CEX x=0x{cex[0]:016x}")
         # 0.4.7 --certify-ct : le candidat ct_branchless PEUT coûter plus
         # que la spec — la transformation constant-time (select → masque
@@ -1251,12 +1277,13 @@ _tcb_last_audit = None
 
 
 def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt,
-                      pending=None):
+                      pending=None, detail=None):
     global _tcb_audit_count, _tcb_last_audit
     _tcb_audit_count += 1
     _tcb_last_audit = {"kind": kind, "name": name, "lean_status": lean_status,
                        "audit_ok": audit_ok, "codes": list(codes or []),
-                       "pending": pending, "seconds": round(dt, 3)}
+                       "pending": pending, "seconds": round(dt, 3),
+                       "detail": detail}
     if pending is not None:
         # Audit NON final (artefact absent/non encore écrit, oracle non
         # exécutable) : ce n'est PAS une décision négative — REJECT est
@@ -1270,8 +1297,11 @@ def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt,
     else:
         label = f"SKIP(lean={lean_status})"
     import sys as _sys
-    _sys.stderr.write(f"[TCB] {kind} {name} | lean={lean_status} "
-                      f"| audit={label} | t={dt:.3f}s\n")
+    _line = (f"[TCB] {kind} {name} | lean={lean_status} "
+             f"| audit={label} | t={dt:.3f}s")
+    if lean_status == "FAIL" and _tcb_last_audit.get("detail"):
+        _line += " | " + str(_tcb_last_audit["detail"])[:200]
+    _sys.stderr.write(_line + "\n")
 
 
 def _tcb_ledger():
@@ -1307,8 +1337,11 @@ def _tcb_audit_run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         _tcb_record_audit("run_lean", os.path.basename(path), "OK",
                           verdict["ok"], verdict["codes"], dt)
     else:
+        _detail = None
+        if status == "FAIL" and isinstance(info, str) and info:
+            _detail = " ".join(info.split())[-180:]
         _tcb_record_audit("run_lean", os.path.basename(path), status,
-                          None, [], dt)
+                          None, [], dt, detail=_detail)
     if not keep_eff:
         try:
             if os.path.exists(path):

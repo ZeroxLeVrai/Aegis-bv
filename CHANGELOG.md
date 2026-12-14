@@ -3,6 +3,36 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.4.9 — constdiv Lean complet, casts zext/sext/trunc, noalias, CEGIS
+
+- **Phase 1 — correctifs constdiv & budgets SMT** : preuves Lean 4 des
+  divisions constantes restructurées (`const_div.lean_nat_facts` — pont
+  `Nat.div_add_mod` + `omega`, formes hQ/hsp validées CI pour les `udiv`
+  simples) ; les `urem`/`increment` (div_1/2/3/5) restent refusés
+  FAIL-CLOSED par le kernel Lean (terme monolithique trop profond) —
+  candidats conservés et validés exhaustivement côté
+  `verify_rewrites_exact`, jamais de statut sans preuve ; timeout SMT
+  Bitwuzla `balanced` 300 s → 15 s (`extreme` inchangé) ; court-circuit
+  de la course Rust ∥ Bitwuzla dès qu'un étage spécialisé (constmul ou
+  constdiv) fournit un candidat à réduction stricte de coût ;
+  diagnostics `[TCB] run_lean` enrichis (stderr Lean tronqué).
+- **Phase 2 — conversions de largeur de bout en bout** : `zext`, `sext`,
+  `trunc` natifs (`ir.py` : évaluation exacte, k = largeur source via
+  registre constant ; `egraph.py` : absorption composition + traversée de
+  masque ; `lean_judge.py` : `zeroExtend`/`signExtend`/`extractLsb'` ;
+  `engine.rs`/`engine_word.rs` : évaluation Rust miroir 8→128 bits, hors
+  espace de recherche) — différentiel Python↔Rust et révalidation
+  pipeline fail-closed.
+- **Phase 3 — noalias & boucle CEGIS** : attribut `noalias` des
+  paramètres parsé dans `ll_ast.py` (`Func.noalias_params`) et exploité
+  dans `mem_sym.py` (résolution des bases via chaînes de `getelementptr`,
+  store-to-load forwarding entre tableaux `noalias` distincts, restes
+  conservatives) ; contre-exemples Bitwuzla/diff injectés immédiatement
+  dans le jeu de tests L1 du moteur Rust (`--cex`) — familles entières de
+  faux candidats éliminées d'un coup, oracles et preuves inchangés.
+- **Phase 4 — consolidation** : versions alignées 0.4.9, suite
+  `tests/test_049_roadmap.py`.
+
 ## 0.4.8 — Contrôle de flux complet, SIMD 8/16, synthèse non-linéaire
 
 - **Phase 1 — contrôle de flux** : `ll_ast.lift_diamonds` (losanges
