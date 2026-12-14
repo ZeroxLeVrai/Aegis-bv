@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.7 (1 page)
+# ARCHITECTURE — Aegis-bv 0.4.8 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -69,6 +69,34 @@
   commutativité, associativité, De Morgan) et arithmétique (`toNat` +
   `omega`), garde `(hw : w ≥ 1)` ; promotion automatique
   `PARAMETRIC_LEAN_OK` dans le pipeline (repli silencieux à largeur fixe).
+
+## Modules 0.4.8 — contrôle de flux, SIMD 8/16, non-linéaire, benchmark
+- `ll_ast.py` (étendu) : `lift_diamonds` (losanges `br`+`phi` multi-
+  instructions → `select`, branches pures fusionnées), `unroll_small_loops`
+  (boucles pures à compteur constant N ≤ 8, mono-bloc ou latch séparé,
+  accumulateurs chaînés `%v.u{k}` — fail-soft : borne non littérale ou
+  prédécesseurs multiples → boucle intacte), `lower_llvm_intrinsics`
+  (llvm.fshl/fshr→rotations, bswap/bitreverse→shifts+masques,
+  {u,s}{min,max}→icmp+select ; SEUL i64, fail-closed), `cfg_segments` +
+  `count_cfg_opportunities`.
+- `ir.py` / `emit_simd.py` : ops vectorielles 8/16 bits (vadd8/16, vsub8/16,
+  vsaddsat8/16, vssubsat8/16) sur 128/256/512 — évaluation par voie exacte,
+  encodage Lean par tranches, intrinsèques C/Rust AVX2/AVX-512 + NEON
+  (vqaddq/vqsubq).
+- `nonlin_synth.py` : identités modulaires composées hors de portée SMT —
+  reconstruction div/mod (`x = d·(x/d) + (x%d)`, coût 1 au lieu de 46),
+  réassociation `mul(mul(x,a),b) → mul(x, a·b)`, chaînes add/sub constantes ;
+  juge Lean 4 arithmétique exact (`toNat` + `omega`) — l'inverse modulaire
+  `udiv exact` est JAMAIS émis (faux en enveloppé, w=3 d=3 x=3).
+- `frontend.py` : abaissement des intrinsèques i64 avant le garde
+  `_LL_FORBIDDEN` ; DCE à ré-étiquetage compact des registres (les blocs à
+  code mort ne tombent plus dans `validate_regs`).
+- `opt_aegis.py` : pré-passe `_intrinsic_prepass` (fail-soft), fusion des
+  blocs CFG (priorité aux zones losange/boucle sur les fragments scanner),
+  rapport `diamonds`/`unrolled`/`intrinsics`.
+- `benchmarks/report_md.py` : rapport comparatif `clang -O3` vs Aegis
+  (cycles llvm-mca, coût IR, latence, temps de preuve, verdicts) —
+  `python3 benchmarks/run.py --report benchmarks/report.md`.
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`

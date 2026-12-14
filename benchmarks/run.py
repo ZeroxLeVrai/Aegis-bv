@@ -42,6 +42,10 @@ def main(argv=None):
     ap.add_argument("--cpu", default=None, metavar="CPU",
                     help="-mcpu transmis à llvm-mca (défaut : llvm-mca natif)")
     ap.add_argument("--clang", default="clang", metavar="EXE")
+    ap.add_argument("--report", default=None, metavar="CHEMIN",
+                    help="0.4.8 : écrit le rapport Markdown comparatif "
+                         "(défaut : benchmarks/report.md si --report sans "
+                         "valeur n'est pas requis — passer un chemin)")
     args = ap.parse_args(argv)
 
     rows = suite.run_suite(clang=args.clang, cpu=args.cpu,
@@ -76,6 +80,19 @@ def main(argv=None):
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=1, default=str)
         print(f"JSON → {args.json}")
+    if args.report:
+        from benchmarks.report_md import report_md
+        import aegis_bv
+        md = report_md(rows, meta={
+            "version": aegis_bv.__version__,
+            "cpu": args.cpu or "natif llvm-mca",
+            "clang": args.clang,
+        })
+        d = os.path.dirname(os.path.abspath(args.report)) or "."
+        os.makedirs(d, exist_ok=True)
+        with open(args.report, "w", encoding="utf-8") as f:
+            f.write(md)
+        print(f"Markdown → {args.report}")
     return 0
 
 

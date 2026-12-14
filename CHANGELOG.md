@@ -3,6 +3,31 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.4.8 — Contrôle de flux complet, SIMD 8/16, synthèse non-linéaire
+
+- **Phase 1 — contrôle de flux** : `ll_ast.lift_diamonds` (losanges
+  `br`+`phi` à branches pures arbitraires → blocs linéaires à `select`,
+  multi-`phi`, renommage SSA chirurgical), `unroll_small_loops` (boucles
+  pures à compteur constant N ≤ 8, formes mono-bloc ET latch séparé,
+  compteurs + accumulateurs + phis invariants, gardes fail-soft strictes),
+  intégration `ast_scan_blocks` / `opt_aegis` (zones CFG prioritaires sur
+  les fragments scanner).
+- **Phase 2 — SIMD 8/16 bits + intrinsèques LLVM** : `vadd8/16`, `vsub8/16`,
+  `vsaddsat8/16`, `vssubsat8/16` sur 128/256/512 (évaluation par voie,
+  encodage Lean par tranches prouvé en CI, émission AVX2/AVX-512 `_mm*`,
+  `_mm256*`, `_mm512*` + NEON `vqaddq`/`vqsubq`) ; intrinsèques
+  `llvm.fshl/fshr/bswap/bitreverse/{u,s}{min,max}` abaissés en IR pur i64
+  (fail-closed : toute autre signature reste refusée).
+- **Phase 3 — synthèse non-linéaire** : `nonlin_synth.py` (reconstruction
+  div/mod, réassociation mul, chaînes add/sub constantes) branché au
+  pipeline (étage `nonlin`) ; preuves routées vers `toNat` + `omega` —
+  là où le bit-blasting SMT des mul/div 64 bits explose.
+- **Phase 4 — benchmark & consolidation** : `benchmarks/report_md.py`
+  (tableau Markdown reproductible clang -O3 vs Aegis, verdicts, décompte),
+  `--report` dans `benchmarks/run.py` ; corrections structurantes :
+  DCE `parse_ll` à registres compactés, check slicer scoped par fonction,
+  fusion CFG `opt_aegis` ; versions alignées 0.4.8.
+
 ## 0.4.7 — Preuves polymorphes universelles, Constant-Time certifié, PCC
 
 - **Phase 1 — preuves polymorphes ∀ (w : Nat) étendues** : `lean_judge`

@@ -180,7 +180,21 @@ def _render_ll_block(text, block, ent):
         return None
     target = block["value"]
     start, end = spans[0][0], spans[-1][1]
-    outside = text[:start] + text[end:]
+    # Les noms SSA LLVM sont scoped PAR FONCTION : un %t1 de @a ne peut
+    # jamais confliger avec un %t1 de @b. Le check « defs utilisées hors
+    # span » est donc restreint au corps de la fonction englobante — un
+    # homonyme dans une AUTRE fonction ne doit pas bloquer la réécriture
+    # (les segments CFG 0.4.8 déroulés redefine des noms courants).
+    fs = text.rfind("define", 0, start)
+    if fs < 0:
+        fs = 0
+    ob = text.find("{", fs)
+    if ob < 0 or ob > start:
+        ob = fs
+    ce = text.find("\n}", start)
+    if ce < 0:
+        ce = len(text)
+    outside = text[ob:ce][:start - ob] + text[ob:ce][end - ob:]
     # 1) un temp du segment (≠ cible) utilisé ailleurs ⇒ le supprimer
     #    casserait la suite : bloc inchangé.
     for name in block["defs"]:

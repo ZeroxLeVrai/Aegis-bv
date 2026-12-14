@@ -662,7 +662,15 @@ def mini_function(seg, ret_name=None, types=None):
                     break
     if target is None:
         return None
-    rename = {u: f"p{i}" for i, u in enumerate(free)}
+    used = set(defs)
+    rename = {}
+    for i, u in enumerate(free):
+        j = i
+        while f"p{j}" in used:
+            j += 1
+        name = f"p{j}"
+        used.add(name)
+        rename[u] = name
 
     def ren(ln):
         return re.sub(r"%([\w.$]+)",
@@ -684,6 +692,764 @@ def _line_offsets(text):
     return starts
 
 
+# ══════════════════ 0.4.8 — contrôle de flux complet ══════════════════
+# Lifting des losanges `br` + `phi` (multi-instructions, multi-phi) et
+# déroulage des petites boucles pures à borne constante. Les deux passes
+# sont AST-pures et FAIL-SOFT : tout motif non reconnu, non dominant ou
+# non contigu laisse la fonction STRICTEMENT intacte.
+
+CFG_MAX_BRANCH_INSTS = 24
+UNROLL_MAX_N = 8
+
+
+def _br_info(inst):
+    """(condition|None, labels) d'un terminator `br`."""
+    rest = inst.ops[0] if inst.ops else ""
+    labels = re.findall(r"label\s+%([\w.$-]+)", rest)
+    m = re.match(r"^i1\s+%([\w.$]+)", rest)
+    cond = m.group(1) if m else None
+    return cond, labels
+
+
+def _phi_incoming(inst):
+    """[(valeur, label)] d'un `phi` — valeur : nom SSA (%x) ou littéral.
+
+    NB : _parse_barrier stocke ops comme CHAÎNE brute pour les phi
+    (ops[0] serait 'i') — on gère les deux formes."""
+    ops = inst.ops
+    rest = ops if isinstance(ops, str) else (ops[0] if ops else "")
+    return re.findall(r"\[\s*([^,\[\]]+?)\s*,\s*%([\w.$-]+)\s*\]", rest)
+
+
+def _int_ty_ok(ty):
+    return (ty is not None and ty.is_integer_like
+            and 8 <= (ty.scalar_bits or 0) <= 128)
+
+
+def _inst_uses(inst):
+    return set(re.findall(r"%([\w.$]+)", inst.text))
+
+
+def _defs_of(insts):
+    return {i.dst: i.type for i in insts if i.dst}
+
+
+def _pure_body(block):
+    """Bloc à corps pur se terminant par un `br` inconditionnel : retourne
+    le label cible, ou None."""
+    if len(block.insts) < 1:
+        return None
+    last = block.insts[-1]
+    if last.op != "br":
+        return None
+    _cond, labels = _br_info(last)
+    if len(labels) != 1:
+        return None
+    if any(i.op not in PURE_OPS for i in block.insts[:-1]):
+        return None
+    return labels[0]
+
+
+def _term_refs(block):
+    """Labels référencés par le terminator d'un bloc."""
+    if not block.insts:
+        return set()
+    last = block.insts[-1]
+    if last.op in TERM_OPS:
+        return set(re.findall(r"%([\w.$-]+)", last.text))
+    return set()
+
+
+def _fresh_renames(defs, used, suffix):
+    """Noms fraîs suffixés pour les defs d'une branche."""
+    ren = {}
+    for d in defs:
+        cand = d + suffix
+        k = 1
+        while cand in used:
+            cand = f"{d}{suffix}{k}"
+            k += 1
+        used.add(cand)
+        ren[d] = cand
+    return ren
+
+
+def _rename_line(ln, ren):
+    return re.sub(r"%([\w.$]+)",
+                  lambda m: "%" + ren.get(m.group(1), m.group(1)), ln)
+
+
+def _find_diamonds(func):
+    """Losanges purs `entry -> {then, else} -> merge` : branches à corps
+    PUR arbitraire, merge ouvert par des `phi` (nombre quelconque) suivis
+    d'instructions pures puis d'un `ret`. Retourne les 4 blocs par tuple
+    (entry, tb, eb, merge)."""
+    blocks = {b.label: b for b in func.blocks}
+    out = []
+    for entry in func.blocks:
+        if not entry.insts or entry.insts[-1].op != "br":
+            continue
+        cond, labels = _br_info(entry.insts[-1])
+        if cond is None or len(labels) != 2:
+            continue
+        tb_lab, eb_lab = labels
+        if tb_lab == eb_lab:
+            continue
+        tb, eb = blocks.get(tb_lab), blocks.get(eb_lab)
+        if tb is None or eb is None:
+            continue
+        t_tgt, e_tgt = _pure_body(tb), _pure_body(eb)
+        if t_tgt is None or e_tgt is None or t_tgt != e_tgt:
+            continue
+        if t_tgt in (tb_lab, eb_lab, entry.label):
+            continue
+        merge = blocks.get(t_tgt)
+        if merge is None or not merge.insts:
+            continue
+        if len(tb.insts) - 1 + len(eb.insts) - 1 > CFG_MAX_BRANCH_INSTS:
+            continue
+        # 1) la condition vient d'un icmp du bloc entry ;
+        if not any(i.dst == cond and i.op == "icmp" for i in entry.insts):
+            continue
+        # 2) le merge n'a pas d'autre prédécesseur que les deux branches ;
+        preds = set()
+        for b in func.blocks:
+            if b.label in (tb_lab, eb_lab):
+                continue
+            preds |= _term_refs(b) & {t_tgt}
+        if preds:
+            continue
+        # 3) les branches ne se lisent pas l'une l'autre ;
+        t_defs = _defs_of(tb.insts[:-1])
+        e_defs = _defs_of(eb.insts[:-1])
+        if t_defs.keys() & _uses_of(eb.insts[:-1]):
+            continue
+        if e_defs.keys() & _uses_of(tb.insts[:-1]):
+            continue
+        # 4) types entiers supportés partout où une def est produite ;
+        if not all(_int_ty_ok(t) for t in
+                   list(t_defs.values()) + list(e_defs.values())):
+            continue
+        # 5) merge = phis (arbitraires) puis pur puis un seul `ret`.
+        k = 0
+        while k < len(merge.insts) and merge.insts[k].op == "phi":
+            k += 1
+        rest = merge.insts[k:]
+        if not rest or rest[-1].op != "ret":
+            continue
+        if any(i.op not in PURE_OPS for i in rest[:-1]):
+            continue
+        m_defs = _defs_of(rest[:-1])
+        if not all(_int_ty_ok(i.type) for i in merge.insts[:k]) \
+                or not all(_int_ty_ok(t) for t in m_defs.values()):
+            continue
+        # 6) les phis lisent exactement [alors, sinon] (ordre quelconque) ;
+        #    chaque valeur domine son prédécesseur : def de la branche,
+        #    def du bloc entry, paramètre ou littéral — JAMAIS une def de
+        #    l'autre branche ;
+        entry_defs = _defs_of(entry.insts[:-1])
+        param_names = {n for n, _t in func.params if n}
+        ok = True
+        for phi in merge.insts[:k]:
+            incs = _phi_incoming(phi)
+            if len(incs) != 2 or {lab for _v, lab in incs} != {tb_lab, eb_lab}:
+                ok = False
+                break
+            for val, lab in incs:
+                src_defs = t_defs if lab == tb_lab else e_defs
+                name = val.strip()[1:] if val.strip().startswith("%") else None
+                if name is not None and name not in src_defs \
+                        and name not in entry_defs and name not in param_names:
+                    ok = False
+                    break
+            if not ok:
+                break
+        if not ok:
+            continue
+        # 7) le merge ne lit aucune def de branche hors phi (dominance SSA).
+        if (t_defs.keys() | e_defs.keys()) & _uses_of(rest[:-1]):
+            continue
+        out.append((entry, tb, eb, merge))
+    return out
+
+
+def _uses_of(insts):
+    uses = set()
+    for i in insts:
+        uses |= _inst_uses(i) - {i.dst}
+    return uses
+
+
+def _lift_diamond(func, entry, tb, eb, merge, used):
+    """Un losange → segment linéaire (format segment pur, cf.
+    pure_segments). Retourne None si les lignes ne sont pas contiguës."""
+    tb_lab, eb_lab = tb.label, eb.label
+    t_ren = _fresh_renames(_defs_of(tb.insts[:-1]), used, ".4t")
+    e_ren = _fresh_renames(_defs_of(eb.insts[:-1]), used, ".4e")
+    lines = [i.text for i in entry.insts[:-1]]
+    lines += [_rename_line(i.text, t_ren) for i in tb.insts[:-1]]
+    lines += [_rename_line(i.text, e_ren) for i in eb.insts[:-1]]
+    k = 0
+    while k < len(merge.insts) and merge.insts[k].op == "phi":
+        k += 1
+    ty_strs = {}
+    for phi in merge.insts[:k]:
+        incs = _phi_incoming(phi)
+        v_t = v_e = None
+        for val, lab in incs:
+            if lab == tb_lab:
+                v_t = val.strip()
+            else:
+                v_e = val.strip()
+        # une valeur de phi venant d'une def de branche porte le nom
+        # RENOMMÉ (les defs de branche ont été suffixées ci-dessus) ;
+        if v_t and v_t.startswith("%"):
+            v_t = "%" + t_ren.get(v_t[1:], v_t[1:])
+        if v_e and v_e.startswith("%"):
+            v_e = "%" + e_ren.get(v_e[1:], v_e[1:])
+        ty_strs[phi.dst] = (
+            (phi.ops.split("[", 1)[0].strip()
+             if isinstance(phi.ops, str)
+             else (phi.ops[0].split("[", 1)[0].strip() if phi.ops else "i64"))
+            or "i64")
+        lines.append(f"%{phi.dst} = select i1 %{_br_info(entry.insts[-1])[0]}"
+                     f", {ty_strs[phi.dst]} {v_t}, {ty_strs[phi.dst]} {v_e}")
+    rest = merge.insts[k:]
+    lines += [i.text for i in rest[:-1]]
+    defs = dict(_defs_of(entry.insts[:-1]))
+    for i in tb.insts[:-1]:
+        if i.dst:
+            defs[t_ren[i.dst]] = i.type
+    for i in eb.insts[:-1]:
+        if i.dst:
+            defs[e_ren[i.dst]] = i.type
+    for phi in merge.insts[:k]:
+        defs[phi.dst] = phi.type
+    for i in rest[:-1]:
+        if i.dst:
+            defs[i.dst] = i.type
+    first = entry.insts[0].line_first
+    last_src = rest[-2] if len(rest) >= 2 else merge.insts[k - 1]
+    last = last_src.line_last if len(rest) >= 2 else \
+        merge.insts[k - 1].line_last
+    if first is None or last is None or last < first:
+        return None
+    if not _zone_exclusive(func, (entry, tb, eb, merge), first, last):
+        return None
+    types = func.def_types()
+    types.update(defs)
+    ret_name = None
+    m = re.match(r"^ret\s+\S+\s+%([\w.$]+)\s*$", rest[-1].text.split(";")[0]
+                 .strip())
+    if m and m.group(1) in defs:
+        ret_name = m.group(1)
+    return {"lines": lines, "defs": defs, "types": types, "kind": "diamond",
+            "first_line": first, "last_line": last, "ret_name": ret_name}
+
+
+def lift_diamonds(func):
+    """0.4.8 — tous les losanges purs d'une fonction → segments linéaires
+    (chaque phi devient un select ; les branches pures sont fusionnées).
+    La fonction d'origine n'est JAMAIS modifiée ; un losange non conforme
+    (branche impure, phi non dominant, lignes non contiguës) est ignoré
+    (fail-soft)."""
+    used = set(re.findall(r"%([\w.$]+)",
+                          " ".join(i.text for b in func.blocks
+                                   for i in b.insts)))
+    segs = []
+    covered = set()
+    for entry, tb, eb, merge in _find_diamonds(func):
+        seg = _lift_diamond(func, entry, tb, eb, merge, used)
+        if seg is None:
+            continue
+        span = set(range(seg["first_line"], seg["last_line"] + 1))
+        if span & covered:
+            continue
+        covered |= span
+        segs.append(seg)
+    return segs
+
+
+def unroll_small_loops(func):
+    """0.4.8 — déroulage des boucles pures à compteur constant.
+
+    Deux formes reconnues (même contrat) :
+
+        %i = phi i64 [ 0, %pre ], [ %inc, <retour> ]     (compteur)
+        %a = phi i64 [ v0, %pre ], [ %v, <retour> ]      (accumulateur)
+        ... corps PUR ...
+        %c = icmp ult|slt i64 %i, N    (1 ≤ N ≤ 8, littéral)
+        br i1 %c, label <retour>, label %exit
+
+    où <retour> est le bloc d'en-tête lui-même (boucle mono-bloc) ou un
+    latch séparé ne contenant que du pur. Chaque phi devient une
+    substitution : compteur → 0..N-1, accumulateur → chaîne de valeurs,
+    invariant → constante. Produit un segment LINÉAIRE pur (N copies du
+    corps + code de sortie), certifiable par le pipeline normal.
+    Fail-soft : borne non littérale, > UNROLL_MAX_N, corps impur,
+    prédécesseurs multiples, code de sortie vide → boucle intacte."""
+    blocks = {b.label: b for b in func.blocks}
+    types = func.def_types()
+    segs = []
+    for h in func.blocks:
+        scan = _unroll_scan(func, blocks, h)
+        if scan is None:
+            continue
+        seg = _unroll_segment(func, types, scan)
+        if seg is not None:
+            segs.append(seg)
+    return segs
+
+
+def _unroll_scan(func, blocks, h):
+    """Détecte une boucle déroulable dans le bloc d'en-tête `h`.
+    Retourne None ou un dict : body (insts copies), icmp, n_iter, phis
+    [(phi, genre, v_debut, v_boucle)], exit_pure, exit_b, back_lab,
+    inc, allowed."""
+    insts = h.insts
+    if len(insts) < 3:
+        return None  # EXIT1
+    n_phi = 0
+    while n_phi < len(insts) and insts[n_phi].op == "phi":
+        n_phi += 1
+    if n_phi == 0:
+        return None  # EXIT2
+    phis = insts[:n_phi]
+    rest = insts[n_phi:]
+    term = rest[-1]
+    cond, labels = _br_info(term)
+    latch = exit_lab = back_lab = None
+    if cond is not None and len(labels) == 2:
+        if labels[0] == h.label and labels[1] != h.label:
+            back_lab, exit_lab, latch = labels[0], labels[1], h
+        elif labels[1] == h.label and labels[0] != h.label:
+            back_lab, exit_lab, latch = labels[1], labels[0], h
+        else:
+            return None  # EXIT3
+        body = rest[:-1]
+    elif cond is None and len(labels) == 1:
+        lab = labels[0]
+        lb = blocks.get(lab)
+        if lb is None or lab == h.label or not lb.insts \
+                or lb.insts[-1].op != "br":
+            return None  # EXIT4
+        cond2, labels2 = _br_info(lb.insts[-1])
+        if cond2 is None or len(labels2) != 2:
+            return None  # EXIT5
+        if labels2[0] == h.label and labels2[1] != h.label:
+            back_lab, exit_lab = labels2[0], labels2[1]
+        elif labels2[1] == h.label and labels2[0] != h.label:
+            back_lab, exit_lab = labels2[1], labels2[0]
+        else:
+            return None  # EXIT6
+        latch = lb
+        cond = cond2
+        body = rest[:-1] + lb.insts[:-1]
+    else:
+        return None  # EXIT7
+    if exit_lab == h.label or exit_lab == latch.label:
+        return None  # EXIT8
+    if any(i.op not in PURE_OPS for i in body):
+        return None  # EXIT9
+    exit_b = blocks.get(exit_lab)
+    if exit_b is None or not exit_b.insts or exit_b.insts[-1].op != "ret":
+        return None  # EXIT10
+    exit_pure = exit_b.insts[:-1]
+    if not exit_pure or any(i.op not in PURE_OPS for i in exit_pure):
+        return None
+    # Prédécesseurs : exactement UN prédécesseur externe de l'en-tête
+    # (le phi d'entrée doit avoir une valeur de départ bien définie),
+    # le retour n'est atteint que depuis l'en-tête/latch, la sortie
+    # uniquement depuis le bloc de retour.
+    ext_pre = None
+    for b in func.blocks:
+        if b is h or b is latch:
+            continue
+        refs = _term_refs(b)
+        if h.label in refs:
+            if ext_pre is not None:
+                return None  # EXIT11
+            ext_pre = b
+        if exit_lab in refs:
+            return None  # EXIT12
+    if ext_pre is None:
+        return None  # EXIT13
+    if latch is not h:
+        for b in func.blocks:
+            if b is not h and latch.label in _term_refs(b):
+                return None
+    # Classification des phis : compteur (add %i, 1 dans le corps),
+    # accumulateur (valeur de retour définie dans le corps), invariant
+    # (valeur de retour == valeur d'entrée).
+    body_defs = {i.dst for i in body if i.dst}
+    loop_names = body_defs | {p.dst for p in phis}
+    phi_info = []
+    counter = None
+    inc = None
+    for phi in phis:
+        incs = _phi_incoming(phi)
+        if len(incs) != 2:
+            return None  # EXIT14
+        v_pre = v_loop = None
+        for val, lab in incs:
+            if lab == latch.label:
+                v_loop = val.strip()
+            elif ext_pre is not None and lab == ext_pre.label:
+                v_pre = val.strip()
+            else:
+                return None  # EXIT15
+        if v_pre is None or v_loop is None:
+            return None  # EXIT16
+        if v_pre.startswith("%") and v_pre[1:] in loop_names:
+            return None  # EXIT17
+        vname = v_loop[1:] if v_loop.startswith("%") else None
+        if vname is not None and vname in body_defs and vname != phi.dst:
+            d = next((i for i in body if i.dst == vname), None)
+            is_cnt = d is not None and re.match(
+                r"^%[\w.$]+\s*=\s*add\s+i(?:8|16|32|64|128)\s+%"
+                + re.escape(phi.dst) + r"\s*,\s*1\s*$",
+                d.text.split(";")[0].strip()) is not None
+            if is_cnt:
+                if counter is not None:
+                    return None  # EXIT18
+                counter, inc = phi, d
+            phi_info.append((phi, "acc", v_pre, vname))
+        elif v_loop == v_pre:
+            phi_info.append((phi, "inv", v_pre, None))
+        else:
+            return None  # EXIT19
+    if counter is None:
+        return None  # EXIT20
+    icmp = next((i for i in body if i.dst == cond and i.op == "icmp"), None)
+    if icmp is None:
+        return None  # EXIT21
+    m = re.match(r"^%[\w.$]+\s*=\s*icmp\s+(ult|slt)\s+"
+                 r"i(?:8|16|32|64|128)\s+%"
+                 + re.escape(counter.dst) + r"\s*,\s*(\d+)\s*$",
+                 icmp.text.split(";")[0].strip())
+    if not m:
+        return None  # EXIT22
+    n_iter = int(m.group(2))
+    if not 1 <= n_iter <= UNROLL_MAX_N:
+        return None  # EXIT23
+    body_copy = [i for i in body if i is not icmp]
+    used = set(re.findall(r"%([\w.$]+)",
+                          " ".join(i.text for b in func.blocks
+                                   for i in b.insts)))
+    for _phi, kind, _v_pre, vname in phi_info:
+        if kind != "acc":
+            continue
+        for k in range(n_iter):
+            if f"{vname}.u{k}" in used:
+                return None  # EXIT24
+    return {"body": body_copy, "icmp": icmp, "n_iter": n_iter,
+            "phis": phi_info, "exit_pure": exit_pure, "exit_b": exit_b,
+            "h": h, "latch": latch, "inc": inc, "counter": counter}
+
+
+def _unroll_segment(func, types, scan):
+    """Construit le segment déroulé (format segment pur) — None si la zone
+    n'est pas contiguë (bloc étranger ou insts hors bornes).
+
+    Sémantique SSA : la def de boucle `%v` d'un accumulateur est renommée
+    `%v.u0..%v.u{N-1}` (une par itération) ; les uses du phi avant la def
+    voient l'itération PRÉCÉDENTE, celles après la def voient la valeur
+    fraîche — exactement le contrat du phi."""
+    body = scan["body"]
+    n_iter = scan["n_iter"]
+    phi_info = scan["phis"]
+    counter = scan["counter"]
+    inc = scan["inc"]
+    h = scan["h"]
+    exit_pure = scan["exit_pure"]
+    allowed = (h, scan["latch"], scan["exit_b"])
+    accs = [(phi, vname) for phi, kind, _vp, vname in phi_info
+            if kind == "acc"]
+    body_lines = []
+    line_types = {}
+    for k in range(n_iter):
+        cur = {}
+        for phi, kind, v_pre, vname in phi_info:
+            if phi is counter:
+                cur[phi.dst] = str(k)
+            elif kind == "acc":
+                cur[phi.dst] = v_pre if k == 0 else f"%{vname}.u{k - 1}"
+            else:
+                cur[phi.dst] = v_pre
+        for i in body:
+            ln = i.text
+            for name, val in cur.items():
+                ln = _subst_reg(ln, name, val)
+            for _phi, vname in accs:
+                ln = _subst_reg(ln, vname, f"%{vname}.u{k}")
+            body_lines.append(ln)
+            if i.dst and i.dst not in line_types:
+                line_types[i.dst] = i.type
+    fin = {}
+    for phi, kind, v_pre, vname in phi_info:
+        if phi is counter:
+            fin[phi.dst] = str(n_iter)
+        elif kind == "acc":
+            fin[phi.dst] = f"%{vname}.u{n_iter - 1}"
+            fin[vname] = f"%{vname}.u{n_iter - 1}"
+        else:
+            fin[phi.dst] = v_pre
+    exit_lines = []
+    for i in exit_pure:
+        ln = i.text
+        for name, val in fin.items():
+            ln = _subst_reg(ln, name, val)
+        ln = _subst_reg(ln, inc.dst, str(n_iter))
+        exit_lines.append(ln)
+    lines = body_lines + exit_lines
+    defs = {}
+    for ln in lines:
+        m = re.match(r"^\s*%([\w.$]+)\s*=", ln)
+        if not m:
+            continue
+        name = m.group(1)
+        if name.endswith(".u") is False and name not in line_types \
+                and "." in name:
+            base = name.rsplit(".", 1)[0]
+        else:
+            base = name
+        defs[name] = line_types.get(base) or types.get(base)
+    first = h.insts[0].line_first
+    last = exit_pure[-1].line_last
+    if first is None or last is None or last < first:
+        return None
+    if not _zone_exclusive(func, allowed, first, last):
+        return None
+    tdict = dict(types)
+    tdict.update(defs)
+    ret_name = None
+    m = re.match(r"^ret\s+\S+\s+%([\w.$]+)\s*$",
+                 scan["exit_b"].insts[-1].text.split(";")[0].strip())
+    if m and m.group(1) in defs:
+        ret_name = m.group(1)
+    return {"lines": lines, "defs": defs, "types": tdict, "kind": "unroll",
+            "first_line": first, "last_line": last, "ret_name": ret_name}
+
+
+def _subst_reg(text, name, repl):
+    return re.sub(r"%(" + re.escape(name) + r")(?![\w.$])", repl, text)
+
+
+def _zone_exclusive(func, allowed, lo, hi):
+    """Aucun bloc étranger (hors `allowed`) n'a d'instruction dans
+    [lo, hi] — contiguïté textuelle de la zone réécrite."""
+    for b in func.blocks:
+        if b in allowed:
+            continue
+        for i in b.insts:
+            if i.line_first is not None and lo <= i.line_first <= hi:
+                return False
+            if i.line_last is not None and lo <= i.line_last <= hi:
+                return False
+    return True
+
+
+def cfg_segments(func):
+    """0.4.8 — tous les segments linéaires issus du contrôle de flux :
+    losanges br+phi levés (lift_diamonds) puis petites boucles déroulées
+    (unroll_small_loops). Les zones qui se chevauchent sont écartées
+    (les boucles gagnent : elles couvrent leur losange éventuel)."""
+    segs = lift_diamonds(func)
+    covered = set()
+    for s in segs:
+        covered |= set(range(s["first_line"], s["last_line"] + 1))
+    for s in unroll_small_loops(func):
+        span = set(range(s["first_line"], s["last_line"] + 1))
+        if span & covered:
+            continue
+        covered |= span
+        segs.append(s)
+    return segs
+
+
+def count_cfg_opportunities(text):
+    """(losanges, boucles déroulables) d'un module — observabilité du
+    rapport opt_aegis ; fail-soft (exception → (0, 0))."""
+    try:
+        mod = parse_module(text)
+        d = u = 0
+        for f in mod.functions:
+            d += len(lift_diamonds(f))
+            u += len(unroll_small_loops(f))
+        return d, u
+    except Exception:
+        return 0, 0
+
+
+# ═══════════ 0.4.8 — intrinsèques LLVM standards (Phase 2.2) ═══════════
+# llvm.fshl/fshr (funnel shift à opérandes identiques → rotation),
+# llvm.bswap, llvm.bitreverse (décomposés en shifts/masques), llvm.{u,s}{min,max}
+# (icmp + select). SEUL i64 est abaissé : le modèle IR du dépôt est 64 bits,
+# une décomposition 8/16/32 sur registre i64 non masqué ne serait PAS
+# exacte (fail-closed). Toute autre signature reste telle quelle et sera
+# refusée en aval — jamais convertie en silence.
+
+_INTRINSIC_CALL_RE = re.compile(
+    r"^(\s*)(%[\w.$]+)\s*=\s*call\s+i64\s+"
+    r"@llvm\.(fshl|fshr|bswap|bitreverse|umin|umax|smin|smax)\.i64"
+    r"\s*\((.*)\)\s*$")
+
+# (masque, shift) des étapes classiques ; bswap = dernières étapes.
+_BSWAP_STAGES = {64: [(0x00FF00FF00FF00FF, 8), (0x0000FFFF0000FFFF, 16)]}
+_BITREV_STAGES = {64: [(0x5555555555555555, 1), (0x3333333333333333, 2),
+                       (0x0F0F0F0F0F0F0F0F, 4), (0x00FF00FF00FF00FF, 8),
+                       (0x0000FFFF0000FFFF, 16)]}
+
+
+def _ll_split_args(s):
+    args, depth, cur = [], 0, ""
+    for ch in s:
+        if ch in "(<[{":
+            depth += 1
+        elif ch in ")>]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        args.append(cur.strip())
+    return args
+
+
+def _ll_arg(arg):
+    m = re.match(r"^i64\s+(?:(%[\w.$]+)|(-?\d+))$", arg.strip())
+    if not m:
+        return None
+    return (m.group(1)[1:] if m.group(1) else None,
+            int(m.group(2)) if m.group(2) else None)
+
+
+def _lower_one_intrinsic(name, args, dst, fresh):
+    """Lignes LLVM pures remplaçant l'appel — None si non supporté."""
+    if name in ("fshl", "fshr"):
+        if len(args) != 3:
+            return None
+        a, b, c = (_ll_arg(x) for x in args)
+        if a is None or b is None or c is None or a != b:
+            return None
+        if c[1] is None:
+            return None
+        src = f"%{a[0]}" if a[0] is not None else str(a[1])
+        amt = c[1] % 64
+        if amt == 0:
+            return [f"%{dst} = or i64 {src}, {src}"]
+        s1, s2 = (amt, (64 - amt) % 64) if name == "fshl" \
+            else ((64 - amt) % 64, amt)
+        op1, op2 = ("shl", "lshr") if name == "fshl" else ("lshr", "shl")
+        t1, t2 = fresh(dst), fresh(dst)
+        return [f"%{t1} = {op1} i64 {src}, {s1}",
+                f"%{t2} = {op2} i64 {src}, {s2}",
+                f"%{dst} = or i64 %{t1}, %{t2}"]
+    if name in ("bswap", "bitreverse"):
+        if len(args) != 1:
+            return None
+        a = _ll_arg(args[0])
+        if a is None:
+            return None
+        src = f"%{a[0]}" if a[0] is not None else str(a[1])
+        lines = []
+        cur = src
+        for mask, sh in (_BITREV_STAGES if name == "bitreverse"
+                         else _BSWAP_STAGES).get(64, []):
+            ta, tb, tc, td = fresh(dst), fresh(dst), fresh(dst), fresh(dst)
+            lines += [f"%{ta} = and i64 {cur}, {mask}",
+                      f"%{tb} = shl i64 %{ta}, {sh}",
+                      f"%{tc} = lshr i64 {cur}, {sh}",
+                      f"%{td} = and i64 %{tc}, {mask}"]
+            cur = f"%{fresh(dst)}"
+            lines.append(f"{cur} = or i64 %{tb}, %{td}")
+        half = 32
+        ta, tb = fresh(dst), fresh(dst)
+        lines += [f"%{ta} = shl i64 {cur}, {half}",
+                  f"%{tb} = lshr i64 {cur}, {half}",
+                  f"%{dst} = or i64 %{ta}, %{tb}"]
+        return lines
+    if name in ("umin", "umax", "smin", "smax"):
+        if len(args) != 2:
+            return None
+        a, b = (_ll_arg(x) for x in args)
+        if a is None or b is None:
+            return None
+
+        def opnd(x):
+            return f"%{x[0]}" if x[0] is not None else str(x[1])
+        pred = "slt" if name.startswith("s") else "ult"
+        cond = fresh(dst)
+        if name.endswith("min"):
+            sel = (opnd(a), opnd(b))
+        else:
+            sel = (opnd(b), opnd(a))
+        return [f"%{cond} = icmp {pred} i64 {opnd(a)}, {opnd(b)}",
+                f"%{dst} = select i1 %{cond}, i64 {sel[0]}, i64 {sel[1]}"]
+    return None
+
+
+def lower_llvm_intrinsics(text):
+    """Abaisse les appels d'intrinsèques LLVM i64 supportés en IR pur
+    (linéaire, même position SSA). Retourne le texte, INCHANGÉ si rien
+    n'est abaissé (les appels non supportés restent tels quels et seront
+    refusés en aval — fail-closed)."""
+    out = []
+    used = set(re.findall(r"%([\w.$]+)", text))
+    counter = [0]
+
+    def fresh(base):
+        while True:
+            counter[0] += 1
+            nm = f"{base}.ai{counter[0]}"
+            if nm not in used:
+                used.add(nm)
+                return nm
+
+    changed = False
+    for line in text.split("\n"):
+        code = line.split(";")[0].rstrip()
+        m = _INTRINSIC_CALL_RE.match(code)
+        if not m:
+            out.append(line)
+            continue
+        indent, dst, name, args_s = m.groups()
+        args = _ll_split_args(args_s)
+        repl = None
+        try:
+            repl = _lower_one_intrinsic(name, args, dst[1:], fresh)
+        except Exception:
+            repl = None
+        if repl is None:
+            out.append(line)
+            continue
+        changed = True
+        out.extend(indent + ln for ln in repl)
+    if not changed:
+        return text
+    return "\n".join(out)
+
+
+def count_lowerable_intrinsics(text):
+    """Nombre d'appels d'intrinsèques i64 abaissables — observabilité."""
+    n = 0
+    for line in text.split("\n"):
+        code = line.split(";")[0].rstrip()
+        m = _INTRINSIC_CALL_RE.match(code)
+        if not m:
+            continue
+        _indent, dst, name, args_s = m.groups()
+        try:
+            if _lower_one_intrinsic(name, _ll_split_args(args_s), dst[1:],
+                                    lambda _b: "_probe_") is not None:
+                n += 1
+        except Exception:
+            continue
+    return n
+
+
 def ast_scan_blocks(text):
     """Blocs purs du module au format du scanner (spans absolus compris),
     construits depuis l'AST. Chaque bloc est validé par parse_ll (mini-
@@ -697,8 +1463,25 @@ def ast_scan_blocks(text):
     out = []
     for f in mod.functions:
         idx = 0
+        cfg = []
+        try:
+            cfg = cfg_segments(f)
+        except Exception:
+            cfg = []
+        cfg_ranges = [(s["first_line"], s["last_line"]) for s in cfg]
+        segs = []
         for seg in pure_segments(f):
-            mf = mini_function(seg)
+            fl = seg["insts"][0].line_first
+            ll = seg["insts"][-1].line_last
+            if fl is None:
+                continue
+            if any(not (ll < a or fl > b) for a, b in cfg_ranges):
+                continue
+            segs.append((seg, "ast"))
+        for seg in cfg:
+            segs.append((seg, "cfg"))
+        for seg, src in segs:
+            mf = mini_function(seg, ret_name=seg.get("ret_name"))
             if not mf:
                 continue
             mini, free, target = mf
@@ -708,9 +1491,13 @@ def ast_scan_blocks(text):
                 continue
             if not prog:
                 continue
-            insts = seg["insts"]
-            a = insts[0].line_first
-            b = insts[-1].line_last
+            if src == "cfg":
+                a = seg["first_line"]
+                b = seg["last_line"]
+            else:
+                insts = seg["insts"]
+                a = insts[0].line_first
+                b = insts[-1].line_last
             if a is None or b is None or a - 1 >= nlines:
                 continue
             start = starts[a - 1]
@@ -722,6 +1509,6 @@ def ast_scan_blocks(text):
             out.append({"func": f.name, "index": idx, "prog": prog,
                         "consts": consts, "n_inputs": n, "inputs": free,
                         "value": target, "spans": [(start, end)],
-                        "defs": list(seg["defs"].keys()), "src": "ast"})
+                        "defs": list(seg["defs"].keys()), "src": src})
             idx += 1
     return out

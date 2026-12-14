@@ -48,15 +48,30 @@ def llvm_verify(text, timeout=60):
 
 
 def _merge_blocks(blocks, ast_blocks):
-    """Fusionne les blocs du scanner (prioritaires) et du parseur AST :
-    un bloc AST dont le span chevauche un bloc scanner est écarté, les
-    autres sont ajoutés, puis la liste est triée par position et
-    re-numérotée par fonction (clés (func, index) cohérentes)."""
+    """Fusionne les blocs du scanner et du parseur AST. 0.4.8 : les blocs
+    CFG (losanges/boucles levés, src="cfg") couvrent des zones multi-blocs
+    que le scanner ne voit qu'en fragments — un bloc scanner chevauchant
+    une zone CFG est ÉCARTÉ (la zone entière est optimisée d'un bloc) ;
+    entre un bloc scanner et un bloc AST simple, le scanner reste
+    prioritaire (comportement historique). Trié par position et
+    re-numéroté par fonction (clés (func, index) cohérentes)."""
     if not ast_blocks:
         return blocks
+    cfg_ranges = [(b["spans"][0][0], b["spans"][-1][1])
+                  for b in ast_blocks
+                  if b.get("src") == "cfg" and b.get("spans")]
+    kept = []
+    for b in blocks:
+        if not b.get("spans"):
+            kept.append(b)
+            continue
+        s, e = b["spans"][0][0], b["spans"][-1][1]
+        if any(s < ce and cs < e for cs, ce in cfg_ranges):
+            continue
+        kept.append(b)
     ranges = [(b["spans"][0][0], b["spans"][-1][1])
-              for b in blocks if b.get("spans")]
-    merged = list(blocks)
+              for b in kept if b.get("spans")]
+    merged = list(kept)
     for ab in ast_blocks:
         s, e = ab["spans"][0]
         if any(s < re_ and rs < e for rs, re_ in ranges):
@@ -69,6 +84,36 @@ def _merge_blocks(blocks, ast_blocks):
         b["index"] = c
         counts[b["func"]] = c + 1
     return merged
+
+
+def _intrinsic_prepass(text, timeout=30):
+    """0.4.8 — pré-passe d'abaissement des intrinsèques LLVM i64
+    (llvm.fshl/fshr/bswap/bitreverse/{u,s}{min,max}) en IR pur.
+
+    L'abaissement n'est accepté que si le texte résultat re-parse
+    (ll_ast.parse_module) et re-vérifie (llvm_verify) — sinon le texte
+    ORIGINAL est rendu (fail-soft). Retourne (text, nb_abaissés)."""
+    try:
+        from ll_ast import (count_lowerable_intrinsics,
+                            lower_llvm_intrinsics, parse_module)
+    except Exception:
+        return text, 0
+    try:
+        n = count_lowerable_intrinsics(text)
+    except Exception:
+        return text, 0
+    if not n:
+        return text, 0
+    try:
+        out = lower_llvm_intrinsics(text)
+        if out == text:
+            return text, 0
+        parse_module(out)
+    except Exception:
+        return text, 0
+    if llvm_verify(out, timeout=timeout) == "FAIL":
+        return text, 0
+    return out, n
 
 
 def mem2reg_prepass(text, timeout=30):
@@ -137,17 +182,25 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     if optimize_fn is None:
         from pipeline import optimize as optimize_fn
     text, m2r = mem2reg_prepass(text)
+    text, n_intr = _intrinsic_prepass(text)
     blocks, skipped = scan_ll_blocks(text)
     ast_extra = 0
     n_islands = 0
+    n_diamonds = 0
+    n_unrolled = 0
     try:
-        from ll_ast import ast_scan_blocks, parse_module, pure_islands
+        from ll_ast import (ast_scan_blocks, count_cfg_opportunities,
+                            parse_module, pure_islands)
         ast_blocks = ast_scan_blocks(text)
         try:
             n_islands = sum(len(pure_islands(f)) for f in
                             parse_module(text).functions)
         except Exception:
             n_islands = 0
+        try:
+            n_diamonds, n_unrolled = count_cfg_opportunities(text)
+        except Exception:
+            n_diamonds, n_unrolled = 0, 0
     except Exception:
         ast_blocks = []
     if ast_blocks:
@@ -191,7 +244,8 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                       "ast_extra": ast_extra, "rewritten": [],
                       "skipped": skipped, "rows": rows, "verify": "FAIL",
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
-                      "mem2reg": m2r}
+                      "mem2reg": m2r, "intrinsics": n_intr,
+                      "diamonds": n_diamonds, "unrolled": n_unrolled}
     mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
     if new_text != text:
         try:
@@ -210,13 +264,16 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
               f"{len(rewritten)} réécrit(s), verify={verify}, "
               f"mémoire=fwd:{mem['forward']} rld:{mem['redundant']} "
               f"({mem['cert']}), îlots={n_islands}, "
-              f"drapeaux={n_flags_blocks}, mem2reg={m2r}")
+              f"drapeaux={n_flags_blocks}, mem2reg={m2r}, "
+              f"intrinsèques={n_intr}, losanges={n_diamonds}, "
+              f"déroulés={n_unrolled}")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
                       "ast_extra": ast_extra, "rewritten": rewritten,
                       "skipped": skipped, "rows": rows, "verify": verify,
                       "memory": mem,
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
-                      "mem2reg": m2r}
+                      "mem2reg": m2r, "intrinsics": n_intr,
+                      "diamonds": n_diamonds, "unrolled": n_unrolled}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,

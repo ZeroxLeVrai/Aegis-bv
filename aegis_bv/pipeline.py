@@ -508,6 +508,21 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         log(f"étage constdiv : coût {cd[2]}")
         candidates.append(("constdiv", cd[0], cd[1], cd[2]))
 
+    # ── 0.4.8 : synthèse arithmétique non-linéaire (identités modulaires
+    # composées — reconstruction div/mod, réassociation mul, chaînes
+    # add/sub constantes). Générateur comme constmul/constdiv : les
+    # oracles revalident intégralement ; les cibles udiv/urem basculent
+    # automatiquement le juge Lean en toNat + omega (_needs_nat_proof). ──
+    try:
+        import nonlin_synth
+        nl = nonlin_synth.synthesize(spec_prog, consts, n_inputs,
+                                     width=width)
+    except Exception:
+        nl = None
+    if nl is not None and nl[2] < spec_cost:
+        log(f"étage nonlin : coût {nl[2]}")
+        candidates.append(("nonlin", nl[0], nl[1], nl[2]))
+
     # ── V24.1 : mine d'or formelle Lean 4 (STRICTEMENT opt-in) ──
     # Propose UNIQUEMENT un candidat à l'étage "lean_db" ; il est ensuite
     # intégralement re-vérifié par les oracles habituels (diff_check +
@@ -796,6 +811,22 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # autant : tout statut OK reste une preuve Lean intégrale, et les
         # autres étages/largeurs conservent Bitwuzla.
         if width in (128, 256, 512) and stage == "logic":
+            cex = diff_check(cand, cconsts, spec_prog, consts,
+                             n_inputs, cur_cexs, width)
+            if cex is not None:
+                if cex not in cur_cexs:
+                    log(f"↻ CEX x=0x{cex[0]:016x}")
+                continue
+            ok = True
+        elif stage == "nonlin":
+            # 0.4.8 : identités non-linéaires (reconstruction div/mod,
+            # réassociation mul, chaînes add/sub constantes). Oracle 1 =
+            # diff_check ; juge final = Lean 4 en arithmétique exacte
+            # (toNat + omega automatique pour les cibles udiv/urem via
+            # _needs_nat_proof, bv_decide sinon). Bitwuzla est
+            # volontairement hors chemin : le bit-blasting mul/div 64
+            # bits est exactement le territoire où il explose (timeouts
+            # mesurés) — la preuve Lean intégrale reste le juge complet.
             cex = diff_check(cand, cconsts, spec_prog, consts,
                              n_inputs, cur_cexs, width)
             if cex is not None:
