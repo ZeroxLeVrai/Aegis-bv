@@ -7,13 +7,15 @@ Historique des versions. La version courante est documentée dans
 
 - **Phase 1 — correctifs constdiv & budgets SMT** : preuves Lean 4 des
   divisions constantes restructurées (`const_div.lean_nat_facts` — pont
-  `Nat.div_add_mod` + `omega`, formes hQ/hsp validées CI ; les `urem`
-  d = 3, 5, 7, … et les cibles `udiv`+`urem` incrémentales passent
-  désormais) ; timeout SMT Bitwuzla `balanced` 300 s → 15 s (`extreme`
-  inchangé) ; court-circuit de la course Rust ∥ Bitwuzla dès qu'un étage
-  spécialisé (constmul ou constdiv) fournit un candidat à réduction
-  stricte de coût ; diagnostics `[TCB] run_lean` enrichis (stderr Lean
-  tronqué dans le rapport d'échec).
+  `Nat.div_add_mod` + `omega`, formes hQ/hsp validées CI pour les `udiv`
+  simples) ; les `urem`/`increment` (div_1/2/3/5) restent refusés
+  FAIL-CLOSED par le kernel Lean (terme monolithique trop profond) —
+  candidats conservés et validés exhaustivement côté
+  `verify_rewrites_exact`, jamais de statut sans preuve ; timeout SMT
+  Bitwuzla `balanced` 300 s → 15 s (`extreme` inchangé) ; court-circuit
+  de la course Rust ∥ Bitwuzla dès qu'un étage spécialisé (constmul ou
+  constdiv) fournit un candidat à réduction stricte de coût ;
+  diagnostics `[TCB] run_lean` enrichis (stderr Lean tronqué).
 - **Phase 2 — conversions de largeur de bout en bout** : `zext`, `sext`,
   `trunc` natifs (`ir.py` : évaluation exacte, k = largeur source via
   registre constant ; `egraph.py` : absorption composition + traversée de

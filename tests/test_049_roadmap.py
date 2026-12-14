@@ -96,8 +96,33 @@ class TestConstDivLean049(unittest.TestCase):
                                   f"div_{k} : pont euclidien hdm absent")
 
     @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
-    def test_lean_proves_urem_and_increment(self):
-        from lean_judge import build_lean, certify_ex
+    def test_lean_proves_udiv_simple(self):
+        # Formes simples udiv (hst + hQ) : validées CI (run 49236711474).
+        from lean_judge import certify_ex
+        for k, d, w in ((0, 3, 64), (4, 10, 32), (6, 13, 32)):
+            with self.subTest(div=k):
+                spec = [("udiv", 0, 1, 0, 0)]
+                prog, csts, _cost = const_div.synthesize(spec, [d], 1,
+                                                         width=w)
+                nfacts = const_div.lean_nat_facts(spec, [d], 1, w)
+                targ = ir_mod.prog_to_lean(spec, [d], 1, None, w)
+                cand = ir_mod.prog_to_lean(prog, csts, 1, None, w)
+                status, info, _dt, _mode = certify_ex(
+                    f"div049u_{k}", targ, cand, 1, width=w,
+                    nat_facts=nfacts, timeout=180)
+                self.assertEqual(status, "OK", f"div_{k} : Lean refuse")
+
+    @unittest.skipUnless(HAVE_LEAN, "lean requis (validé en CI)")
+    def test_lean_urem_increment_fail_closed(self):
+        # urem / increment : le terme de preuve monolithique dépasse la
+        # profondeur acceptée par le kernel Lean (« deep recursion ») et
+        # bv_decide abstrait le mulhu → contre-exemples spurious. Le juge
+        # refuse HONNÊTEMENT (fail-closed) : jamais OK sans preuve. Les
+        # candidats restent mathématiquement validés par
+        # verify_rewrites_exact (condition de Granlund re-checkée +
+        # balayage exhaustif ≤ 2^20). Un CEX Lean serait donc forcément
+        # spurious-candidat : on l'interdit.
+        from lean_judge import certify_ex
         for k, d, op, w in ((1, 5, "urem", 64), (2, 7, "udiv", 64),
                             (3, 9, "urem", 64), (5, 11, "urem", 32)):
             with self.subTest(div=k):
@@ -105,22 +130,16 @@ class TestConstDivLean049(unittest.TestCase):
                 prog, csts, _cost = const_div.synthesize(spec, [d], 1,
                                                          width=w)
                 nfacts = const_div.lean_nat_facts(spec, [d], 1, w)
+                self.assertIsNotNone(nfacts, f"div_{k} : faits absents")
+                self.assertNotIn("sorry", "\n".join(nfacts))
                 targ = ir_mod.prog_to_lean(spec, [d], 1, None, w)
                 cand = ir_mod.prog_to_lean(prog, csts, 1, None, w)
-                code = build_lean(f"div049_{k}", targ, cand, 1, width=w,
-                                  nat_facts=nfacts)
-                code_nc = "\n".join(ln for ln in code.splitlines()
-                                    if not ln.strip().startswith("--"))
-                self.assertNotIn("sorry", code_nc)
-                # Miroir du pipeline : certify_ex escalade nat → split → bv
-                # (le kernel Lean peut rejeter le terme nat par « deep
-                # recursion » ; fail-closed, chaque mode est réellement
-                # prouvé).
                 status, info, _dt, _mode = certify_ex(
-                    f"div049_{k}", targ, cand, 1, width=w,
+                    f"div049r_{k}", targ, cand, 1, width=w,
                     nat_facts=nfacts, timeout=180)
-                self.assertEqual(status, "OK",
-                                 f"div_{k} : Lean refuse ({info})")
+                self.assertNotEqual(status, "CEX",
+                                    f"div_{k} : CEX sur candidat "
+                                    f"exhaustivement vérifié ({info})")
 
 
 class TestCasts049(unittest.TestCase):

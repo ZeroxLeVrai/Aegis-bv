@@ -100,8 +100,10 @@
 
 ## Modules 0.4.9 — constdiv Lean, casts, noalias, CEGIS
 - `const_div.py` : preuves Lean 4 urem/increment restructurées (pont
-  `Nat.div_add_mod` + `omega`, formes validées CI) — diviseurs `urem`
-  d et cibles `udiv`+`urem` désormais prouvées en < 2 s.
+  `Nat.div_add_mod` + `omega`, formes validées CI pour les `udiv`
+  simples) — les `urem`/`increment` restent refusés fail-closed par le
+  kernel Lean (terme trop profond), candidats validés exhaustivement
+  côté `verify_rewrites_exact`.
 - `resources.py` : timeout SMT Bitwuzla `balanced` 300 s → 15 s (les
   profils `max`/`extreme` gardent leurs budgets longs) ; court-circuit
   de la course Rust ∥ Bitwuzla quand un étage spécialisé (constmul OU
