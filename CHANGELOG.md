@@ -3,6 +3,44 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.1 — inlining inter-procédural, SROA pile, boucles symboliques, SIMD nouvelle génération
+
+- **Inlining sélectif des fonctions pures** (`ll_ast.inline_pure_callees`) :
+  détection des fonctions pures définies dans le même module (aucun
+  `load`/`store`/`call` externe/volatile, graphe d'appels acyclique —
+  récursion directe ET mutuelle rejetée), inlining avec renommage SSA frais
+  et branchement de retour propre, exécuté AVANT la découverte d'îlots
+  purs ; vérification `opt -passes=verify` fail-closed.
+- **SROA pile** (`mem_sym.sroa_pass`) : promotion des `alloca` scalaires
+  i32/i64 non échappés mono-bloc en valeurs SSA directes (paires
+  store/load de même largeur, lecture avant écriture refusée) — gagnée sur
+  le certificat Lean 4 du modèle mémoire (`store_load_fwd`), hook dans
+  `memory_pass` (rapport `"sroa"`).
+- **Idiomes de boucles symboliques** (`ll_ast.loop_idiom_pass`) :
+  accumulation linéaire `acc0 + N*C` (compteur symbolique `N`, garde
+  `icmp ult`) et boucle de Kernighan abaissée en chaîne SWAR pure
+  (12 instructions, sans `call`), chacune certifiée par un théorème Lean 4
+  dédié (`linear_acc_*` / `kernighan_swar_*`, `bv_decide` sur 32/64 bits) ;
+  hook `opt_aegis` avec preuve + `llvm_verify` (revert si FAIL).
+- **SLP multi-largeurs** (`mem_vec.py`) : détection paramétrée par forme —
+  `<8 x i32>` (align 32 prouvable, noyaux Lean `memvec_v8i32_*`, BitVec
+  256) et `<16 x i8>` (align 16, noyaux `memvec_v16i8_*`, BitVec 128) en
+  plus du `<4 x i32>` historique ; spans revendiqués partagés entre formes
+  (aucun chevauchement inter-formes).
+- **Réductions horizontales & masques vectoriels** (`ir.py`,
+  `lean_judge`/`prog_to_lean`, `emit_simd.py`) : `vhadd32`/`vhxor32`
+  (réduction de toutes les voies 32 bits vers la voie 0, voies hautes à
+  zéro) et `vselect32` (sélection par voie selon le bit de signe du
+  masque) sur 128/256/512 bits ; traduction Lean 4 `extractLsb'` ;
+  intrinsèques AVX2/AVX-512 (`_mm256_blendv_epi8`,
+  `_mm512_mask_blend_epi32` + `_mm512_cmplt_epi32_mask`) et NEON
+  (`vbslq_s32`) — NEON refusé pour les réductions (fail-closed).
+- **Alignement versions** : `0.5.1` dans `aegis_bv/__init__.py`,
+  `pyproject.toml`, `app.py`, `CONTRIBUTING.md`, `ARCHITECTURE.md`,
+  `README.md`, `README.fr.md` et le template de bug ; suite
+  `tests/test_051_release.py` (inlining, SROA, boucles symboliques, SLP
+  large, réductions/masques — différentiel + émission + garde Lean).
+
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 
 - **Chantier 1 — 4 correctifs issus du banc réel** : `benchmarks/suite.py`

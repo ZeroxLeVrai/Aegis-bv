@@ -1,6 +1,6 @@
 # Contribuer à Aegis-bv
 
-Merci de votre intérêt ! Le projet est en **pré-alpha (`0.5.0`)** : l'API et
+Merci de votre intérêt ! Le projet est en **pré-alpha (`0.5.1`)** : l'API et
 la CLI peuvent changer à tout moment.
 
 ## La règle d'or : fail-closed
