@@ -1,12 +1,14 @@
-"""Diagnostic temporaire (P0 constdiv, deep recursion kernel).
+"""Diagnostic temporaire (P0 constdiv div_2 : udiv d=7, schéma à sub).
 
-Un seul cycle CI : pour chaque schéma qui échoue (urem simple d=5 w=64,
-urem d=17 w=32, udiv increment d=7 w=64), teste des VARIANTES de faits
-nat — sans les ponts `try rw` — pour localiser ce qui rend le terme de
-preuve trop profond pour le kernel Lean. Fichier supprimé après diagnostic.
+Le schéma urem simple est corrigé (plus de ponts `try rw`). Reste div_2
+(d=7, udiv, candidat avec soustraction + let) : « kernel deep recursion ».
+Ce fichier teste en un cycle CI : (a) sonde toNat_sub terme vs simp,
+(b) candidat sans `let` (temps inlinés), (c) faits sans `try rw [hQ]`.
+Supprimé après diagnostic.
 """
 
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -19,32 +21,32 @@ for _p in (AEGIS, ROOT):
 
 import const_div  # noqa: E402
 from ir import prog_to_lean  # noqa: E402
-from lean_judge import build_lean, run_lean  # noqa: E402
+from lean_judge import LEAN_HEADER_NAT, build_lean, run_lean  # noqa: E402
 
 HAVE_LEAN = shutil.which("lean") is not None
 
 
-def _no_rw(lines):
-    """Aplatit les faits, supprime les ponts `try rw`, termine par omega."""
-    out = []
-    for block in lines:
-        for ln in block.splitlines():
-            s = ln.strip()
-            if s.startswith("try rw") or s.startswith("rw "):
-                continue
-            out.append(s)
-    if not out or out[-1] != "omega":
-        out.append("omega")
-    return ["\n".join(out)]
+def _inline_lets(cand):
+    """Remplace `let tN := (EXPR); ` par la substitution de tN inline."""
+    lets = re.findall(r"let (t\d+) := \((.*?)\); ", cand)
+    if not lets:
+        return cand
+    body = cand
+    for name, expr in lets:
+        body = body.replace(f"let {name} := ({expr}); ", "")
+    for name, expr in reversed(lets):
+        body = re.sub(rf"\b{name}\b", f"({expr})", body)
+    return body
 
 
-def _drop(lines, *keys):
-    """Variante : retire les lignes de have contenant l'une des clés."""
+def _drop_rw(lines, key):
     out = []
     for block in lines:
         keep = []
+        prev_have = None
         for ln in block.splitlines():
-            if ln.strip().startswith("have") and any(k in ln for k in keys):
+            s = ln.strip()
+            if s == f"try rw [{key}]":
                 continue
             keep.append(ln)
         out.append("\n".join(keep))
@@ -52,45 +54,49 @@ def _drop(lines, *keys):
 
 
 @unittest.skipUnless(HAVE_LEAN, "lean absent (PATH)")
-class TestDiagDivVariants(unittest.TestCase):
-    def _try(self, k, d, w, op, variants):
-        spec = [(op, 0, 1, 0, 0)]
-        res = const_div.synthesize(spec, [d], 1, width=w)
-        self.assertIsNotNone(res)
-        prog, csts, _ = res
-        targ = prog_to_lean(spec, [d], 1, None, w)
-        cand = prog_to_lean(prog, csts, 1, None, w)
-        nfacts = const_div.lean_nat_facts(spec, [d], 1, w)
-        msgs = []
-        for tag, facts in variants:
-            code = build_lean(f"v25diag_{k}", targ, cand, 1, width=w,
-                              nat_facts=facts, nat_mode="nat")
-            st, info, _dt = run_lean(code, f"aegis_v25diag_{k}.lean", 1,
-                                     timeout=90)
-            msgs.append(f"{tag}={st} : {str(info)[:300]}")
-            if st == "OK":
-                return True, msgs
-        return False, msgs
+class TestDiagDiv2(unittest.TestCase):
+    def _run(self, code, path, timeout=90):
+        st, info, _dt = run_lean(code, path, 1, timeout=timeout)
+        return st, str(info)[:400]
 
-    def test_diag_urem_d5_w64(self):
-        nf = const_div.lean_nat_facts([("urem", 0, 1, 0, 0)], [5], 1, 64)
-        e = _no_rw(nf)
-        b = _drop(e, "hdm", "hsp")
-        ok, msgs = self._try(0, 5, 64, "urem", [("E_no_rw", e), ("B_min", b)])
-        self.assertTrue(ok, " || ".join(msgs))
-
-    def test_diag_urem_d17_w32(self):
-        nf = const_div.lean_nat_facts([("urem", 0, 1, 0, 0)], [17], 1, 32)
-        e = _no_rw(nf)
-        b = _drop(e, "hdm", "hsp")
-        ok, msgs = self._try(1, 17, 32, "urem", [("E_no_rw", e), ("B_min", b)])
-        self.assertTrue(ok, " || ".join(msgs))
+    def test_probe_toNat_sub_term_vs_simp(self):
+        t0 = ("(BitVec.ofNat 64 (x.toNat * 2635249153387078803"
+              " / 18446744073709551616))")
+        term = (LEAN_HEADER_NAT + "\n"
+                "theorem psub2 (x : BitVec 64) (t0 : BitVec 64) :\n"
+                "    (x - t0).toNat = (x.toNat - t0.toNat) % 2 ^ 64 :="
+                " BitVec.toNat_sub x t0\n"
+                "#print axioms psub2\n")
+        simp = (LEAN_HEADER_NAT + "\n"
+                "theorem psub1 (x : BitVec 64) (t0 : BitVec 64) :\n"
+                "    (x - t0).toNat = (x.toNat - t0.toNat) % 2 ^ 64 := by\n"
+                "  simp only [BitVec.toNat_sub]\n"
+                "#print axioms psub1\n")
+        st_t, info_t = self._run(term, "aegis_diag_psub2.lean")
+        st_s, info_s = self._run(simp, "aegis_diag_psub1.lean")
+        self.assertTrue(st_t == "OK" or st_s == "OK",
+                        f"term={st_t}:{info_t} || simp={st_s}:{info_s}")
 
     def test_diag_udiv_d7_w64(self):
-        nf = const_div.lean_nat_facts([("udiv", 0, 1, 0, 0)], [7], 1, 64)
-        g = _no_rw(nf)
-        ok, msgs = self._try(2, 7, 64, "udiv", [("G_no_rw", g)])
-        self.assertTrue(ok, " || ".join(msgs))
+        spec = [("udiv", 0, 1, 0, 0)]
+        res = const_div.synthesize(spec, [7], 1, width=64)
+        self.assertIsNotNone(res)
+        prog, csts, _ = res
+        targ = prog_to_lean(spec, [7], 1, None, 64)
+        cand = prog_to_lean(prog, csts, 1, None, 64)
+        nfacts = const_div.lean_nat_facts(spec, [7], 1, 64)
+        variants = []
+        variants.append(("nolet", nfacts, _inline_lets(cand)))
+        variants.append(("no_rw_hQ", _drop_rw(nfacts, "hQ7"), cand))
+        msgs = []
+        for tag, facts, cand_v in variants:
+            code = build_lean("v25diag2", targ, cand_v, 1, width=64,
+                              nat_facts=facts, nat_mode="nat")
+            st, info = self._run(code, "aegis_v25diag2.lean")
+            msgs.append(f"{tag}={st} : {info}")
+            if st == "OK":
+                return
+        self.fail(" || ".join(msgs))
 
 
 if __name__ == "__main__":

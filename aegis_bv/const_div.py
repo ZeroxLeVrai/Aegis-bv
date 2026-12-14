@@ -257,11 +257,12 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # 0.4.9 — urem simple : S1 + S2 réécrits sur le but, puis
-                # fermeture EUCLIDIENNE sans omega lourd : x = d*q + r fait
-                # de `x + q*(W-d)` un terme `r + q*W`, dont le mod W tombe
-                # par `Nat.add_mul_mod_self_left/right` (rfl). Le pont
-                # hin/hcl (dont l'omega échouait en CI sur d ≥ 5) disparaît.
+                # 0.5.1 — fermeture SANS ponts `try rw` : les réécritures du
+                # but (hQ/hsp + Nat.add_mul_mod_self_*) construisaient des
+                # termes de preuve trop profonds pour le kernel Lean
+                # (« kernel deep recursion », banc div_1/3/5/7, diag CI).
+                # omega consomme les haves comme hypothèses linéaires (les
+                # moduli sont des littéraux décimaux) et ferme le but seul.
                 euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
                        f" = {var}.toNat")
                 hsplit = (f"{var}.toNat + ({var}.toNat / {d})"
@@ -270,12 +271,8 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                 line = "\n".join([
                     f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                     f" := by omega",
-                    f"try rw [hQ{d}]",
                     f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
                     f"have hsp{d} : {hsplit} := by omega",
-                    f"try rw [hsp{d}]",
-                    "try rw [Nat.add_mul_mod_self_left]",
-                    "try rw [Nat.add_mul_mod_self_right]",
                     "try omega",
                 ])
             else:
