@@ -239,6 +239,25 @@ def _aux_thms(name, sig, width, arity, cand_nat):
     return "\n".join(out)
 
 
+def _fat_fact_names(nat_facts):
+    """Noms des haves constdiv à PURGER avant le omega final (0.5.1).
+
+    Diag CI 49413889011 : le « kernel deep recursion » du théorème
+    principal vient du omega qui traîne en contexte les faits à gros
+    atomes (hQ/hT/hst2… : divisions imbriquées sur x*M/W avec littéraux
+    2^64) — la sonde T1 prouve que le MÊME but résiduel passe avec le
+    contexte minimal {hlt, hdm}. Les have sont consommés par les `try rw`
+    AVANT la purge ; hdm (terme) et hmask (pow2) restent, le résiduel en
+    a besoin (T1). Le nom n'existe pas (bloc déjà clos) → `try`."""
+    names = []
+    for fact in (nat_facts or []):
+        for ln in fact.splitlines():
+            m = re.match(r"\s*have (\w+) :", ln)
+            if m and not m.group(1).startswith(("hdm", "hmask")):
+                names.append(m.group(1))
+    return names
+
+
 def _fact_aux_thms(name, sig, width, arity, nat_facts):
     """0.5.0 — externalisation des faits omega du chemin constdiv (banc
     réel : bench_div_1/2/3/5/7 s'auto-référençaient via des `have …
@@ -294,8 +313,27 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
         block.extend(fact_lines)
     else:
         block.extend(_auto_strips(cand_nat))
-        block.extend("  " + ln for fact in (nat_facts or [])
-                     for ln in fact.splitlines())
+        # 0.5.1 — externalisation des faits dans les DEUX modes : le
+        # `have … := by omega` inline (mode nat) voyait le strip hst0 en
+        # contexte (atome x*M/W supplémentaire) et le trailing `try omega`
+        # du bloc voyait TOUT le contexte gras — deux sources de « kernel
+        # deep recursion » que `try` ne peut pas attraper (erreur kernel,
+        # pas erreur de tactique). Les auxiliaires sont prouvés hors
+        # contexte (sondes T1/aux CI 49413889011 : OK dans les deux cas).
+        _aux_txt, fact_lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+        block.extend(fact_lines)
+    fat = _fat_fact_names(nat_facts)
+    if fat:
+        # Purge des faits consommés par les rw : le omega final hérite du
+        # contexte minimal {hlt, hdm} — la forme exacte de la sonde T1
+        # (validée CI, kernel OK) au lieu du contexte à atomes imbriqués.
+        # Les strips hst{i} sont purgés AUSSI quand des faits constdiv
+        # existent (après rw, le but ne contient plus x*M/W) — uniquement
+        # dans ce cas : les bancs sans nat_facts (div_0/4/6, const_mul)
+        # gardent leur comportement actuel.
+        strips = [f"hst{i}" for i in range(len(_auto_strip_terms(cand_nat)))]
+        block.append("  try clear " + " ".join(fat + strips))
     block.append("  try omega")
     if mode == "ring":
         lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
@@ -350,10 +388,13 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
         aux = _aux_thms(name, sig, width, arity, cand_n) if mode == "split" \
             else ""
-        if mode == "split":
-            fact_aux, _lines = _fact_aux_thms(name, sig, width, arity,
-                                              nat_facts)
-            aux = (aux + "\n" + fact_aux) if fact_aux else aux
+        # 0.5.1 : fact_aux émis dans les DEUX modes (cf. _nat_thm — les
+        # `have … := by omega` inline du mode nat sont une source de
+        # « kernel deep recursion » ; en aux, contexte = {hlt} seul).
+        fact_aux, _lines = _fact_aux_thms(name, sig, width, arity,
+                                          nat_facts)
+        if fact_aux:
+            aux = (aux + "\n" + fact_aux) if aux else fact_aux
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
                        nat_facts, mode=mode)
         return (LEAN_HEADER_NAT + "\n" + d_targ + "\n" + d_cand + "\n" + aux

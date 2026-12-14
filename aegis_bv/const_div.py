@@ -268,12 +268,19 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                 # résiduel linéaire petit avec hdm (x = d*q + r).
                 euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
                        f" = {var}.toNat")
+                # 0.5.1 — PAS de `try omega` en queue de bloc : inline, il
+                # tournait avec le contexte gras (hst0 + hQ = atomes x*M/W
+                # imbriqués) et son terme de preuve tuait le KERNEL
+                # (« deep recursion », run 49413889011 — `try` n'attrape
+                # pas une erreur kernel). La fermeture est faite par le
+                # omega final du juge, APRÈS purge des faits (cf.
+                # _fat_fact_names dans lean_judge) : contexte {hlt, hdm},
+                # forme exacte de la sonde T1 (validée CI).
                 line = "\n".join([
                     f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                     f" := by omega",
                     f"try rw [hQ{d}]",
                     f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
-                    "try omega",
                 ])
             else:
                 mp = m - W
@@ -294,7 +301,6 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"try rw [hst3{d}]",
                     f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
                     f"try rw [hQ{d}]",
-                    "try omega",
                 ])
         if line not in seen:
             seen.add(line)

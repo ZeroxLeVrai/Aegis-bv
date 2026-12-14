@@ -1,9 +1,12 @@
-"""Diagnostic temporaire (P0 constdiv : urem résiduel + div_2 trace).
+"""Diagnostic temporaire (P0 constdiv : deep recursion kernel du théorème
+principal).
 
-urem (div_1/3/5/7) : nouveau schéma hst0 → rw hQ → omega résiduel. Sonde
-T1 vérifie que l'omega du RÉSIDUEL exact passe le kernel. div_2 (d=7,
-schéma à sub) : trace_state du but post-simp pour caler les faits.
-Supprimé après diagnostic.
+Sonde T1 : le résiduel exact post-rw passe en omega+kernel avec le
+contexte minimal {hlt, hdm} (CI 49413889011 : OK). Les 4 tests
+d'intégration vérifient que le schéma corrigé (faits externalisés en
+aux-théorèmes dans les 2 modes, purge `try clear` avant le omega final)
+reproduit ce contexte minimal dans le théorème principal. Supprimé après
+diagnostic.
 """
 
 import os
@@ -38,44 +41,31 @@ class TestDiagUremResidual(unittest.TestCase):
         st, info, _dt = run_lean(code, "aegis_diag_t1.lean", 1, timeout=120)
         self.assertEqual(st, "OK", msg=f"t1={st} : {str(info)[:1200]}")
 
-    def test_urem_d5_nat_integration(self):
-        """Intégration : build_lean nat avec le nouveau schéma de faits."""
-        spec = [("urem", 0, 1, 0, 0)]
-        res = const_div.synthesize(spec, [5], 1, width=64)
-        self.assertIsNotNone(res)
-        prog, csts, _ = res
-        targ = prog_to_lean(spec, [5], 1, None, 64)
-        cand = prog_to_lean(prog, csts, 1, None, 64)
-        nfacts = const_div.lean_nat_facts(spec, [5], 1, 64)
-        code = build_lean("v25diag4", targ, cand, 1, width=64,
-                          nat_facts=nfacts, nat_mode="nat")
-        st, info, _dt = run_lean(code, "aegis_v25diag4.lean", 1, timeout=120)
-        self.assertEqual(st, "OK", msg=f"nat={st} : {str(info)[:1500]}")
-
 
 @unittest.skipUnless(HAVE_LEAN, "lean absent (PATH)")
-class TestDiagDiv2Trace(unittest.TestCase):
-    def test_trace_post_simp_goal_d7(self):
-        """trace_state après la chaîne simp (div_2, udiv d=7 w=64)."""
-        spec = [("udiv", 0, 1, 0, 0)]
-        res = const_div.synthesize(spec, [7], 1, width=64)
-        prog, csts, _ = res
-        targ = prog_to_lean(spec, [7], 1, None, 64)
+class TestDiagConstdivIntegration(unittest.TestCase):
+    def _check(self, op, d, mode, tag):
+        spec = [(op, 0, 1, 0, 0)]
+        prog, csts, _ = const_div.synthesize(spec, [d], 1, width=64)
+        targ = prog_to_lean(spec, [d], 1, None, 64)
         cand = prog_to_lean(prog, csts, 1, None, 64)
-        code = build_lean("v25diag5", targ, cand, 1, width=64, nat_facts=[],
-                          nat_mode="nat")
-        lines = code.splitlines()
-        out = []
-        for ln in lines:
-            out.append(ln)
-            if ln.strip().startswith("try simp only [Nat.shiftRight_eq_div_pow"):
-                out.append("  all_goals")
-                out.append("    trace_state")
-                out.append("    omega")
-                break
-        code2 = "\n".join(out) + "\n"
-        st, info, _dt = run_lean(code2, "aegis_v25diag5.lean", 1, timeout=120)
-        self.fail(f"status={st} info={str(info)[:5000]}")
+        nf = const_div.lean_nat_facts(spec, [d], 1, 64)
+        code = build_lean("v25diag6", targ, cand, 1, width=64,
+                          nat_facts=nf, nat_mode=mode)
+        st, info, _dt = run_lean(code, "aegis_v25diag6.lean", 1, timeout=120)
+        self.assertEqual(st, "OK", msg=f"{tag}={st} : {str(info)[:1500]}")
+
+    def test_urem_d5_nat(self):
+        self._check("urem", 5, "nat", "urem5-nat")
+
+    def test_urem_d5_split(self):
+        self._check("urem", 5, "split", "urem5-split")
+
+    def test_udiv_d7_nat(self):
+        self._check("udiv", 7, "nat", "udiv7-nat")
+
+    def test_udiv_d7_split(self):
+        self._check("udiv", 7, "split", "udiv7-split")
 
 
 if __name__ == "__main__":
