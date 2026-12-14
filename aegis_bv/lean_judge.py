@@ -113,11 +113,13 @@ def _tactic(boost):
 # Fail-closed : ce chemin ne se déclenche QUE sur une spec contenant udiv/urem
 # (ou un candidat mulhu) ; toute autre spec garde le code bv_decide octet par
 # octet (compatibilité lean_sha des caches V13-V24).
-_NAT_SIMP = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
-             "BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or, "
-             "BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, "
-             "Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, "
-             "Nat.or_self")
+_NAT_SIMP_BV = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
+                "BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or, "
+                "BitVec.toNat_and, BitVec.toNat_ushiftRight, "
+                "BitVec.toNat_ofNat")
+_NAT_SIMP_NAT = ("Nat.shiftRight_eq_div_pow, Nat.reducePow, "
+                 "Nat.reduceMod, Nat.or_self")
+_NAT_SIMP = _NAT_SIMP_BV + ", " + _NAT_SIMP_NAT
 
 # 0.4.1 — chemin « ring » (const_mul) : les chaînes de multiplication par
 # constante (x*315 → shl/add/sub) sont des identités LINÉAIRES sur Z/2^w.
@@ -295,13 +297,26 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
         block.extend("  " + ln for fact in (nat_facts or [])
                      for ln in fact.splitlines())
     block.append("  try omega")
-    simp_set = _RING_SIMP if mode == "ring" else _NAT_SIMP
-    lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
-             "  apply BitVec.eq_of_toNat_eq",
-             f"  simp only [{name}_cand, {name}_targ, {simp_set}]",
-             # all_goals : simp peut clore le but seul (x/8 → x >>> 3) — un
-             # `have` hors but leverait « No goals » (diag passe 11, div8).
-             "  all_goals"]
+    if mode == "ring":
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  simp only [{name}_cand, {name}_targ, {_RING_SIMP}]",
+                 "  all_goals"]
+    else:
+        # V25.4 — simp SCINDÉ en 3 appels try-protégés : un unique
+        # `simp only [defs + toNat_* + reduce*]` construisait un terme de
+        # preuve trop profond pour le KERNEL sur les candidats urem/div à
+        # magic 64 bits (« deep recursion detected », banc div_1/2/3/5/7 ;
+        # div_0 passait — structure sans add/mul imbriqués). Chaque appel
+        # produit des congruences moins imbriquées ; `try` tolère un appel
+        # sans progrès ou un but déjà clos (x/8 → x >>> 3 : simp peut
+        # clore seul — un `have` hors but lèverait « No goals »).
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  simp only [{name}_cand, {name}_targ]",
+                 f"  try simp only [{_NAT_SIMP_BV}]",
+                 f"  try simp only [{_NAT_SIMP_NAT}]",
+                 "  all_goals"]
     lines.extend("  " + ln if i == 0 else "  " + ln
                  for i, ln in enumerate(block))
     return "\n".join(lines) + "\n"
