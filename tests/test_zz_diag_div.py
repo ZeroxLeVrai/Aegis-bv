@@ -21,9 +21,39 @@ for _p in (AEGIS, ROOT):
 
 import const_div  # noqa: E402
 from ir import prog_to_lean  # noqa: E402
-from lean_judge import LEAN_HEADER_NAT, build_lean, run_lean  # noqa: E402
+from lean_judge import (LEAN_HEADER_NAT, _NAT_SIMP_BV, _NAT_SIMP_NAT,
+                        build_lean, run_lean)  # noqa: E402
 
 HAVE_LEAN = shutil.which("lean") is not None
+
+
+@unittest.skipUnless(HAVE_LEAN, "lean absent (PATH)")
+class TestDiagUremTrace(unittest.TestCase):
+    def test_trace_post_simp_goal(self):
+        """trace_state après la chaîne simp : récupère le but EXACT
+        post-simp (div_1, urem d=5 w=64) depuis la sortie Lean CI."""
+        from lean_judge import build_lean as bl
+        import const_div as cd
+        spec = [("urem", 0, 1, 0, 0)]
+        res = cd.synthesize(spec, [5], 1, width=64)
+        prog, csts, _ = res
+        targ = prog_to_lean(spec, [5], 1, None, 64)
+        cand = prog_to_lean(prog, csts, 1, None, 64)
+        # réutilise la structure de _nat_thm mais termine par trace_state
+        code = bl("v25diag3", targ, cand, 1, width=64, nat_facts=[],
+                  nat_mode="nat")
+        lines = code.splitlines()
+        out = []
+        for ln in lines:
+            out.append(ln)
+            if ln.strip().startswith("try simp only [Nat.shiftRight_eq_div_pow"):
+                out.append("  all_goals")
+                out.append("    trace_state")
+                out.append("    omega")
+                break
+        code2 = "\n".join(out) + "\n"
+        st, info, _dt = run_lean(code2, "aegis_v25diag3.lean", 1, timeout=120)
+        self.fail(f"status={st} info={str(info)[:4000]}")
 
 
 def _inline_lets(cand):
