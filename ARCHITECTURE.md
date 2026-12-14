@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.4.9 (1 page)
+# ARCHITECTURE — Aegis-bv 0.5.0 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -123,6 +123,42 @@
   candidat est injecté immédiatement dans le jeu de tests L1 du moteur
   Rust (`--cex`, en tête des 16 lanes) ; oracle uniquement, preuves
   inchangées.
+
+## Modules 0.5.0 — parallélisme, LUT, uarch réel, KB/DB, --compile-c
+- `benchmarks/suite.py` : `clang_metrics` n'émet plus `-emit-llvm` —
+  `llvm-mca` analyse du vrai assembleur natif (colonnes cycles/gains
+  complètes).
+- `smt_synth.py` : encodage Bitwuzla des opcodes SIMD (`vadd32`,
+  `vextract32`, `vperm32`, saturation signée, SWAR générique 8/16/32) via
+  découpage `bv_extract`/`bv_concat` ; dispatcher fail-soft — un opcode
+  non encodable écarte le terme du pool SMT au lieu de lever `KeyError`.
+- `lean_judge.py` : les `have` arithmétiques du chemin constdiv sont
+  externalisés en `theorem …_aux` (`_fact_aux_thms`) — plus
+  d'auto-référence du théorème principal, les 8 divisions passent le
+  contrôle TCB.
+- `benchmarks/run.py` : `resolve_resource_plan()` câblé (`--profile`,
+  `AEGIS_PROFILE`) — timeout SMT du profil respecté (15 s en `balanced`).
+- `engine.rs` : recherche énumérative parallélisée (`std::thread::scope`,
+  `std` pur) — branches initiales réparties sur `threads` cœurs, collecte
+  canonique DÉTERMINISTE (tri coût/instr/clé programme), contre-exemples
+  CEGIS propagés à tous les workers.
+- `ll_ast.py` + `mem_sym.py` : pliage des tables de constantes
+  (`fold_constant_luts`, `lut_fold_pass`) — load dans une globale
+  `constant [N x iT]` avec index prouvé in-bonds → arbre `icmp+select`
+  bit-à-bit ; fail-closed (volatile/atomic/index non borné = refus).
+- `pipeline.py` : sélection finale par cycles réels — tous les candidats
+  prouvés (jusqu'à `AEGIS_UARCH_MAX_PROOFS`) sont classés par
+  `uarch_twin.refine_with_mca` (`Block RThroughput`, cycles totaux,
+  départage analytique, fail-soft) ; `AEGIS_UARCH=0` restaure « premier
+  prouvé gagne ».
+- `kb_ext.rs` + `egraph.py` : KnownBits bidirectionnel + DemandedBits
+  (`db_value`/`db_prog`/`db_prune`) — élagage des instructions mortes et
+  renumérotation SSA avant émission ; fusions de masques e-graph
+  (`_db_folds`).
+- `cli.py` (`--compile-c`) + `pcc_bundle.py` (enveloppe multi-packs
+  `aegis-pcc-multi`) : mode compilateur drop-in — clang -O1 -S
+  -emit-llvm, îlots purs optimisés puis certifiés un à un (îlot non
+  prouvé = inchangé), émission C + pack PCC scellé SHA-256.
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`

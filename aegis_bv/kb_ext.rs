@@ -71,3 +71,90 @@ fn kb_ashr_refine(z1: u64, o1: u64, amt: u32) -> (u64, u64) {
     if (o1 & SIGN) != 0 { o |= hi; }
     (z, o)
 }
+
+// ── 0.5.0 : KnownBits ⇄ DemandedBits BIDIRECTIONNEL ──
+// Bas en haut : les known-bits existants (kb_op / kb_refine) propagent les
+// bits connus à 0/1 des opérandes vers le résultat. Haut en bas : les
+// bits DEMANDÉS du résultat sont propagés vers les opérandes (transfert
+// SONORE — en cas de doute, tout est demandé). Une instruction dont le
+// registre de sortie n'est demandé ni par le résultat ni par une
+// instruction ultérieure est MORTE : élaguée avant l'émission, avec
+// RENUMÉROTATION SSA positionnelle. Le candidat élagué reste re-vérifié
+// intégralement par les oracles Python (différentiel + Lean) — l'élagage
+// ne décide jamais d'une équivalence, il retire uniquement du code mort.
+
+#[inline(always)]
+fn db_value(op: Op, dem: u64, amt: u32) -> u64 {
+    match op {
+        Op::And | Op::Or | Op::Xor | Op::Add | Op::Sub | Op::Mul | Op::Select => dem,
+        Op::Shl => if amt >= 64 { 0 } else { dem >> amt },
+        Op::Lshr => if amt >= 64 { 0 } else { dem << amt },
+        Op::Ashr => {
+            if amt == 0 { return dem; }
+            if amt >= 64 { return 0; }
+            let low = dem & ((1u64 << (64 - amt)) - 1);
+            let hi = if (dem >> (64 - amt)) != 0 { 1u64 << 63 } else { 0 };
+            (low << amt) | hi
+        }
+        Op::Rotl => dem.rotate_right(amt),
+        Op::Rotr => dem.rotate_left(amt),
+        _ => u64::MAX,
+    }
+}
+
+fn db_prog(prog: &[Inst; MAX_DEPTH], len: usize, n_base: usize, n_inputs: usize,
+           consts: &[u64], dem0: u64) -> [u64; MAX_REG] {
+    let mut dem = [0u64; MAX_REG];
+    if len == 0 { return dem; }
+    let last = n_base + len - 1;
+    if last >= MAX_REG { return dem; }
+    dem[last] = dem0;
+    for i in (0..len).rev() {
+        let inst = prog[i];
+        let d = n_base + i;
+        if d >= MAX_REG { continue; }
+        let dd = dem[d];
+        if dd == 0 { continue; }
+        let (r1, r2, r3) = (inst.r1, inst.r2, inst.r3);
+        if inst.op.is_shift() {
+            let cv = if r2 >= n_inputs && r2 - n_inputs < consts.len() {
+                consts[r2 - n_inputs]
+            } else { 0 };
+            dem[r1] |= db_value(inst.op, dd, (cv & 63) as u32);
+        } else if inst.op.arity() == 3 {
+            dem[r1] |= u64::MAX;
+            dem[r2] |= dd;
+            dem[r3] |= dd;
+        } else if inst.op.is_icmp() {
+            dem[r1] |= u64::MAX;
+            dem[r2] |= u64::MAX;
+        } else {
+            dem[r1] |= db_value(inst.op, dd, 0);
+            dem[r2] |= db_value(inst.op, dd, 0);
+        }
+    }
+    dem
+}
+
+// Élagage : retire les instructions mortes (masque de bits demandés nul),
+// compacte et renumérote les registres. Retourne (longueur, programme).
+fn db_prune(prog: &[Inst; MAX_DEPTH], len: usize, n_base: usize,
+            n_inputs: usize, consts: &[u64]) -> (usize, [Inst; MAX_DEPTH]) {
+    let dem = db_prog(prog, len, n_base, n_inputs, consts, u64::MAX);
+    let mut out = [Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }; MAX_DEPTH];
+    let mut remap = [0usize; MAX_REG];
+    for r in 0..n_base.min(MAX_REG) { remap[r] = r; }
+    let mut k = 0usize;
+    for i in 0..len {
+        let d = n_base + i;
+        if d >= MAX_REG || dem[d] == 0 { continue; }
+        let mut inst = prog[i];
+        inst.r1 = remap[inst.r1];
+        inst.r2 = remap[inst.r2];
+        inst.r3 = if inst.op.arity() == 3 { remap[inst.r3] } else { 0 };
+        remap[d] = n_base + k;
+        out[k] = inst;
+        k += 1;
+    }
+    (k, out)
+}

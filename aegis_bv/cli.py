@@ -467,11 +467,150 @@ def _run_scan(args):
             os.remove(tmp)
 
 
+def _compile_c_mode(args):
+    """0.5.0 — mode « compilateur drop-in » : --compile-c input.c -o out.c
+    [--emit-pcc proofs.json].
+
+    clang -O1 -S -emit-llvm → passes textuelles (intrinsèques, pliage des
+    tables de constantes) → îlots purs (scan_ll_blocks) → optimisation +
+    certification Lean 4 de CHAQUE îlot (fail-closed : un îlot non prouvé
+    reste inchangé) → réécriture IR in-place → émission du fichier C des
+    îlots optimisés + pack Proof-Carrying Code. Retourne un code de
+    sortie : 0 OK, 2 entrée invalide, 3 clang indisponible/erreur,
+    4 aucun îlot prouvé."""
+    import shutil
+    import subprocess
+    import tempfile
+    src = args.compile_c
+    if not os.path.isfile(src):
+        print(f"--compile-c : source introuvable : {src}")
+        return 2
+    out_c = args.out or (os.path.splitext(src)[0] + ".aegis.c")
+    clang = shutil.which("clang")
+    if clang is None:
+        print("--compile-c : clang introuvable (fail-soft, rien n'est émis)")
+        return 3
+    try:
+        r = subprocess.run(
+            [clang, "-O1", "-S", "-emit-llvm", "-o", "-", src],
+            capture_output=True, text=True, timeout=120)
+    except Exception as e:
+        print(f"--compile-c : clang a échoué : {e}")
+        return 3
+    if r.returncode != 0:
+        print("--compile-c : clang erreur — "
+              + (r.stderr or "").strip()[:300])
+        return 3
+    ll = r.stdout
+    from ll_ast import lower_llvm_intrinsics, fold_constant_luts
+    try:
+        ll = lower_llvm_intrinsics(ll)
+    except Exception:
+        pass
+    ll, n_lut = fold_constant_luts(ll)
+    from frontend import scan_ll_blocks
+    blocks, skipped = scan_ll_blocks(ll)
+    print(f"--compile-c : {len(blocks)} îlot(s) pur(s) "
+          f"({len(skipped)} ignoré(s), {n_lut} table(s) de constantes pliée(s))")
+    if not blocks:
+        return 4
+    from pipeline import optimize
+    from lean_judge import certify_ex
+    from slicer import rewrite_ll_blocks
+    from emitcode import emit_c, EmitRefused
+    from pcc_bundle import emit_pcc_bundle
+    omap, packs, c_parts = {}, [], []
+    fd, tmp = tempfile.mkstemp(prefix="aegis_cc_", suffix=".lean")
+    os.close(fd)
+    n_proved = 0
+    try:
+        for b in blocks:
+            name = "cc_" + re.sub(r"[^\w]", "_",
+                                  f"{b['func']}_{b['index']}")
+            try:
+                res = optimize(b["prog"], b["consts"], b["n_inputs"],
+                               name=name, max_cost=6, use_cache=False,
+                               verbose=False, lean="defer", width=64)
+            except Exception as e:
+                print(f"  ✗ {name} : optimisation échouée ({e})")
+                continue
+            if res.get("status") != "CANDIDATE":
+                continue
+            st, info, _dt, _mode = certify_ex(
+                name, res["targ_lean"], res["cand_lean"], b["n_inputs"],
+                path=tmp, width=64)
+            if st != "OK":
+                print(f"  ✗ {name} : Lean {st} — îlot inchangé (fail-closed)")
+                continue
+            n_proved += 1
+            omap[(b["func"], b["index"])] = {
+                "prog": res["prog"], "consts": res["consts"],
+                "n_inputs": b["n_inputs"]}
+            proved_res = {"status": "PROVED", "prog": res["prog"],
+                          "consts": res["consts"], "hypotheses": []}
+            try:
+                c_parts.append(emit_c(proved_res, b["n_inputs"], name=name,
+                                      width=64))
+            except EmitRefused:
+                pass
+            if args.emit_pcc:
+                try:
+                    pack = emit_pcc_bundle(
+                        None, name=name, status="PROVED", width=64,
+                        n_inputs=b["n_inputs"],
+                        spec_prog=b["prog"], spec_consts=b["consts"],
+                        cand_prog=res["prog"], cand_consts=res["consts"],
+                        lean_source=res["lean"],
+                        proof_mode=res.get("proof_mode"),
+                        cost=res.get("cost"),
+                        spec_cost=res.get("spec_cost"))
+                    packs.append(pack)
+                except Exception as e:
+                    print(f"  ✗ {name} : pack PCC refusé ({e})")
+        if not n_proved:
+            print("--compile-c : aucun îlot prouvé — sortie non écrite")
+            return 4
+        header = ("/* Émis par Aegis-bv --compile-c : îlots purs optimisés "
+                  "et certifiés Lean 4.\n"
+                  "   Chaque fonction est prouvée équivalente à l'îlot "
+                  "d'origine du source C. */\n"
+                  "#include <stdint.h>\n")
+        directory = os.path.dirname(os.path.abspath(out_c)) or "."
+        os.makedirs(directory, exist_ok=True)
+        import tempfile as _tf
+        cfd, ctmp = _tf.mkstemp(prefix=".aegis_cc_", dir=directory)
+        try:
+            with os.fdopen(cfd, "w", encoding="utf-8") as f:
+                f.write(header + "\n".join(c_parts) + "\n")
+            os.replace(ctmp, out_c)
+            ctmp = None
+        finally:
+            if ctmp and os.path.exists(ctmp):
+                os.unlink(ctmp)
+        print(f"--compile-c : {n_proved} îlot(s) prouvé(s) et émis → {out_c}")
+        if args.emit_pcc and packs:
+            if len(packs) == 1:
+                bundle = packs[0]
+            else:
+                bundle = {"format": "aegis-pcc-multi", "format_version": 1,
+                          "packs": packs}
+            pdir = os.path.dirname(os.path.abspath(args.emit_pcc)) or "."
+            os.makedirs(pdir, exist_ok=True)
+            with open(args.emit_pcc, "w", encoding="utf-8") as f:
+                json.dump(bundle, f, ensure_ascii=False, indent=1)
+            print(f"--compile-c : pack PCC ({len(packs)} théorème(s)) "
+                  f"→ {args.emit_pcc}")
+        return 0
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.4.9"
+        _ver = "0.5.0"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -487,6 +626,14 @@ def main(argv=None):
     src = ap.add_mutually_exclusive_group(required=False)
     src.add_argument("--expr"); src.add_argument("--spec"); src.add_argument("--wat")
     src.add_argument("--ll"); src.add_argument("--scan-file")
+    src.add_argument("--compile-c", default=None, metavar="INPUT.C",
+                     help=("0.5.0 : mode « compilateur drop-in » — "
+                           "clang -O1 -S -emit-llvm → îlots purs "
+                           "(tables constantes, diamants, boucles) → "
+                           "optimisation + certification Lean 4 de chaque "
+                           "îlot → fichier C optimisé (-o) + pack PCC "
+                           "(--emit-pcc). Fail-closed : un îlot non prouvé "
+                           "reste inchangé."))
     src.add_argument("--llvm-pass", default=None, metavar="FICHIER",
                      help=("0.4.6 : passe module LLVM IR complet "
                            "(multi-fonctions) — DAGs purs optimisés et "
@@ -626,7 +773,10 @@ def main(argv=None):
     ap.add_argument("--lang", default=None, choices=("en", "fr"),
                     help="langue de l'interface (en/fr) ; défaut : sélection "
                          "interactive ou fr")
-    ap.add_argument("--name", default=None); ap.add_argument("--out", default=None)
+    ap.add_argument("--name", default=None)
+    ap.add_argument("-o", "--out", default=None,
+                    help="0.5.0 : fichier de sortie (alias -o pour "
+                         "--compile-c input.c -o output.c)")
     ap.add_argument("--json", default=None)
     ap.add_argument("--no-cache", action="store_true"); ap.add_argument("--fresh-cache", action="store_true")
     ap.add_argument("--trust-cache", action="store_true",
@@ -683,6 +833,9 @@ def main(argv=None):
         print(tr("cli.verify_pcc_fail", path=args.verify_pcc,
                  codes=",".join(rep["codes"])))
         return 1
+    # 0.5.0 : --compile-c — mode « compilateur drop-in » (sortie immédiate).
+    if getattr(args, "compile_c", None):
+        return _compile_c_mode(args)
     # 0.4.8 : --secret-inputs "0,1" → [0, 1] (validé ensuite par le
     # pipeline : un indice hors portée refuse le statut, fail-closed).
     _secret_inputs = None

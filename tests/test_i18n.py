@@ -250,7 +250,7 @@ class TestHotToggle(I18nCase):
 
 class TestCliFlag(I18nCase):
     def test_flag_lang_en_sets_language(self):
-        import cli  # via v13 shim
+        import cli
         with mock.patch.object(cli, "optimize"), redirect_stderr():
             code = cli.main(["--lang", "en", "--free-consts", "9"])
         self.assertEqual(code, 2)  # validation --free-consts refuse
@@ -299,13 +299,6 @@ class TestMachineStatusInvariance(I18nCase):
                   encoding="utf-8") as f:
             fr = json.load(f)
         self.assertEqual(set(en), set(fr))
-
-
-class TestShim(unittest.TestCase):
-    def test_v13_shim_shares_module_state(self):
-        import i18n as shim_i18n  # importé via v13/
-        self.assertIs(shim_i18n.set_lang, i18n.set_lang)
-        self.assertIs(shim_i18n.tr, i18n.tr)
 
 
 if __name__ == "__main__":

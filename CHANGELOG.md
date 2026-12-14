@@ -3,6 +3,42 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
+
+- **Chantier 1 — 4 correctifs issus du banc réel** : `benchmarks/suite.py`
+  (`clang_metrics` sans `-emit-llvm` : llvm-mca analyse du vrai assembleur
+  natif) ; `smt_synth.py` (encodage Bitwuzla fail-soft des opcodes
+  vectoriels `vadd/vsub/vextract/vinsert/vperm/vsaddsat` 8/16/32 via
+  `bv_extract`/`bv_concat`, plus aucun `KeyError` — BAD=0 sur 3000 points
+  × {8,16,32} lanes) ; `lean_judge.py` (auto-référence Lean 4 des preuves
+  constdiv corrigée via `_fact_aux_thms` — chaque `have` externalisé en
+  `theorem …_aux`, ordre préservé) ; `benchmarks/run.py`
+  (`resolve_resource_plan()` câblé : `--profile`/`AEGIS_PROFILE`, budget
+  SMT du profil respecté).
+- **Chantier 2 — parallélisme multi-cœur natif** : `engine.rs` parallélise
+  la recherche énumérative avec `std::thread::scope` (100 % `std`, zéro
+  crate) sur `threads` cœurs du profil actif ; collecte canonique
+  DÉTERMINISTE de tous les candidats (tri coût, nb instr, clé programme) ;
+  contre-exemples CEGIS propagés à tous les threads.
+- **Chantier 3 — parité Minotaur** : pliage des tables de constantes
+  (`ll_ast.fold_constant_luts` + `mem_sym.lut_fold_pass` — load in-bounds
+  dans une globale `constant` → arbre select, fail-closed) ; sélection
+  finale par cycles silicium réels (`pipeline.uarch_select_proved` +
+  `uarch_twin.refine_with_mca`, `AEGIS_UARCH=0` pour l'ancien
+  comportement) ; KnownBits ⇄ DemandedBits bidirectionnel (`kb_ext.rs`
+  `db_value`/`db_prog`/`db_prune`, `egraph._db_folds`).
+- **Chantier 4 — mode compilateur drop-in** : `aegis-bv --compile-c
+  input.c -o output.c --emit-pcc proofs.json` (clang -O1 -S -emit-llvm,
+  îlots purs optimisés + certifiés Lean 4 un à un, îlot non prouvé =
+  inchangé, pack PCC scellé SHA-256 ; enveloppe multi-packs
+  `aegis-pcc-multi` vérifiée pack par pack).
+- **Chantier 5 — nettoyage & versions** : paquet de compatibilité `v13/`
+  supprimé (shim MetaPathFinder obsolète ; pyproject, CI et tests
+  alignés) ; README.md 100 % anglais, README.fr.md aligné 0.5.0 ;
+  version `0.5.0` partout ; `tests/test_050_release.py` couvre les 4
+  correctifs bench, le moteur multi-thread, le pliage LUT, la sélection
+  uarch et `--compile-c`.
+
 ## 0.4.9 — constdiv Lean complet, casts zext/sext/trunc, noalias, CEGIS
 
 - **Phase 1 — correctifs constdiv & budgets SMT** : preuves Lean 4 des

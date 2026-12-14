@@ -7,7 +7,8 @@ bits), noyaux SIMD (voies 32 bits, 128 bits).
 
 Chaque benchmark est un programme IR Aegis (prog, consts, n_inputs,
 width) évaluable par prog_on_tests et émissible en LLVM IR
-(uarch_twin.emit_llvm) et en C (c_source) pour clang -O3 -S -emit-llvm.
+(uarch_twin.emit_llvm) et en C (c_source) pour clang -O3 -S
+(0.5.0 : assembleur NATIF — llvm-mca n'analyse pas le LLVM IR).
 
 Aucune métrique n'est inventée : les mesures viennent de llvm-mca
 (fail-soft — None partout si l'outil est absent), et l'équivalence du
@@ -150,7 +151,7 @@ def benches():
             + _utf8_family() + _b64_family() + _simd_family())
 
 
-# ── émission C (pour clang -O3 -S -emit-llvm) ──
+# ── émission C (pour clang -O3 -S → assembleur natif → llvm-mca) ──
 
 _C_TYPE = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t", 64: "uint64_t"}
 
@@ -218,7 +219,7 @@ def c_source(bench, name=None):
 
 
 def clang_metrics(bench, clang="clang", cpu=None, timeout=BENCH_TIMEOUT_S):
-    """clang -O3 → LLVM IR → llvm-mca. (rtp, cycles, uops) ou None
+    """clang -O3 → assembleur natif → llvm-mca. (rtp, cycles, uops) ou None
     (fail-soft : clang/llvm-mca absent, émission C impossible, erreur)."""
     import shutil
     from uarch_twin import parse_mca_output
@@ -233,7 +234,7 @@ def clang_metrics(bench, clang="clang", cpu=None, timeout=BENCH_TIMEOUT_S):
             f.write(src)
         try:
             r = subprocess.run(
-                [clang, "-O3", "-S", "-emit-llvm", "-o", "-", cpath],
+                [clang, "-O3", "-S", "-o", "-", cpath],
                 capture_output=True, text=True, timeout=timeout)
         except Exception:
             return None

@@ -526,7 +526,7 @@ class TestReportMd(unittest.TestCase):
             with open(out, encoding="utf-8") as f:
                 md = f.read()
             self.assertIn("Aegis-bv", md)
-            self.assertIn("0.4.9", md)
+            self.assertIn("0.5.0", md)
             self.assertIn("0 benchmark(s)", md)
 
 
@@ -534,12 +534,12 @@ class TestVersions(unittest.TestCase):
     """Phase 4 — alignement des versions."""
 
     def test_version_package(self):
-        self.assertEqual(aegis_bv.__version__, "0.4.9")
+        self.assertEqual(aegis_bv.__version__, "0.5.0")
 
     def test_pyproject(self):
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.4.9"', f.read())
+            self.assertIn('version = "0.5.0"', f.read())
 
     def test_no_stray_047(self):
         for path in ("aegis_bv/__init__.py", "pyproject.toml",

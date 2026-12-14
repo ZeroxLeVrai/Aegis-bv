@@ -184,7 +184,11 @@ class TestLatencyTieBreak(unittest.TestCase):
     def test_disabled_by_default(self):
         res = self._run(False)
         self.assertEqual(res["cost"], 4)
-        self.assertEqual(res["stage"], "egraph")
+        # 0.5.0 : la sélection finale par cycles réels (uarch_select_proved)
+        # s'applique dès DEUX candidats prouvés, sans --arch — le candidat
+        # constmul à plus faible latence analytique gagne (l'ancien
+        # « premier prouvé gagne » est restauré par AEGIS_UARCH=0).
+        self.assertEqual(res["stage"], "constmul")
 
     def test_enabled_prefers_lower_latency(self):
         res = self._run(True)

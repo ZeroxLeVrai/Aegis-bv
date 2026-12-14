@@ -885,6 +885,22 @@ fn build_tasks1(m: usize, cfg: &Cfg, base_kz: &[u64; MAX_REG], ops: &[Op]) -> Ve
     t
 }
 
+// 0.5.0 : émission d'un candidat trouvé APRÈS élagage DemandedBits —
+// les instructions mortes (registre de sortie non demandé) sont retirées
+// et les registres renumérotés ; le coût réel du programme compact est
+// recalculé. Le candidat reste intégralement re-vérifié côté Python.
+fn emit_found(tx: &mpsc::Sender<(usize, usize, [Inst; MAX_DEPTH])>,
+              prog: &[Inst; MAX_DEPTH], len: usize, cost: usize,
+              cfg: &Cfg, consts: &[u64]) {
+    let (k, pruned) = db_prune(prog, len, cfg.n_base, cfg.n_inputs, consts);
+    let c = if k == len { cost } else {
+        let mut s = 0usize;
+        for i in 0..k { s += pruned[i].op.cost(); }
+        s
+    };
+    let _ = tx.send((c, k, pruned));
+}
+
 fn pairs_estimate(n1: usize, cfg: &Cfg, ops: &[Op]) -> usize {
     let regs = cfg.n_base + 1;
     n1.saturating_mul(ops.len().saturating_mul(regs.saturating_mul(regs)))
@@ -979,18 +995,29 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
         }
     }
     let (tx, rx) = mpsc::channel();
-    let mut handles = Vec::new();
     let ops_arc = Arc::new(ops.to_vec());
 
-    for _ in 0..n_threads {
-        let batches = Arc::clone(&batches); let counters = Arc::clone(&counters);
-        let found = Arc::clone(&found); let budget_hit = Arc::clone(&budget_hit);
-        let barrier = Arc::clone(&barrier); let seen = Arc::clone(&seen);
-        let ops_v = Arc::clone(&ops_arc); let tx = tx.clone();
-        let gb = Arc::clone(gb);
-        let base = *base_regs; let bkz = *base_kz; let bko = *base_ko;
-        let target = *target; let cfg = *cfg; let consts: Vec<u64> = consts.to_vec();
-        handles.push(thread::spawn(move || {
+    // 0.5.0 — std::thread::scope (100 % std, zéro crate) : les branches
+    // initiales du DAG sont réparties par compteur atomique sur n_threads
+    // cœurs (resolve_resource_plan().threads côté pipeline / --threads).
+    // Déterminisme : TOUS les candidats trouvés sont collectés, le minimum
+    // canonique (coût, nb d'instructions, programme) est retenu — le
+    // résultat ne dépend plus de l'ordre d'arrivée des threads.
+    // CEGIS : les contre-exemples injectés en tête de run (--cex) font
+    // partie de base_regs, copiée dans TOUS les threads — propagation
+    // garantie à toute la flotte.
+    let mut result = None;
+    thread::scope(|s| {
+        let mut handles = Vec::new();
+        for _ in 0..n_threads {
+            let batches = Arc::clone(&batches); let counters = Arc::clone(&counters);
+            let found = Arc::clone(&found); let budget_hit = Arc::clone(&budget_hit);
+            let barrier = Arc::clone(&barrier); let seen = Arc::clone(&seen);
+            let ops_v = Arc::clone(&ops_arc); let tx = tx.clone();
+            let gb = Arc::clone(gb);
+            let base = *base_regs; let bkz = *base_kz; let bko = *base_ko;
+            let target = *target; let cfg = *cfg; let consts: Vec<u64> = consts.to_vec();
+            handles.push(s.spawn(move || {
             let mut regs = base; let mut kz = bkz; let mut ko = bko;
             let mut rh = [0u64; MAX_REG];
             for r in 0..cfg.n_base { rh[r] = hash_vec(&base[r], u64::MAX, cfg.n_active); }
@@ -1019,7 +1046,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                             if ca == m {
                                 if accepts(1, h0, &cfg, &regs, &kz, &prog, &target) {
                                     found.store(true, Ordering::Relaxed);
-                                    let _ = tx.send((ca, 1usize, prog));
+                                    emit_found(&tx, &prog, 1, ca, &cfg, &consts);
                                     break;
                                 }
                                 continue;
@@ -1028,7 +1055,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                                                       &mut ko, &mut rh, &mut prog, &target,
                                                       &consts, &seen, &gb, &ops_v) {
                                 found.store(true, Ordering::Relaxed);
-                                let _ = tx.send((c, l, prog));
+                                emit_found(&tx, &prog, l, c, &cfg, &consts);
                                 break;
                             }
                             continue;
@@ -1044,7 +1071,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                         if cab == m {
                             if accepts(2, h1, &cfg, &regs, &kz, &prog, &target) {
                                 found.store(true, Ordering::Relaxed);
-                                let _ = tx.send((cab, 2usize, prog));
+                                emit_found(&tx, &prog, 2, cab, &cfg, &consts);
                                 break;
                             }
                             continue;
@@ -1053,7 +1080,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                                                   &mut ko, &mut rh, &mut prog, &target,
                                                   &consts, &seen, &gb, &ops_v) {
                             found.store(true, Ordering::Relaxed);
-                            let _ = tx.send((c, l, prog));
+                            emit_found(&tx, &prog, l, c, &cfg, &consts);
                             break;
                         }
                     }
@@ -1062,15 +1089,30 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                 if found.load(Ordering::Relaxed) { break; }
             }
         }));
-    }
-    drop(tx);
-
-    let mut result = None;
-    if let Ok((c, l, prog)) = rx.recv() {
-        found.store(true, Ordering::Relaxed);
-        result = Some(FoundProgram { actual_cost: c, instruction_count: l, program: prog });
-    }
-    for h in handles { let _ = h.join(); }
+        }
+        drop(tx);
+        for h in handles { let _ = h.join(); }
+        // Réception DÉTERMINISTE (0.5.0) : ≤ n_threads candidats, tri
+        // canonique (coût, nb d'instructions, programme) — le champion
+        // émis ne dépend pas de l'ordonnanceur.
+        let mut cands: Vec<(usize, usize, [Inst; MAX_DEPTH])> = Vec::new();
+        while let Ok(item) = rx.try_recv() { cands.push(item); }
+        if !cands.is_empty() {
+            cands.sort_by(|p, q| {
+                p.0.cmp(&q.0).then(p.1.cmp(&q.1)).then_with(|| {
+                    for i in 0..p.1 {
+                        let a = &p.2[i]; let b = &q.2[i];
+                        let ka = (a.op as u8, a.r1, a.r2, a.r3);
+                        let kb = (b.op as u8, b.r1, b.r2, b.r3);
+                        if ka != kb { return ka.cmp(&kb); }
+                    }
+                    std::cmp::Ordering::Equal
+                })
+            });
+            let (c, l, prog) = cands.remove(0);
+            result = Some(FoundProgram { actual_cost: c, instruction_count: l, program: prog });
+        }
+    });
     (result, budget_hit.load(Ordering::Relaxed) || gb.exhausted(), task_depth)
 }
 

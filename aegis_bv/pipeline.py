@@ -754,6 +754,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     best = None
     # Ω it.3 : candidats PROUVÉS collectés pour le classement uarch (--arch).
     proved_candidates = []
+    proved_keys = set()
     targ_lean = cand_lean = None
     # V20 (opt-in AEGIS_LATENCY_TIEBREAK=1) : à COÛT ÉGAL, préférer le DAG au
     # chemin critique le plus court (ILP). Le coût reste la clé PRIMAIRE :
@@ -792,6 +793,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         def cand_key(x):
             return x[3]
     for stage, cand, cconsts, cost in sorted(candidates, key=cand_key):
+        # 0.5.0 : la collecte multi-candidats (sélection uarch) peut
+        # présenter le MÊME programme par plusieurs étages (egraph ∥
+        # constdiv) — un seul programme = une seule vérification : un
+        # doublon n'apporte rien au Top-3 et doublerait les preuves.
+        if (tuple(cand), tuple(cconsts)) in proved_keys:
+            continue
         if (constant_time or certify_ct) and any(
                 p[0] in ("udiv", "urem") for p in cand):
             log("mode constant-time : candidat à latence variable rejeté")
@@ -982,15 +989,23 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 except Exception:
                     pass
         if status == "OK":
+            proved_keys.add((tuple(cand), tuple(cconsts)))
             proved = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                       "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
                                          width=width, nat_facts=nfacts,
                                          nat_mode=nat_mode),
                       "lean_s": round(ldt, 1), "proof_mode": nat_mode}
             # Ω it.3 : le classement micro-architectural n'intervient QU'APRÈS
-            # validation complète par la chaîne d'oracles. Sans --arch, le
-            # comportement est octet pour octet celui de la v25.
-            if arch is None:
+            # validation complète par la chaîne d'oracles.
+            # 0.5.0 : le Top-3 des candidats équivalents (egraph/rust/
+            # constmul/smt) est classé par le simulateur micro-architectural
+            # (uarch_twin + llvm-mca si disponible) — Block RThroughput le
+            # plus faible et latence critique la plus courte, plutôt que le
+            # simple nombre d'opcodes IR. Sans --arch, la sélection uarch ne
+            # s'applique qu'à partir de DEUX candidats prouvés (un candidat
+            # unique : comportement v25 inchangé) ; AEGIS_UARCH=0 restaure
+            # « premier prouvé gagne ».
+            if os.environ.get("AEGIS_UARCH") == "0":
                 best = proved
                 stage_stats["proof_mode"] = nat_mode
                 break
@@ -1001,9 +1016,13 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             continue
         log(f"✗ Lean {status} : {str(info)[:200]}")
 
-    if arch is not None and proved_candidates:
-        best = uarch_select_proved(proved_candidates, spec_prog, consts,
-                                   n_inputs, width, arch)
+    if proved_candidates:
+        if len(proved_candidates) > 1 or arch is not None:
+            best = uarch_select_proved(proved_candidates, spec_prog, consts,
+                                       n_inputs, width,
+                                       arch or uarch_twin.DEFAULT_ARCH)
+        else:
+            best = proved_candidates[0]
         stage_stats["proof_mode"] = best.get("proof_mode")
 
     if best is None:
@@ -1191,7 +1210,12 @@ def _rank_cycles(candidates, n_inputs, width, arch):
 
 def uarch_select_proved(proved, spec_prog, consts, n_inputs, width, arch,
                         weights=None):
-    """Choisit le meilleur candidat PARMI des candidats déjà prouvés."""
+    """Choisit le meilleur candidat PARMI des candidats déjà prouvés.
+
+    0.5.0 : le classement combine le modèle analytique uarch_twin
+    (cycles ≈ Block RThroughput, latence critique) ET, si llvm-mca est
+    disponible, les métriques réelles du silicium (fail-soft : sans
+    llvm-mca, rien n'est inventé — le modèle analytique seul tranche)."""
     if not proved:
         return None
     items = [(p["prog"], p["consts"], n_inputs, width) for p in proved]
@@ -1202,6 +1226,15 @@ def uarch_select_proved(proved, spec_prog, consts, n_inputs, width, arch,
     best, best_key = proved[0], None
     for p, m in zip(proved, rows):
         key = (uarch_twin.score_candidate(m, weights), m.get("asm_sha256") or "")
+        # 0.5.0 : llvm-mca réel s'il répond (Block RThroughput, cycles
+        # totaux) — clé primaire, analytique en départage. Fail-soft :
+        # indisponible → la clé analytique seule décide.
+        mca = uarch_twin.refine_with_mca(p["prog"], p["consts"], n_inputs,
+                                         width, arch)
+        if mca.get("available") and mca.get("metrics"):
+            mm = mca["metrics"]
+            key = ((mm.get("block_rthroughput", 0), mm.get("total_cycles", 0),)
+                   + tuple(key))
         if best_key is None or key < best_key:
             best, best_key = p, key
     return best

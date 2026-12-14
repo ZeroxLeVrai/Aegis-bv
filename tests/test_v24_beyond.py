@@ -4,7 +4,6 @@
   * SIMD 256 (AVX2) / 512 (AVX-512) : ir_eval, simd_width_ok fail-closed,
     émission intrinsics AVX2/AVX-512 ;
   * mem_vec : coalescing SLP (fusion + refus fail-closed) ;
-  * redirection dynamique v13.<module> → aegis_bv.<module> ;
   * preuves Lean 4 réelles mul105/mul315 (non-régression heartbeats).
 
 Aucun de ces accélérateurs n'affaiblit les oracles : chaque candidat reste
@@ -340,30 +339,6 @@ entry:
         self.assertEqual([d for d in set(defs) if defs.count(d) > 1], [],
                          "collision SSA : registre défini deux fois")
         self.assertNotIn("getelementptr inbounds i32", new)
-
-
-# ─────────────────────────── Partie 3.8 : redirection v13 ─────────────────
-
-class TestV13DynamicRedirect(unittest.TestCase):
-    def test_redirect_shares_module_object(self):
-        sys.path.insert(0, ROOT)
-        import v13.ir as via_v13
-        import ir as flat
-        self.assertIs(via_v13, flat)
-        import v13.egraph as e13
-        import egraph as flat_eg
-        self.assertIs(e13, flat_eg)
-        self.assertIs(sys.modules["v13.ir"], sys.modules["ir"])
-
-    def test_redirect_fail_closed(self):
-        sys.path.insert(0, ROOT)
-        with self.assertRaises(ImportError):
-            import v13.definitely_not_a_module  # noqa: F401
-
-    def test_shims_removed(self):
-        py = [f for f in os.listdir(os.path.join(ROOT, "v13"))
-              if f.endswith(".py")]
-        self.assertEqual(py, ["__init__.py"])
 
 
 # ─────────────────────────── Partie 3.7 : Lean mul105 / mul315 ────────────

@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.4.9`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.0`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.4.9 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.0 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -66,11 +66,18 @@ Démo Colab en une commande :
 - **E-graph** (style egg) : identités Hacker's Delight sonores, règles
   apprises, analyse known-bits ; extraction avec partage des coûts DAG
   (chaque e-classe fille comptée une seule fois).
-- **Moteur Rust** (`-O3 + LTO fat + panic=abort`, sans Cargo) : évaluation
-  16 lanes L1 d'abord, coupe registre mort, ordre canonique des
+- **Moteur Rust** (`-O3 + LTO fat + panic=abort`, sans Cargo, `std` pur) :
+  évaluation 16 lanes L1 d'abord, coupe registre mort, ordre canonique des
   instructions indépendantes, neutres/absorbants sonores, cancels étendus,
   table de dédup partagée lock-free, moteurs multi-largeur 8/16/32/128,
-  chaînes const-mul natives.
+  chaînes const-mul natives. 0.5.0 : recherche énumérative parallélisée
+  par `std::thread::scope` sur les cœurs du profil actif, collecte
+  canonique déterministe et propagation immédiate des contre-exemples
+  CEGIS à tous les workers.
+- **KnownBits ⇄ DemandedBits** (`kb_ext.rs` + `egraph.py`) : propagation
+  bidirectionnelle — bits connus à zéro/un de bas en haut, bits demandés de
+  haut en bas — éliminant masques redondants et extensions inutiles avant
+  la recherche lourde.
 - **SMT** : équivalence symbolique Bitwuzla QF_BV, ordre strict des
   constantes magiques libres, watchdog à worker persistant, encodage par
   localisation optionnel (`AEGIS_SMT_LOC=1`).
@@ -98,8 +105,20 @@ Démo Colab en une commande :
   SHA-256, avec rapport JSON fail-closed et codes de sortie `0/1/2`.
 - **Jumeau micro-architectural** (`--arch`) : classe les candidats déjà
   prouvés pour x86-64, arm64 ou riscv à partir d'estimations scalaires ou
-  vectorielles. Cela ne concerne que le classement et ne peut jamais
-  transformer une preuve échouée en succès.
+  vectorielles. 0.5.0 : sélection finale par cycles silicium réels — quand
+  plusieurs candidats équivalents sont prouvés, le Top-3 est classé par
+  `Block RThroughput` et cycles totaux `llvm-mca` (départage analytique,
+  fail-soft), pas seulement au nombre d'opcodes IR. Cela ne concerne que le
+  classement et ne peut jamais transformer une preuve échouée en succès.
+- **Mode compilateur drop-in (`--compile-c`)** : compile un C avec
+  `clang -O1 -S -emit-llvm`, extrait et optimise les îlots purs (tables de
+  constantes, diamants, petites boucles), certifie chaque réécriture via
+  Lean 4 et émet un C optimisé accompagné de son pack Proof-Carrying Code —
+  fail-closed : tout îlot non prouvé est émis inchangé.
+- **Pliage des tables de constantes** (`ll_ast.py` + `mem_sym.py`) : les
+  lectures dans des globales `constant [N x iT]` indexées par une
+  expression prouvée in-bounds (Base64, UTF-8, CRC) sont réécrites en
+  arbres select purement bit-à-bit, optimisables et certifiables Lean 4.
 
 ## Atouts clés
 
@@ -131,13 +150,18 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.2.0 (actuelle) : orchestration méta-cognitive Omega, gardes TCB
-  systématiques, classement micro-architectural des candidats, noyaux natifs
-  Rust différentiels et rapports fail-closed étendus.
-- 0.1.0 : division/modulo par constante
-  (Granlund–Montgomery), extraction e-graph DAG-aware bornée,
-  `--bench-vs-llvm`, `cargo-aegis`, GitHub Action réutilisable, playground
-  web ; correctifs antérieurs inclus.
+- 0.5.0 (actuelle) : correctifs issus du banc réel (métriques llvm-mca sur
+  assembleur natif, encodage SMT SIMD fail-soft, lemmes Lean de division
+  par constante restructurés, budgets SMT câblés au profil), recherche
+  Rust multi-cœur, pliage des tables de constantes, sélection finale par
+  cycles réels, KnownBits/DemandedBits bidirectionnel et mode
+  `--compile-c` avec packs Proof-Carrying Code.
+- 0.4.x : division/modulo par constante (Granlund–Montgomery, lemmes Lean
+  restructurés), casts zext/sext/trunc, forwarding mémoire `noalias`,
+  injection des contre-exemples CEGIS, profils de ressources adaptatifs.
+- 0.1.0–0.3.0 : extraction e-graph DAG-aware bornée, `--bench-vs-llvm`,
+  `cargo-aegis`, GitHub Action réutilisable, playground web, orchestration
+  méta-cognitive Omega, gardes TCB.
 - Historique complet : voir [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
@@ -172,6 +196,7 @@ aegis-bv --expr "(x ^ y) & 1" --consts 0,1 --lean-db
 aegis-bv --sync-lean-db lean_bitvec_db.json
 aegis-bv --ll input.ll --arch x86-64
 aegis-bv --omega-brain omega_source.ll
+aegis-bv --compile-c input.c -o output.c --emit-pcc proofs.json
 ```
 
 **Le mode rapide est le défaut** : la CLI lance `--fast` sauf si

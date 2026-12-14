@@ -45,9 +45,9 @@ HAVE_LEAN = shutil.which("lean") is not None
 
 class TestVersion049(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.4.9")
+        self.assertEqual(aegis_bv.__version__, "0.5.0")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.4.9"', f.read())
+            self.assertIn('version = "0.5.0"', f.read())
 
 
 class TestConstDivLean049(unittest.TestCase):
