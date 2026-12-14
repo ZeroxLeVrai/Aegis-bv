@@ -67,14 +67,14 @@ def eval_prog(prog, consts, n_inputs, x, width=64):
 
 class TestVersion050(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.0")
+        self.assertEqual(aegis_bv.__version__, "0.5.1")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.5.0"', f.read())
+            self.assertIn('version = "0.5.1"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.0", f.read())
         for md in ("README.md", "README.fr.md"):
             with open(os.path.join(ROOT, md)) as f:
-                self.assertIn("0.5.0", f.read())
+                self.assertIn("0.5.1", f.read())
 
     def test_v13_package_removed(self):
         self.assertFalse(os.path.isdir(os.path.join(ROOT, "v13")),

@@ -87,9 +87,9 @@ def _eval_ir(prog, consts, n_inputs, vals):
 
 class TestVersion047(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.0")
+        self.assertEqual(aegis_bv.__version__, "0.5.1")
         with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
-            self.assertIn('version = "0.5.0"', f.read())
+            self.assertIn('version = "0.5.1"', f.read())
 
 
 class TestPolymorphic(unittest.TestCase):
@@ -443,7 +443,7 @@ class TestPccBundle(unittest.TestCase):
         try:
             bundle = self._emit(p)
             self.assertEqual(bundle["format"], "aegis-pcc")
-            self.assertEqual(bundle["aegis_version"], "0.5.0")
+            self.assertEqual(bundle["aegis_version"], "0.5.1")
             payload = bundle["payload"]
             self.assertEqual(payload["theorem"]["names"], ["t047pcc_eq"])
             self.assertEqual(payload["ct"]["status"], "OK")

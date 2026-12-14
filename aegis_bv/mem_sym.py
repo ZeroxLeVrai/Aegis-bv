@@ -255,6 +255,191 @@ def rewrite_memory(text, candidates_per_func):
     return new_text, applied
 
 
+# ── 0.5.1 — SROA pile (alloca non échappés) ──────────────────────────────────
+#
+# Réduction Scalaire de Remplacement d'Aggrégats, version pile locale : une
+# `alloca i32` / `alloca i64` dont le pointeur NE S'ÉCHAPPE JAMAIS (aucun
+# `call`, aucun `store ptr %p`, aucun `ret`/`gep`/`phi`/conversion, aucun
+# usage hors de son bloc) est remplacé par une valeur SSA directe : chaque
+# `load` reçoit la valeur du dernier `store` antérieur (même largeur), les
+# `store` et l'`alloca` sont supprimés. La légalité (store-load forwarding
+# sur une cellule mono-adresse) est celle du modèle mémoire Lean 4
+# `store_load_fwd` : la passe est donc GAGÉE sur `certify_memory_model`,
+# comme le forwarding — sans certificat, texte INCHANGÉ (fail-closed).
+
+_ALLOCA_RE = re.compile(
+    r"^(?:%[\w.$]+ = )?alloca i(32|64)(?: , align \d+)?$")
+
+
+def sroa_candidates(func):
+    """Candidats SROA d'une fonction : un par `alloca` scalaire non échappé
+    mono-bloc. Chaque candidat : dict(alloca_line, del (lignes physiques à
+    supprimer), renames {dst de load: valeur SSA de remplacement}, w).
+    Tout échappement (call, store du pointeur, ret, gep, phi, conversion,
+    usage hors bloc, volatile, largeur différente, lecture avant écriture)
+    rejette l'`alloca` — conservative par construction."""
+    out = []
+    param_names = {n for n, _t in func.params if n}
+    for b in func.blocks:
+        allocas = []
+        for inst in b.insts:
+            if inst.op != "alloca" or not inst.dst:
+                continue
+            norm = re.sub(r"\s+", " ", inst.text).strip()
+            m = _ALLOCA_RE.match(norm)
+            if not m:
+                continue
+            allocas.append((inst.dst, int(m.group(1)), inst.line_first))
+        if not allocas:
+            continue
+        for pname, w, aline in allocas:
+            if pname in param_names or aline is None:
+                continue
+            pat = re.compile("%" + re.escape(pname) + r"(?![\w.$])")
+            accesses = []
+            escaped = False
+            for bb in func.blocks:
+                for inst in bb.insts:
+                    if inst is None or not inst.text:
+                        continue
+                    if inst.op == "alloca" and inst.dst == pname:
+                        continue
+                    if not pat.search(inst.text):
+                        continue
+                    if bb is not b:
+                        escaped = True
+                        break
+                    norm = re.sub(r"\s+", " ", inst.text).strip()
+                    if "volatile" in norm or "atomic" in norm:
+                        escaped = True
+                        break
+                    if inst.op == "load":
+                        m = _LOAD_RE.match(norm)
+                        if not m or m.group(3) != pname \
+                                or int(m.group(2)) != w:
+                            escaped = True
+                            break
+                        accesses.append(("load", inst.line_first, m.group(1)))
+                    elif inst.op == "store":
+                        m = _STORE_RE.match(norm)
+                        if not m or m.group(3) != pname \
+                                or int(m.group(1)) != w \
+                                or m.group(2) == "%" + pname:
+                            escaped = True
+                            break
+                        accesses.append(("store", inst.line_first,
+                                         m.group(2)))
+                    else:
+                        escaped = True
+                        break
+                if escaped:
+                    break
+            if escaped or not accesses:
+                continue
+            accesses.sort(key=lambda a: a[1])
+            if accesses[0][0] != "store":
+                continue
+            cur = None
+            del_lines = [aline]
+            renames = []
+            ok = True
+            for kind, line, val in accesses:
+                if kind == "store":
+                    cur = val
+                    del_lines.append(line)
+                else:
+                    if cur is None:
+                        ok = False
+                        break
+                    renames.append((line, val, cur))
+                    del_lines.append(line)
+            if ok:
+                out.append({"alloca_line": aline, "del": sorted(del_lines),
+                            "renames": renames, "w": w})
+    return out
+
+
+def sroa_rewrite(text, candidates_per_func):
+    """Applique les candidats SROA au texte : suppression des lignes
+    (`alloca`, `store`, `load`) et renommage SSA des dst de load vers la
+    valeur stockée, du bas vers le haut pour composer les chaînes. Les
+    fonctions avec commentaire (`;`) sont écartées par prudence. Retourne
+    (nouveau_texte, nombre d'allocas réécrites)."""
+    from ll_ast import _line_offsets
+    if not candidates_per_func:
+        return text, 0
+    starts = _line_offsets(text)
+    nlines = len(starts)
+    new_text = text
+    n = 0
+    for fname, (fl, ll, cands) in sorted(candidates_per_func.items(),
+                                         key=lambda kv: -kv[1][0]):
+        s = starts[fl - 1]
+        e = starts[ll] - 1 if ll < nlines else len(text)
+        while e > s and new_text[e - 1] in "\r\n":
+            e -= 1
+        seg = new_text[s:e]
+        if ";" in seg:
+            continue
+        lines = seg.split("\n")
+        del_idx = set()
+        renames = []
+        for c in cands:
+            del_idx.update(l - fl for l in c["del"])
+            renames.extend(c["renames"])
+        for _line, dst, repl in sorted(renames, key=lambda r: -r[0]):
+            pat = re.compile("%(" + re.escape(dst) + r")(?![\w.$])")
+            lines = [ln if i in del_idx else pat.sub(repl, ln)
+                     for i, ln in enumerate(lines)]
+        lines = [ln for i, ln in enumerate(lines) if i not in del_idx]
+        new_seg = "\n".join(lines)
+        if new_seg == seg:
+            continue
+        new_text = new_text[:s] + new_seg + new_text[e:]
+        n += len(cands)
+    return new_text, n
+
+
+def sroa_pass(text, certify=None, verbose=False):
+    """Passe SROA pile : certificat Lean du modèle mémoire (store-load
+    forwarding sur cellule unique), puis candidats et réécriture.
+    FAIL-CLOSED : sans Lean (ou certificat non prouvé), texte INCHANGÉ.
+    Retourne (nouveau_texte, rapport)."""
+    report = {"sroa": 0, "cert": "SKIPPED"}
+    if certify is None:
+        import os
+        if os.environ.get("AEGIS_MEM") == "0":
+            return text, report
+        status, _info, _dt = certify_memory_model()
+        if status != "OK":
+            report["cert"] = status or "NO_LEAN"
+            if verbose:
+                print(f"  ▶ passe SROA : certificat non prouvé "
+                      f"({report['cert']}) — aucune réécriture")
+            return text, report
+    report["cert"] = "OK"
+    try:
+        from ll_ast import parse_module
+        mod = parse_module(text)
+    except Exception:
+        return text, report
+    per_func = {}
+    for f in mod.functions:
+        if f.line_first is None or f.line_last is None \
+                or f.line_last <= f.line_first:
+            continue
+        cands = sroa_candidates(f)
+        if cands:
+            per_func[f.name] = (f.line_first, f.line_last, cands)
+    if not per_func:
+        return text, report
+    new_text, n = sroa_rewrite(text, per_func)
+    if new_text == text:
+        return text, report
+    report["sroa"] = n
+    return new_text, report
+
+
 def lut_fold_pass(text, verbose=False):
     """0.5.0 — pré-passe de pliage des tables de constantes (LUT) : les
     loads sur des globaux `constant` indexés par une expression PROUVÉE
@@ -281,7 +466,8 @@ def memory_pass(text, certify=None, verbose=False):
     FAIL-CLOSED : sans Lean (ou si le certificat ne prouve pas), le texte
     est rendu INCHANGÉ avec cert="NO_LEAN" ou le statut d'échec. Retourne
     (nouveau_texte, rapport)."""
-    report = {"forward": 0, "redundant": 0, "lut": 0, "cert": "SKIPPED"}
+    report = {"forward": 0, "redundant": 0, "lut": 0, "sroa": 0,
+              "cert": "SKIPPED"}
     if certify is None:
         import os
         if os.environ.get("AEGIS_MEM") == "0":
@@ -296,6 +482,8 @@ def memory_pass(text, certify=None, verbose=False):
             return text, report
     report["cert"] = "OK"
     text, report["lut"] = lut_fold_pass(text, verbose=verbose)
+    text, sroa_rep = sroa_pass(text, certify=True, verbose=verbose)
+    report["sroa"] = sroa_rep["sroa"]
     try:
         from ll_ast import parse_module
         mod = parse_module(text)
