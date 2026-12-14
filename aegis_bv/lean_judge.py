@@ -239,6 +239,66 @@ def _aux_thms(name, sig, width, arity, cand_nat):
     return "\n".join(out)
 
 
+def _zeta_expand(body):
+    """Réduit les `let tN := (e); …` d'un corps Lean (zeta).
+
+    La forme expandie est DÉFEQ au `let` (zeta est définitionnel) : `show`
+    la consomme sans terme de preuve. Nécessaire au transfert par `rw` :
+    les lemmes toNat_* ne voient pas à travers une référence `tN` liée par
+    let, et les faits constdiv sont énoncés sur la forme expandie."""
+    s = (body or "").strip()
+    while s.startswith("let "):
+        m = re.match(r"^let (\w+) := \((.*?)\); (?=\S)", s, re.S)
+        if not m:
+            break
+        s = re.sub(rf"\b{m.group(1)}\b", f"({m.group(2)})",
+                   s[m.end():]).strip()
+    return s
+
+
+def _rw_endgame_lines(cand_nat, targ_nat, width):
+    """Transfert toNat par `rw` ciblés (0.5.1, P0 constdiv).
+
+    Diag CI (sondes pa/pd5/pd7, run 49418899828) : la chaîne
+    `simp only [toNat_*]` sur le terme mulhu imbriqué produit un terme de
+    preuve trop profond pour le KERNEL (« deep recursion », reproduit
+    standalone par pa) — `try` n'attrape pas une erreur kernel. Le
+    transfert par `rw` lemma-par-lemma produit des Eq.mpr peu profonds ;
+    les `let` du candidat sont consommés par `show` (zeta définitionnel)
+    et les littéraux `v % 2^w` / `2^s` par des `have … := by rfl`.
+    Chaque rw est `try`-protégé : absent du but → sans effet ; 3 passages
+    pour les expositions successives (add → mul → ushiftRight → ofNat)."""
+    lines = []
+    cycle = (["BitVec.toNat_udiv", "BitVec.toNat_ushiftRight",
+              "BitVec.toNat_add", "BitVec.toNat_sub", "BitVec.toNat_mul",
+              "BitVec.toNat_umod", "BitVec.toNat_and", "BitVec.toNat_or"]
+             + ["BitVec.toNat_ofNat"] * 4
+             + ["Nat.shiftRight_eq_div_pow"] * 2)
+    for lemma in cycle * 3:
+        lines.append(f"try rw [{lemma}]")
+    text = f"{cand_nat} {targ_nat}"
+    shifts = sorted({int(m) for m in re.findall(r">>> (\d+)", text)})
+    lits = sorted({int(m) for m in re.findall(r"(\d+) : BitVec", text)}
+                  | {int(m) for m in
+                     re.findall(r"BitVec\.ofNat \d+ (\d+)", text)})
+    W = 1 << width
+    for s in shifts:
+        if not 0 < s <= width:
+            continue
+        lines.append(f"have hp{2 ** s} : (2 : Nat) ^ {s} = {2 ** s}"
+                     f" := by rfl")
+        lines.append(f"try rw [hp{2 ** s}]")
+    for v in lits:
+        if v >= W:
+            continue
+        lines.append(f"have hk{v} : ({v} : Nat) % 2 ^ {width} = {v}"
+                     f" := by rfl")
+        lines.append(f"try rw [hk{v}]")
+    lines.append(f"have hw{width} : (2 : Nat) ^ {width} = {W} := by rfl")
+    lines.append(f"try rw [hw{width}]")
+    return lines
+
+
 def _fat_fact_names(nat_facts):
     """Noms des haves constdiv à PURGER avant le omega final (0.5.1).
 
@@ -295,8 +355,45 @@ def _fact_aux_thms(name, sig, width, arity, nat_facts):
 
 
 def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
-             mode="nat"):
+             mode="nat", targ_nat=None):
     names = input_names(arity)
+    if nat_facts and mode in ("nat", "split") and targ_nat is not None:
+        # 0.5.1 P0 constdiv — endgame par `rw` ciblés (cf.
+        # _rw_endgame_lines) : la chaîne simp de transfert sur le terme
+        # mulhu imbriqué produit un terme trop profond pour le kernel
+        # (sonde pa, run 49418899828). `show` consomme defs + zeta
+        # (définitionnels), la lessive rw fait le transfert, puis strips,
+        # faits, purge et omega final (contexte {hlt, hdm} = sonde T1).
+        # Les bancs sans nat_facts (div_0/4/6, const_mul) gardent le
+        # chemin simp inchangé.
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  show ({_zeta_expand(cand_nat)}).toNat ="
+                 f" ({_zeta_expand(targ_nat)}).toNat"]
+        block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width}"
+                 f" := {n}.isLt" for k, n in enumerate(names)]
+        block.extend("  " + ln for ln in
+                     _rw_endgame_lines(cand_nat, targ_nat, width))
+        for i, (var, _mul, _div) in enumerate(_auto_strip_terms(cand_nat)):
+            k = names.index(var) if var in names else 0
+            if mode == "split":
+                block.append(f"  have hst{i} := {name}_hst{i}_aux "
+                             f"{names[k]} {_bound_name(k)}")
+            else:
+                t = f"({var}.toNat * {_mul} / {_div})"
+                block.append(f"  have hst{i} : {t} % {_div} = {t}"
+                             f" := by omega")
+            block.append(f"  try rw [hst{i}]")
+        _aux_txt, fact_lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+        block.extend(fact_lines)
+        fat = _fat_fact_names(nat_facts)
+        strips = [f"hst{i}"
+                  for i in range(len(_auto_strip_terms(cand_nat)))]
+        block.append("  try clear " + " ".join(fat + strips))
+        block.append("  try omega")
+        lines.extend(block)
+        return "\n".join(lines) + "\n"
     block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width} := {n}.isLt"
              for k, n in enumerate(names)]
     if mode == "split":
@@ -396,7 +493,7 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         if fact_aux:
             aux = (aux + "\n" + fact_aux) if aux else fact_aux
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                       nat_facts, mode=mode)
+                       nat_facts, mode=mode, targ_nat=targ_n)
         return (LEAN_HEADER_NAT + "\n" + d_targ + "\n" + d_cand + "\n" + aux
                 + thm + f"\n#print axioms {name}\n")
     else:
@@ -526,7 +623,7 @@ def build_suite(entries, width=64, boost=False, nat_mode=None):
             aux = _aux_thms(name, sig, width, arity, cand_n) \
                 if mode == "split" else ""
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                           facts, mode=mode)
+                           facts, mode=mode, targ_nat=targ_n)
             out.append(f"\n-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"
