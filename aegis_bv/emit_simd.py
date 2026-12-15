@@ -451,8 +451,8 @@ def _neon_const(width, k, c):
     lo = c & ((1 << 64) - 1)
     hi = (c >> 64) & ((1 << 64) - 1)
     return (f"    let c{k} = vreinterpretq_s32_u32(vcombine_u32("
-            f"vcreate_u32(0x{lo:016x}u64, "
-            f"vcreate_u32(0x{hi:016x}u64))));")
+            f"vcreate_u32(0x{lo:016x}u64), "
+            f"vcreate_u32(0x{hi:016x}u64)));")
 
 
 def _neon_body(prog, consts, n_inputs, inames):

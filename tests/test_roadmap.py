@@ -414,6 +414,7 @@ class TestVersion044(unittest.TestCase):
 # ═════════════════ Tests 0.4.5 — ll_ast parser, poison refinement, mem_sym, lean_server, uarch pre-rank/NEON ═════════════════
 
 import os
+import platform
 import sys
 import shutil
 import unittest
@@ -771,6 +772,9 @@ class TestUarchPreRankAndNeon(unittest.TestCase):
         self.assertIn("vqtbl1q_u8", rs)
         self.assertIn("_mm_shuffle_epi8", rs)
         self.assertIn('cfg(target_arch = "x86_64")', rs)
+        self.assertRegex(rs,
+                         r"vcombine_u32\(vcreate_u32\(0x[0-9a-f]{16}u64\), "
+                         r"vcreate_u32\(0x[0-9a-f]{16}u64\)\)")
 
     def test_cmpgtb_neon_emission(self):
         from emit_simd import emit_simd_rust
@@ -839,6 +843,7 @@ import uarch_twin  # noqa: E402
 HAVE_LEAN = shutil.which("lean") is not None
 HAVE_GCC = shutil.which("gcc") is not None
 HAVE_RUSTC = shutil.which("rustc") is not None
+HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
 
 M32 = (1 << 32) - 1
 
@@ -1330,13 +1335,16 @@ class TestEmitSimd046(unittest.TestCase):
             self.fail(f"compilation {lang} width={w} : "
                       f"{(r.stderr or r.stdout)[:500]}")
 
-    @unittest.skipUnless(HAVE_GCC, "gcc requis")
+    @unittest.skipUnless(HAVE_GCC and HOST_X86,
+                         "gcc requis — code AVX x86 (hôte non-x86 : skip)")
     def test_real_c_compilation_all_widths(self):
         from emit_simd import emit_simd_c
         for w in (128, 256, 512):
             self._compile(emit_simd_c(self._res(w), 2, "t046"), "c", w)
 
-    @unittest.skipUnless(HAVE_RUSTC, "rustc requis")
+    @unittest.skipUnless(HAVE_RUSTC and HOST_X86,
+                         "rustc requis — intrinsèques x86 (__m128i) non "
+                         "compilables nativement sur un hôte non-x86")
     def test_real_rust_compilation_all_widths(self):
         from emit_simd import emit_simd_rust
         for w in (128, 256, 512):
