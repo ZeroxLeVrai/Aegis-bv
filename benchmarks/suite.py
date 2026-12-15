@@ -1,6 +1,7 @@
 """0.4.1 (roadmap 10) — banc d'essai public « Aegis-bv vs Clang -O3 ».
 
-50 benchmarks réels engendrés DÉTERMINISTEMENT en 6 familles :
+46 benchmarks du panel (50 avec include_smt_hard=True) engendrés
+DETERMINISTEMENT en 6 familles :
 hachage (fmix/multiply-xorrounds), crypto constant-time (select/swap par
 masques), division entière par constante, UTF-8 / Base64 (tranches de
 bits), noyaux SIMD (voies 32 bits, 128 bits).
@@ -145,10 +146,23 @@ def _simd_family():
     return out
 
 
-def benches():
-    """Les 50 benchmarks — liste déterministe (aucune aléatoire)."""
-    return (_hash_family() + _ct_family() + _div_family()
-            + _utf8_family() + _b64_family() + _simd_family())
+_SMT_HARD_PANEL = {"hash_4", "hash_5", "hash_6", "hash_7"}
+
+
+def benches(include_smt_hard=False):
+    """Benchmarks du panel — liste déterministe (aucune aléatoire).
+
+    0.5.2 : hash_4..7 (fmix64) sont exclus du panel par défaut — mesuré
+    sur Colab 2 vCPU, Bitwuzla y revient UNKNOWN après épuisement du
+    budget (60 s chacun, ~4 min/run sans aucun résultat). Ils restent
+    disponibles pour les tests et les campagnes longues via
+    include_smt_hard=True (le banc complet fait alors 50 blocs).
+    """
+    all_benches = (_hash_family() + _ct_family() + _div_family()
+                   + _utf8_family() + _b64_family() + _simd_family())
+    if include_smt_hard:
+        return all_benches
+    return [b for b in all_benches if b["name"] not in _SMT_HARD_PANEL]
 
 
 # ── émission C (pour clang -O3 -S → assembleur natif → llvm-mca) ──

@@ -284,6 +284,31 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                      (opt-in) saute la passe Rust/SMT dès qu'un gain
                      d'étage 0 existe ; la preuve n'est JAMAIS affaiblie
                      par ces choix de recherche.
+
+    Matrice des options (0.5.2) — compatibilités et conflits :
+      - fast × race/use_sketch/anytime_budget : --fast TRONQUE la
+        RECHERCHE (passe Rust/SMT sautée si gain d'étage 0) ; un PROVED
+        fast-path est REFUSÉ en mode strict TCB (relancer sans --fast).
+      - proof_scope × fast : compatible ; la portée de preuve restreint
+        ce qui doit être prouvé, --fast ne fait que sauter des étages.
+      - certify_ct × constant_time : certify_ct ADMET un candidat de coût
+        ≥ spec (la transformation CT est le livrable) — incompatible avec
+        l'objectif de minimisation stricte, à réserver aux specs CT.
+      - arch/mca_cpu × AEGIS_UARCH : arch/--mca-cpu forcent le classement
+        micro-architectural des candidats PROUVÉS ; AEGIS_UARCH=0 le
+        désactive (premier prouvé gagne). N'affecte JAMAIS le juge.
+      - use_cache × trust_cache : trust_cache RÉUTILISE un livrable caché
+        sans re-certification Lean — à réserver au rejeu local ; en CI,
+        garder use_cache seul (re-certification systématique).
+      - anytime_budget × engine_timeout : anytime_budget borne le temps
+        de recherche Rust (meilleur effort) ; engine_timeout est une
+        garde dure. anytime_budget ≤ engine_timeout recommandé.
+      - lean="defer" : aucune preuve exécutée (verdict CANDIDATE,
+        audits=0) — incompatible avec les statuts PROVED ; le TCB refuse
+        un livrable non prouvé en mode strict.
+      - seen_bits : largeur d'énumération exhaustive Rust (indépendant de
+        Bitwuzla) ; proof_mode/width/free_consts/demanded modulent la
+        spécification ou la preuve, jamais l'oracle.
     """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)

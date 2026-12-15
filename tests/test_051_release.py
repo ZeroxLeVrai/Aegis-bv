@@ -98,19 +98,19 @@ def eval_ll_module(text, env):
 
 class TestVersion051(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.1")
+        self.assertEqual(aegis_bv.__version__, "0.5.2")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.5.1"', f.read())
+            self.assertIn('version = "0.5.2"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.1", f.read())
         for md in ("README.md", "README.fr.md", "CONTRIBUTING.md",
                    "ARCHITECTURE.md"):
             with open(os.path.join(ROOT, md)) as f:
-                self.assertIn("0.5.1", f.read())
+                self.assertIn("0.5.2", f.read())
         tpl = os.path.join(ROOT, ".github", "ISSUE_TEMPLATE",
                            "bug_report.md")
         with open(tpl) as f:
-            self.assertIn("0.5.1", f.read())
+            self.assertIn("0.5.2", f.read())
 
 
 _INLINE_PUR = '''define i64 @helper(i64 %x) {

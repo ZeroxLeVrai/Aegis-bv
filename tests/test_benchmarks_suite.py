@@ -1,7 +1,7 @@
 """Tests 0.4.1 (roadmap 10) — banc « Aegis-bv vs Clang -O3 ».
 
 La sandbox CI n'a ni clang ni llvm-mca : les tests vérifient le CONTENU
-déterministe du banc (50 blocs, 5 familles, parseables/évaluables,
+déterministe du banc (46 blocs de panel, 5 familles + opt-in SMT-hard, parseables/évaluables,
 émission C correcte) et le fail-soft du runner (aucune mesure inventée).
 """
 
@@ -19,16 +19,30 @@ from ir import base_tests, prog_on_tests, validate_regs  # noqa: E402
 
 
 class TestBenchSuite(unittest.TestCase):
-    def test_exactly_50_benches_in_6_families(self):
+    def test_panel_46_benches_in_6_families(self):
         bs = suite.benches()
-        self.assertEqual(len(bs), 50)
+        self.assertEqual(len(bs), 46)
         fams = {}
         for b in bs:
             fams.setdefault(b["family"], 0)
             fams[b["family"]] += 1
         self.assertEqual(set(fams), {"hash", "crypto_ct", "div", "utf8",
                                      "base64", "simd"})
-        self.assertTrue(all(v >= 8 for v in fams.values()))
+        self.assertEqual(fams["hash"], 4)
+        self.assertTrue(all(v >= 8 for k, v in fams.items() if k != "hash"))
+
+    def test_smt_hard_benches_available_opt_in(self):
+        """hash_4..7 (fmix64) : exclus du panel, conservés pour les tests."""
+        full = suite.benches(include_smt_hard=True)
+        self.assertEqual(len(full), 50)
+        names = {b["name"] for b in full}
+        self.assertTrue(names >= {"hash_4", "hash_5", "hash_6", "hash_7"})
+        panel = {b["name"] for b in suite.benches()}
+        self.assertEqual(panel & {"hash_4", "hash_5", "hash_6", "hash_7"},
+                         set())
+        fams = {b["name"]: b["family"] for b in full}
+        for k in range(4, 8):
+            self.assertEqual(fams[f"hash_{k}"], "hash")
 
     def test_all_benches_parse_and_evaluate(self):
         for b in suite.benches():

@@ -3,6 +3,36 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.2 — rapidité du banc, couverture de tests dédiés, alignement
+
+- **Panel de benchmarks allégé** (`benchmarks/suite.py`) : les blocs
+  hash_4..7 (fmix64, SMT-hard — Bitwuzla UNKNOWN après épuisement du
+  budget, ~4 min/run sans résultat mesuré) sont exclus du panel par
+  défaut (`benches()` → 46 blocs) et restent disponibles via
+  `benches(include_smt_hard=True)` (50 blocs, campagnes longues/tests).
+- **Tests dédiés `ll_ast`** (`tests/test_ll_ast.py`, 33 tests) : parseur
+  AST tolerant — types composés (vecteurs `<8 x i32>`/`<16 x i8>`,
+  tableaux, structs littéraux et imbriqués, types nommés), attributs
+  (`noundef`, `noalias`, `local_unnamed_addr`, `#0`), métadonnées
+  (`!dbg`), drapeaux binaires (`nsw`/`nuw`), icmp/select/conversions,
+  load/store/gep/call/phi/freeze, labels multi-blocs, segments purs et
+  îlots (`pure_segments`/`pure_islands`), levage de diamants CFG.
+- **Tests dédiés `mem_sym`** (`tests/test_mem_sym.py`, 15 tests) :
+  forwarding store→load, chaînes de forwarding, élimination de lectures
+  redondantes, invalidation conservatrice (`call`, store vers un autre
+  pointeur, largeur différente, multi-blocs), raisonnement `noalias`,
+  réécriture bout-en-bout et refus des fonctions avec commentaires,
+  `memory_pass` certifié + fail-closed (certificat non prouvé).
+- **Matrice des options documentée** (`pipeline.optimize` docstring) :
+  compatibilités/conflits `fast` × strict TCB, `certify_ct`,
+  `arch`/`mca_cpu` × `AEGIS_UARCH`, `use_cache` × `trust_cache`,
+  `anytime_budget` × `engine_timeout`, `lean="defer"`.
+- **CI** : la non-blocabilité du step benchmark est documentée
+  (variance des timings sur runners partagés — surveillance via
+  l'artifact `bench.json`, pas un seuil figé).
+- **Version** alignée en `0.5.2` (paquet, pyproject, app, READMEs,
+  CONTRIBUTING, ARCHITECTURE, template d'issue).
+
 ## 0.5.1 — inlining inter-procédural, SROA pile, boucles symboliques, SIMD nouvelle génération
 
 - **Inlining sélectif des fonctions pures** (`ll_ast.inline_pure_callees`) :
