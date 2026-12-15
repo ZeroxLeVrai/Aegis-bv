@@ -18,6 +18,15 @@ Historique des versions. La version courante est documentée dans
 - **Gain `[TCB]` sur tous les chemins** : le chemin CANDIDATE
   (lean="defer") affiche maintenant `cost=… (spec=…, gain=…)` comme les
   chemins PROVED et CACHED.
+- **Correctif d'émission NEON** (`emit_simd.py`, attrapé par le nouveau
+  job CI ARM64) : `_neon_const` émettait `vcombine_u32(vcreate_u32(lo,
+  vcreate_u32(hi)))` — parenthèse fermante manquante sur le premier
+  `vcreate_u32` — code aarch64 invalide, invisible sur le CI x86 (bloc
+  `cfg`-gated). Émission corrigée et validée par compilation croisée
+  `--target aarch64-unknown-linux-gnu` ; assertion de régression sur la
+  forme source dans `test_neon_rust_emission`. Les 2 tests de compilation
+  réelle AVX (C et Rust) sont gardés x86 (le code émis est x86 par
+  conception : `-mavx*` et `__m128i` n'existent pas sur un hôte ARM).
 - **`icmp` : décomposition complète des 10 prédicats** (`frontend.py`) :
   `ne`, `ugt`, `uge`, `ule`, `sge`, `sgt`, `sle` sont abaissés en
   `eq`/`slt` + `xor 1` (opérandes permutés quand nécessaire). `if
