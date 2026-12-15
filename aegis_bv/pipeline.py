@@ -308,6 +308,13 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if verbose:
             print(f"    {msg}")
 
+    def _tcb_gain_pct(cost, spec_cost):
+        """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
+        si la spec coûte 0 (jamais de division par zéro)."""
+        if not spec_cost:
+            return "n/a"
+        return f"{round((cost - spec_cost) * 100 / spec_cost)}%"
+
     # Motif d'échec lisible pour la ligne [TCB] pipeline (verdict=REJECTED) —
     # émise sur TOUS les FAILED : sans elle, impossible de distinguer « le TCB
     # a intercepté quelque chose » d'un « échec purement pipeline » (review).
@@ -434,10 +441,13 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             import sys as _sys
             _trusted = bool(entry.get("trusted"))
             _sys.stderr.write(
-                f"[TCB] pipeline {name} | diff=CACHED rust=CACHED bz=CACHED "
+                f"[TCB] pipeline {name} | "
+                f"diff=CACHED rust=CACHED bz=CACHED "
                 f"lean={'TRUSTED(cert_sha)' if _trusted else 'OK(cached,mode=' + str(entry_mode or 'unknown') + ')'} "
                 f"| audits={tcb_audits} "
                 f"| verdict={'CACHED_EXHAUSTIVE' if entry_mode == 'exhaustive' else 'CACHED'} "
+                f"cost={entry['cost']} (spec={spec_cost}, "
+                f"gain={_tcb_gain_pct(entry['cost'], spec_cost)}) "
                 f"| t={round(time.time() - t0, 1)}s\n")
             return {"status": "CACHED_EXHAUSTIVE" if entry_mode == "exhaustive"
                     else "CACHED", "cost": entry["cost"],
@@ -1077,6 +1087,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
         f"lean={stage_stats.get('lean_status') or 'OK'} "
         f"| audits={tcb_audits} | verdict=PROVED "
+        f"cost={best['cost']} (spec={spec_cost}, "
+        f"gain={_tcb_gain_pct(best['cost'], spec_cost)}) "
         f"| t={round(time.time() - t0, 1)}s\n")
 
     if use_cache:

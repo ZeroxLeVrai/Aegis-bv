@@ -147,6 +147,40 @@ class TestOptimalityHonesty(unittest.TestCase):
         self.assertIn("scope", cert)
         self.assertIsNone(cert["lrat"])
 
+    def test_lrat_external_fail_closed(self):
+        """Plomberie LRAT : sans checker ni fichier → NO_CHECKER ; avec un
+        faux checker → OK (0) / REJECTED (≠0). Jamais de renforcement
+        silencieux d'un statut."""
+        self.assertEqual(optimal.check_lrat_external("/nonexistent.lean"),
+                         ("NO_CHECKER", None))
+        with tempfile.NamedTemporaryFile(suffix=".lrat", delete=False) as f:
+            f.write(b"fake lrat\n")
+            lpath = f.name
+        try:
+            with mock.patch.object(optimal.shutil, "which",
+                                   return_value="/fake/lrat-check"), \
+                    mock.patch.object(optimal.subprocess, "run",
+                                      return_value=mock.Mock(
+                                          returncode=0, stdout="ok",
+                                          stderr="")):
+                self.assertEqual(optimal.check_lrat_external(lpath)[0],
+                                 "LRAT_CHECKED")
+            with mock.patch.object(optimal.shutil, "which",
+                                   return_value="/fake/lrat-check"), \
+                    mock.patch.object(optimal.subprocess, "run",
+                                      return_value=mock.Mock(
+                                          returncode=1, stdout="",
+                                          stderr="bad proof")):
+                st, out = optimal.check_lrat_external(lpath)
+                self.assertEqual(st, "LRAT_REJECTED")
+                self.assertIn("bad proof", out)
+            with mock.patch.object(optimal.shutil, "which",
+                                   return_value=None):
+                self.assertEqual(optimal.check_lrat_external(lpath),
+                                 ("NO_CHECKER", None))
+        finally:
+            os.unlink(lpath)
+
     def test_budget_exhausted_is_not_optimal(self):
         with mock.patch.object(optimal, "_run_exhaustive",
                                return_value={"status": "BUDGET_EXHAUSTED",

@@ -82,7 +82,8 @@ def prove_optimal_in_space(spec, consts, n_inputs, best_cost, width=64,
 
 
 def check_lrat_external(path, checker=None):
-    """Plomberie optionnelle, FAIL-CLOSED : sans checker binaire vérifié,
+    """EXPERIMENTAL (non exercé en CI — aucun checker LRAT installé).
+    Plomberie optionnelle, FAIL-CLOSED : sans checker binaire vérifié,
     on ne renforce JAMAIS un statut."""
     checker = checker or shutil.which("lrat-check") or shutil.which("drat-trim")
     if checker is None or not os.path.exists(path):

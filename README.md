@@ -34,7 +34,10 @@ stdlib):
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
   (structs, `<N x i8>` vectors, multi-edge phis, `getelementptr`,
   metadata) — pure-DAG patterns that regex passes miss are now discovered
-  and rewritten by `opt-aegis`.
+  and rewritten by `opt-aegis`. Scope note: 100 % is SYNTAX coverage for
+  AST recognition; EXECUTION semantics remain a strict linear-SSA subset
+  (`phi`/`br`/`getelementptr` are recognized but not modeled — rejected
+  fail-closed by the scalar frontend, proved only for pure islands).
 - **Alive2 semantics in Lean 4** (`llvm_flags.py`): every register is a
   pair `(val : BitVec w, poison : Bool)`; the poison refinement theorem
   (nsw/nuw/exact/disjoint) is proved by `bv_decide`, no Z3, no C++.
@@ -234,9 +237,13 @@ aegis-menu
 
 Language: `aegis-bv --lang en` (or `--lang fr`); the interactive menu asks
 once (`1` English / `2` Français), stores the choice in `~/.aegis_lang`, and
-only downloads the selected `locales/<lang>/strings.json` file on demand.
-Machine statuses (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`,
+only downloads the selected `aegis_bv/locales/<lang>/strings.json` file on
+demand. Machine statuses (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`,
 `BUDGET_EXHAUSTED`, …), JSON keys and emitted Lean code are never translated.
+
+Note: the `benchmarks/` directory is a development-only harness (it imports
+the package from a repo checkout); it is intentionally NOT packaged in the
+wheel — run it from a git clone, not from an installed distribution.
 
 ## Usage
 

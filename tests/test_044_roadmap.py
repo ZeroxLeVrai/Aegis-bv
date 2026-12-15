@@ -48,7 +48,7 @@ class TestMinimalityMessages(unittest.TestCase):
 
     def test_fr_strings_content(self):
         import json
-        with open(os.path.join(ROOT, "locales", "fr", "strings.json"),
+        with open(os.path.join(ROOT, "aegis_bv", "locales", "fr", "strings.json"),
                   encoding="utf-8") as f:
             strings = json.load(f)
         self.assertIn("borne inférieure mathématique",

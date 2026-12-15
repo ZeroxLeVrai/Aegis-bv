@@ -84,6 +84,66 @@ class TestLLVMValid(unittest.TestCase):
         self.assertEqual(got[0], 40)
 
 
+class TestLLVMClangSyntax(unittest.TestCase):
+    """Syntaxe clang -S -emit-llvm réelle : ce qui est ACCEPTÉ (attributs,
+    commentaires, constantes négatives, paramètre vecteur) et ce qui est
+    REJETÉ fail-closed (hex, métadonnées !dbg, zeroext) — documenté, jamais
+    mal interprété."""
+
+    def test_dso_local_attr_group(self):
+        text = ("define dso_local i64 @f(i64 noundef %x) "
+                "local_unnamed_addr #0 {\n"
+                "  %a = mul i64 %x, 315\n"
+                "  ret i64 %a\n"
+                "}\n")
+        prog, consts, n = parse_ll(text)
+        self.assertEqual(n, 1)
+        self.assertEqual(prog[0][0], "mul")
+        self.assertIn(315, consts)
+
+    def test_align_on_param(self):
+        prog, consts, n = parse_ll(ll("  %a = add i64 %x, 1\n  ret i64 %a",
+                                      params="i64 align 8 %x"))
+        self.assertEqual(n, 1)
+        self.assertEqual(prog_on_tests(prog, consts, n, [(41, 0)])[0], 42)
+
+    def test_trailing_line_comment(self):
+        text = ll("  %a = add i64 %x, 1  ; commentaire clang\n  ret i64 %a")
+        prog, consts, n = parse_ll(text)
+        self.assertEqual(prog_on_tests(prog, consts, n, [(1, 0)])[0], 2)
+
+    def test_negative_decimal_const(self):
+        prog, consts, n = parse_ll(
+            ll("  %a = add i64 %x, -1\n  ret i64 %a"))
+        self.assertEqual(
+            prog_on_tests(prog, consts, n, [(0, 0)])[0] & MASK,
+            (-1) & MASK)
+
+    def test_vector_param_accepted_as_opaque(self):
+        """Un paramètre <4 x i32> est accepté (type opaque pour le chemin
+        scalaire) : les instructions restent i64."""
+        text = ll("  %a = add i64 %x, 1\n  ret i64 %a",
+                  params="<4 x i32> %v, i64 %x")
+        prog, consts, n = parse_ll(text)
+        self.assertEqual(n, 2)
+
+    def test_hex_literal_rejected_fail_closed(self):
+        with self.assertRaises(ValueError) as cm:
+            parse_ll(ll("  %a = xor i64 %x, 0xFF\n  ret i64 %a"))
+        self.assertIn("hors sous-ensemble", str(cm.exception))
+
+    def test_dbg_metadata_rejected_fail_closed(self):
+        with self.assertRaises(ValueError) as cm:
+            parse_ll(ll("  %a = add i64 %x, 1, !dbg !7\n  ret i64 %a"))
+        self.assertIn("hors sous-ensemble", str(cm.exception))
+
+    def test_zeroext_param_rejected_fail_closed(self):
+        with self.assertRaises(ValueError) as cm:
+            parse_ll(ll("  %a = add i64 %x, 1\n  ret i64 %a",
+                        params="i64 zeroext %x"))
+        self.assertIn("paramètre LLVM non supporté", str(cm.exception))
+
+
 class TestLLVMRejected(unittest.TestCase):
     def reject(self, text):
         with self.assertRaises(ValueError):
