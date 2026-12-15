@@ -57,6 +57,19 @@ def _resolve_plan(profile=None):
         profile=profile or os.environ.get("AEGIS_PROFILE") or "balanced")
 
 
+def _optimize_worker(args):
+    """0.5.5 — worker pour --jobs ≥ 2 (ProcessPoolExecutor).
+
+    Chaque worker reçoit (bench, plan) et tourne avec engine_threads=1 :
+    sur une machine à N cœurs, N bancs en parallèle à 1 thread battent
+    N/2 bancs séquentiels à 2 threads (mesuré Colab 2 vCPU). La banque
+    CEX et les écritures cache sont les mêmes qu'en séquentiel.
+    """
+    bench, plan = args
+    worker_plan = dict(plan, threads=1)
+    return _optimize(bench, worker_plan)
+
+
 def _optimize(bench, plan=None):
     """Pipeline Aegis-bv complet sur une spec du banc (oracles + Lean)."""
     from pipeline import optimize
@@ -83,6 +96,11 @@ def main(argv=None):
                     help="0.4.8 : écrit le rapport Markdown comparatif "
                          "(défaut : benchmarks/report.md si --report sans "
                          "valeur n'est pas requis — passer un chemin)")
+    ap.add_argument("--jobs", type=int, default=1, metavar="N",
+                    help="0.5.5 : pré-calcule les optimisations en "
+                         "parallèle (ProcessPoolExecutor, engine_threads=1 "
+                         "par worker ; défaut 1 = séquentiel, "
+                         "comportement inchangé)")
     ap.add_argument("--cold", action="store_true",
                     help="0.5.4 : vide les caches (moteur Rust .build + "
                          "cache de preuves) avant le run — mesure à froid ; "
@@ -101,9 +119,25 @@ def main(argv=None):
         print(f"mode cold — caches vidés : {len(removed)} "
               f"({', '.join(removed) if removed else 'rien à vider'})")
 
-    rows = suite.run_suite(clang=args.clang, cpu=args.cpu,
-                           limit=args.limit,
-                           optimize_fn=lambda bench: _optimize(bench, plan))
+    limit = args.limit
+    if args.jobs and args.jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        all_benches = suite.benches()
+        selected = all_benches[:limit] if limit is not None else all_benches
+        print(f"pré-calcul parallèle : {len(selected)} bench(s) "
+              f"sur {args.jobs} workers (engine_threads=1 chacun)")
+        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(_optimize_worker,
+                                    [(b, plan) for b in selected]))
+        pre = {b["name"]: r for b, r in zip(selected, results)}
+        rows = suite.run_suite(
+            clang=args.clang, cpu=args.cpu, limit=limit,
+            optimize_fn=lambda bench: pre.get(bench["name"]))
+    else:
+        rows = suite.run_suite(clang=args.clang, cpu=args.cpu,
+                               limit=limit,
+                               optimize_fn=lambda bench: _optimize(bench,
+                                                                   plan))
     measured_clang = sum(1 for r in rows if r.get("clang"))
     aegis_rows = [r for r in rows if "aegis_after" in r]
     measured_aegis = sum(1 for r in aegis_rows if r.get("aegis_after"))

@@ -3,6 +3,33 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.5 — performance et hygiène
+
+- **Encodage SMT de localisation RETIRÉ** (`smt_loc.py` supprimé, hook
+  `AEGIS_SMT_LOC` retiré de `smt_synth.py`) : le bench promis depuis la
+  V21.2b a été exécuté (6 specs utf8/b64/ct, Bitwuzla, with/without) →
+  **+2,4 % de temps (bruit), aucun gain de synthèse** (coûts et statuts
+  identiques). Règle appliquée : « identique ±5 % → retirer ». Le module
+  ne produisait que des candidats — aucun oracle, aucune preuve n'est
+  affectée. La classe de test devient `TestCegisM2` : le end-to-end m=2
+  est conservé sans l'encodage (le bug historique
+  `value '2' does not fit into a bit-vector of size '1'` ne peut plus
+  survenir).
+- **Banc `--jobs N`** (`benchmarks/run.py`, opt-in) : pré-calcul des
+  optimisations en parallèle via `ProcessPoolExecutor`, un worker par
+  banc avec `engine_threads=1` — sur une petite machine, N bancs en
+  parallèle à 1 thread battent N/2 bancs séquentiels à 2 threads
+  (mesuré Colab 2 vCPU). Défaut 1 = séquentiel, comportement inchangé ;
+  la mesure llvm-mca reste séquentielle et identique.
+- **Items de la table de perf vérifiés déjà intégrés** (aucun code
+  changé, audit 0.5.5) : serveur Lean persistant branché depuis 0.4.5
+  (`run_lean` → `run_via_server`, repli subprocess fail-soft), étage
+  constdiv spécialisé (Bitwuzla `SKIPPED`, pré-évaluation exhaustive
+  ≤ 16 bits), lower-bound early exit (`_lower_bound_cost` +
+  `AEGIS_UARCH_MAX_PROOFS` borne les preuves multi-candidats), cache
+  CI du moteur Rust (`actions/cache`).
+- **Alignement de version** : 0.5.5 (mêmes 9 fichiers + assertions).
+
 ## 0.5.4 — correctifs fail-closed, `icmp` complet, ARM64 natif
 
 - **Correctif fail-closed du reporting `[TCB]`** (`pipeline.py`, rapport

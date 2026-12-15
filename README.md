@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.4`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.5`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.4
+## Aegis-bv 0.5.5
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.4** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.5** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -213,7 +213,14 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.4 (current): fail-closed reporting fix in the [TCB] pipeline line
+- 0.5.5 (current): performance and hygiene — dead code measured and
+  removed (the opt-in SMT location encoding: +2.4 % Bitwuzla time, no
+  synthesis gain, deleted with its hook and tests), benchmark `--jobs N`
+  (opt-in ProcessPoolExecutor pre-computation of the pipeline stage with
+  engine_threads=1 per worker — N benches in parallel beat N/2 sequential
+  at 2 threads on small hosts; default 1 = sequential, unchanged),
+  benchmark `--cold` mode (0.5.4 follow-up documented), version alignment.
+- 0.5.4: fail-closed reporting fix in the [TCB] pipeline line
   (a rejected candidate's Lean FAIL status no longer leaks into a PROVED
   line; the proved candidate's own audited status is always shown),
   full `icmp` predicate decomposition in the frontend (`ne`, `ugt`,

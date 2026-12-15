@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.4`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.5`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.4 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.5 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -150,7 +150,15 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.4 (actuelle) : correctif fail-closed du reporting [TCB] (le statut
+- 0.5.5 (actuelle) : performance et hygiène — code mort mesuré puis
+  retiré (l'encodage SMT de localisation opt-in : +2,4 % de temps
+  Bitwuzla, aucun gain de synthèse, supprimé avec son hook et ses
+  tests), banc `--jobs N` (pré-calcul pipeline en parallèle via
+  ProcessPoolExecutor, engine_threads=1 par worker — N bancs en
+  parallèle battent N/2 séquentiels à 2 threads sur petites machines ;
+  défaut 1 = séquentiel, inchangé), mode `--cold` du banc (suivi 0.5.4
+  documenté), alignement de version.
+- 0.5.4 : correctif fail-closed du reporting [TCB] (le statut
   Lean FAIL d'un candidat refusé ne fuit plus dans une ligne PROVED ;
   le statut audité du candidat prouvé est toujours affiché), décomposition
   complète des prédicats `icmp` dans le frontend (`ne`, `ugt`, `uge`,
