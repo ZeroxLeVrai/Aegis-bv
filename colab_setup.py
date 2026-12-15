@@ -169,14 +169,14 @@ def run_demo(name, args):
             status = json.load(f)["result"]["status"]
     except Exception:
         pass
-    if status in ("PROVED", "CACHED") and code == 0:
+    if status in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE") and code == 0:
         print(tr("colab.demo_proved", out=out, status=status, dt=f"{time.time() - t0:.1f}s"))
     elif status == "FAILED":
         print(tr("colab.demo_not_found"))
     else:
         print(tr("colab.demo_status", name=name, status=status, code=code,
                  dt=f"{time.time() - t0:.1f}s"))
-    return code == 0 and status in ("PROVED", "CACHED")
+    return code == 0 and status in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE")
 
 
 def _final_table(rows, total_s):
