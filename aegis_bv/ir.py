@@ -75,12 +75,18 @@ from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: 
 _SIMD816 = ("vadd8", "vsub8", "vadd16", "vsub16",
             "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
 SIMD_OPS = SIMD_OPS + _SIMD816
+# 0.5.1 — réductions horizontales 32 bits (somme / xor de TOUTES les voies
+# vers la voie 0, voies hautes à zéro) et masque vectoriel de sélection
+# par voie (bit de signe de chaque voie 32 bits). Réductions : arity 1
+# (un seul opérande vectoriel) ; vselect32 : arity 3 (masque, b, c).
+_HSIMD = ("vhadd32", "vhxor32", "vselect32")
+SIMD_OPS = SIMD_OPS + _HSIMD
 SYNTH_OPS = OPS
 SIMD_OPS = SIMD_OPS + EXT_OPS
-OPS = OPS + EXT_OPS
+OPS = OPS + EXT_OPS + _HSIMD
 COMMUTATIVE = ("add", "mul", "xor", "and", "or", "mulhu")
 COMMUTATIVE_ALL = COMMUTATIVE + ("vxor128", "vxor256", "vxor512",
-                                 "vadd8", "vadd16", "vhadd32", "vhxor32")
+                                 "vadd8", "vadd16")
 # Ordonnancement par probabilité de succès (idiomes bit-à-bit d'abord).
 OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "rotl", "rotr", "icmpeq", "icmpult", "icmpslt", "select", "mul",
@@ -89,14 +95,17 @@ OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "vxor256", "vxor512",
             "vextract32", "vinsert32", "vperm32", "vsaddsat32", "vssubsat32",
             "vadd8", "vsub8", "vadd16", "vsub16",
-            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16",
-            "vhadd32", "vhxor32", "vselect32")
+            "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
 # V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
 # coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
 OP_COST = {op: (5 if op in ("mul", "mulhu") else
                 (20 if op in ("udiv", "urem") else 1)) for op in OPS}
 OP_ARITY = {op: (3 if op == SELECT else 2) for op in OPS}
 OP_ARITY.update(EXT_ARITY)
+OP_ARITY.update({"vhadd32": 1, "vhxor32": 1, "vselect32": 3})
+
+# 0.5.1 — opérations lisant le registre r3 (miroir d'ARITY3 d'ops_ext).
+ARITY3_OPS = (SELECT, "vselect32")
 
 # Constantes SWAR 4×32 (vérifiées contre référence par voie).
 SIMD_L32 = 0x7FFFFFFF7FFFFFFF7FFFFFFF7FFFFFFF
@@ -137,7 +146,8 @@ def simd_width_ok(op, width):
     lut3 (ops_ext) : générique par voie → 128/256/512.
     """
     if op in ("vadd32", "vsub32", "vshl32", "lut3", "vperm32",
-              "vsaddsat32", "vssubsat32", "vhadd32", "vhxor32", "vselect32"):
+              "vsaddsat32", "vssubsat32", "vhadd32", "vhxor32",
+              "vselect32"):
         return width in (128, 256, 512)
     if op in ("vadd8", "vsub8", "vadd16", "vsub16",
               "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
@@ -308,7 +318,7 @@ def prog_latency(prog, consts, n_inputs, width=64):
     ready = [0] * (n_base + len(prog))
     for i, inst in enumerate(prog):
         op, r1, r2, r3 = inst[0], inst[1], inst[2], inst[3]
-        deps = (r1, r2, r3) if op == SELECT else (r1, r2)
+        deps = (r1, r2, r3) if op in ARITY3_OPS else (r1, r2)
         base = 0
         for d in deps:
             if 0 <= d < len(ready) and ready[d] > base:
@@ -444,6 +454,29 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
         if op in ("vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16"):
             lb = 8 if op.endswith("8") else 16
             return _sat_swarm_w(a, b, width, lb, sub="sub" in op)
+        if op == "vhadd32":
+            lanes = width // 32
+            acc = 0
+            for k in range(lanes):
+                acc += _lane_get(a, width, k)
+            return acc & 0xFFFFFFFF
+        if op == "vhxor32":
+            lanes = width // 32
+            acc = 0
+            for k in range(lanes):
+                acc ^= _lane_get(a, width, k)
+            return acc
+        if op == "vselect32":
+            lanes = width // 32
+            out = 0
+            for k in range(lanes):
+                ak = _lane_get(a, width, k)
+                bk = _lane_get(b, width, k)
+                ck = _lane_get(c, width, k)
+                # bit de signe de la voie = 0 → b_k, sinon c_k (miroir
+                # par voie du `select` scalaire : a != 0 → b).
+                out |= (ck if ak & 0x80000000 else bk) << (32 * k)
+            return out
     if op in CAST_OPS:
         # b = k (largeur source, registre constant — miroir des shifts).
         k = b
@@ -508,7 +541,7 @@ def validate_regs(prog, consts, n_inputs):
         lim = n_base + i
         op = inst[0]
         refs = (inst[1], inst[2])
-        if op == SELECT or EXT_ARITY.get(op) == 3:
+        if op in ARITY3_OPS or EXT_ARITY.get(op) == 3:
             refs = refs + (inst[3],)
         for r in refs:
             if r >= lim:
@@ -539,6 +572,9 @@ def prog_on_tests_generic(prog, consts, n_inputs, tests, width=64):
             out = [ir_eval(op, regs[r1][t], regs[r2][t], 0, width,
                            imm=inst[4]) for t in range(len(tests))]
         elif op == SELECT:
+            out = [ir_eval(op, regs[r1][t], regs[r2][t], regs[r3][t], width)
+                   for t in range(len(tests))]
+        elif op == "vselect32":
             out = [ir_eval(op, regs[r1][t], regs[r2][t], regs[r3][t], width)
                    for t in range(len(tests))]
         else:
@@ -621,6 +657,18 @@ def prog_on_tests(prog, consts, n_inputs, tests, width=64):
         elif op == SELECT:
             c = regs[r3]
             out = [b[t] if a[t] != 0 else c[t] for t in rng]
+        elif op == "vselect32":
+            c = regs[r3]
+            sg = 0x80000000
+            out = []
+            for t in rng:
+                v = 0
+                for k in range(width // 32):
+                    ak = (a[t] >> (32 * k)) & 0xFFFFFFFF
+                    bk = (b[t] >> (32 * k)) & 0xFFFFFFFF
+                    ck = (c[t] >> (32 * k)) & 0xFFFFFFFF
+                    v |= (ck if ak & sg else bk) << (32 * k)
+                out.append(v)
         elif op in SHIFTS or op == "vshl32":
             amt2 = shift_amt(inst, consts, n_inputs, width)
             out = [ir_eval(op, a[t], amt2, 0, width) for t in rng]
@@ -723,7 +771,7 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
     for _i, inst in enumerate(prog):
         op = inst[0]
         deps = [inst[1], inst[2]]
-        if op == SELECT or (op in EXT_ARITY and EXT_ARITY[op] == 3):
+        if op in ARITY3_OPS or (op in EXT_ARITY and EXT_ARITY[op] == 3):
             deps.append(inst[3])
         for d in deps:
             if d < n_base:
@@ -908,6 +956,35 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
                 satv = f"(if ({ak} >>> {lb - 1}) = {one} then {kmin} else {kmax})"
                 parts.append(f"(if {ovf} then {satv} else {rk})")
             e = _lean_concat(parts)
+        elif op in ("vhadd32", "vhxor32"):
+            # 0.5.1 — réduction horizontale : la voie 0 porte la somme/xor
+            # de TOUTES les voies (troncature naturelle 32 bits), les voies
+            # hautes sont à zéro. L'addition/soustraction... ici seulement
+            # + et ^^^ : l'addition BitVec 32 tronque modulo 2^32.
+            lanes = width // 32
+            lane_a = [_lean_lanes(a, width, 32 * k, 32) for k in range(lanes)]
+            if op == "vhadd32":
+                acc = lane_a[0]
+                for k in range(1, lanes):
+                    acc = f"({acc} + {lane_a[k]})"
+            else:
+                acc = lane_a[0]
+                for k in range(1, lanes):
+                    acc = f"({acc} ^^^ {lane_a[k]})"
+            parts = ["(0 : BitVec 32)"] * (lanes - 1) + [acc]
+            e = _lean_concat(parts)
+        elif op == "vselect32":
+            # 0.5.1 — sélection par voie selon le bit de signe de la voie
+            # du masque (miroir du `select` scalaire : msb = 0 → b_k).
+            lanes = width // 32
+            parts = []
+            for k in range(lanes - 1, -1, -1):
+                mk = _lean_lanes(a, width, 32 * k, 32)
+                bk = _lean_lanes(b, width, 32 * k, 32)
+                ck = _lean_lanes(names[r3], width, 32 * k, 32)
+                parts.append(
+                    f"(if ({mk} >>> 31) = (1 : BitVec 32) then {ck} else {bk})")
+            e = _lean_concat(parts)
         else:
             sym = {"add": "+", "sub": "-", "mul": "*", "xor": "^^^",
                    "and": "&&&", "or": "|||"}[op]
@@ -1056,6 +1133,10 @@ def prog_demanded_masks(prog, consts, n_inputs, width=64):
             demand[r1] |= m
             demand[r2] |= m
         elif op == SELECT:
+            demand[r1] |= m
+            demand[r2] |= d
+            demand[r3] |= d
+        elif op == "vselect32":
             demand[r1] |= m
             demand[r2] |= d
             demand[r3] |= d

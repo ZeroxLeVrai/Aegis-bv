@@ -42,10 +42,12 @@ class I18nCase(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="aegis_i18n_")
         self.lang_file = os.path.join(self.tmp, ".aegis_lang")
         self.cache = os.path.join(self.tmp, "cache", "aegis-bv", "locales")
-        self._old = (i18n.LANG_FILE, i18n.CACHE_DIR, i18n.REPO_ROOT,
-                     i18n._lang, i18n._strings, i18n._strings_lang)
+        self._old = (i18n.LANG_FILE, i18n.CACHE_DIR, i18n.PKG_ROOT,
+                     i18n.REPO_ROOT, i18n._lang, i18n._strings,
+                     i18n._strings_lang)
         i18n.LANG_FILE = self.lang_file
         i18n.CACHE_DIR = self.cache
+        i18n.PKG_ROOT = os.path.join(ROOT, "aegis_bv")
         i18n.REPO_ROOT = ROOT  # locales réelles → aucun téléchargement
         i18n._lang = None
         i18n._strings = {}
@@ -53,7 +55,7 @@ class I18nCase(unittest.TestCase):
         self._env = os.environ.pop("AEGIS_LANG", None)
 
     def tearDown(self):
-        (i18n.LANG_FILE, i18n.CACHE_DIR, i18n.REPO_ROOT,
+        (i18n.LANG_FILE, i18n.CACHE_DIR, i18n.PKG_ROOT, i18n.REPO_ROOT,
          i18n._lang, i18n._strings, i18n._strings_lang) = self._old
         if self._env is not None:
             os.environ["AEGIS_LANG"] = self._env
@@ -115,6 +117,7 @@ class TestDownload(I18nCase):
 
     def setUp(self):
         super().setUp()
+        i18n.PKG_ROOT = os.path.join(self.tmp, "no-locales")
         i18n.REPO_ROOT = os.path.join(self.tmp, "no-locales")  # pas de local
         self.urls = []
 
@@ -133,8 +136,8 @@ class TestDownload(I18nCase):
 
         real_locale = {}
         for lang in ("en", "fr"):
-            with open(os.path.join(ROOT, "locales", lang, "strings.json"),
-                      encoding="utf-8") as f:
+            with open(os.path.join(ROOT, "aegis_bv", "locales", lang,
+                                   "strings.json"), encoding="utf-8") as f:
                 real_locale[lang] = f.read().encode("utf-8")
 
         def fake_urlopen(url, timeout=None):
@@ -258,8 +261,9 @@ class TestCliFlag(I18nCase):
 
     def test_flag_lang_rejected_value(self):
         import cli
-        with self.assertRaises(SystemExit):
-            cli.main(["--lang", "de"])
+        with redirect_stderr():
+            with self.assertRaises(SystemExit):
+                cli.main(["--lang", "de"])
 
 
 def redirect_stderr():
@@ -284,18 +288,18 @@ class TestMachineStatusInvariance(I18nCase):
 
     def test_locales_contain_no_machine_status_key(self):
         for lang in ("en", "fr"):
-            with open(os.path.join(ROOT, "locales", lang, "strings.json"),
-                      encoding="utf-8") as f:
+            with open(os.path.join(ROOT, "aegis_bv", "locales", lang,
+                                   "strings.json"), encoding="utf-8") as f:
                 data = json.load(f)
             for st in self.STATUSES:
                 self.assertNotIn(st, data)
                 self.assertNotIn(st.lower().replace("_", "."), data)
 
     def test_same_keysets_en_fr(self):
-        with open(os.path.join(ROOT, "locales", "en", "strings.json"),
+        with open(os.path.join(ROOT, "aegis_bv", "locales", "en", "strings.json"),
                   encoding="utf-8") as f:
             en = json.load(f)
-        with open(os.path.join(ROOT, "locales", "fr", "strings.json"),
+        with open(os.path.join(ROOT, "aegis_bv", "locales", "fr", "strings.json"),
                   encoding="utf-8") as f:
             fr = json.load(f)
         self.assertEqual(set(en), set(fr))

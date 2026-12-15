@@ -2,10 +2,12 @@
 vivacité/spill, front de Pareto, repli fail-soft, émulation scalaire x86.
 """
 import os
+import io
 import random
 import shutil
 import sys
 import tempfile
+import contextlib
 import unittest
 from unittest import mock
 
@@ -359,7 +361,7 @@ class TestAsmAndMca(Base):
         self.assertFalse(r["available"])
         self.assertIn("llvm_mca_inconclusive", r["codes"])
 
-    @unittest.skipUnless(HAVE_MCA, "llvm-mca indisponible")
+    @unittest.skipUnless(HAVE_MCA, "llvm-mca absent — installer llvm pour exécuter")
     def test_mca_real_measurement_shape(self):
         r = ut.refine_with_mca([("add", 0, 2, 0, 0)], [0, 1], 1, 64)
         if r["available"]:
@@ -495,16 +497,19 @@ class TestPipelineIntegration(Base):
 
     def test_cli_arch_flag_registered(self):
         import cli
-        with self.assertRaises(SystemExit) as cm:
-            cli.main(["--expr", "(x+x)", "--arch", "sparc_v9"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["--expr", "(x+x)", "--arch", "sparc_v9"])
         self.assertEqual(cm.exception.code, 2)
 
     def test_locale_keys_synchronized(self):
         import json
-        en = json.load(open(os.path.join(ROOT, "locales/en/strings.json"),
-                            encoding="utf-8"))
-        fr = json.load(open(os.path.join(ROOT, "locales/fr/strings.json"),
-                            encoding="utf-8"))
+        with open(os.path.join(ROOT, "aegis_bv", "locales/en/strings.json"),
+                  encoding="utf-8") as _f_en:
+            en = json.load(_f_en)
+        with open(os.path.join(ROOT, "aegis_bv", "locales/fr/strings.json"),
+                  encoding="utf-8") as _f_fr:
+            fr = json.load(_f_fr)
         self.assertEqual(set(en), set(fr))
         for k in ("cli.flag_arch", "cli.uarch_line", "cli.uarch_none"):
             self.assertIn(k, en)

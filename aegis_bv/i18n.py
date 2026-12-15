@@ -31,9 +31,10 @@ import sys
 SUPPORTED_LANGS = ("en", "fr")
 DEFAULT_LANG = "fr"
 RAW_URL = ("https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/"
-           "locales/{lang}/strings.json")
+           "aegis_bv/locales/{lang}/strings.json")
 
 # Points d'ancrage remplaçables par les tests (isolations tmp).
+PKG_ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "aegis-bv", "locales")
 LANG_FILE = os.path.join(os.path.expanduser("~"), ".aegis_lang")
@@ -102,14 +103,16 @@ def _load_strings(lang):
 def ensure_locale(lang):
     """Vérifie/télécharge `locales/<lang>/strings.json` (UN SEUL fichier).
 
-    Ordre : dépôt local → cache `~/.cache/aegis-bv/locales/<lang>/` →
-    téléchargement raw.githubusercontent.com (uniquement la langue demandée).
+    Ordre : package installé (aegis_bv/locales) → dépôt local → cache
+    `~/.cache/aegis-bv/locales/<lang>/` → téléchargement
+    raw.githubusercontent.com (uniquement la langue demandée).
     Retourne le chemin du fichier, ou None si indisponible (hors-ligne).
     """
     lang = _check_lang(lang)
-    local = os.path.join(REPO_ROOT, "locales", lang, "strings.json")
-    if os.path.isfile(local):
-        return local
+    for base in (PKG_ROOT, REPO_ROOT):
+        local = os.path.join(base, "locales", lang, "strings.json")
+        if os.path.isfile(local):
+            return local
     cached = os.path.join(CACHE_DIR, lang, "strings.json")
     if os.path.isfile(cached):
         return cached

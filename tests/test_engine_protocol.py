@@ -48,7 +48,7 @@ class TestRealEngine(unittest.TestCase):
 
     def test_mul_costs_5_single_instruction(self):
         prog, cost, status = self.engine.run_engine(
-            parse_spec_ir("mul:0,1"), [0, 1], 2, max_cost=5)
+            parse_spec_ir("mul:0,1"), [0, 1], 2, max_cost=5, timeout=60)
         self.assertEqual(status, "FOUND")
         self.assertEqual(prog, [("mul", 0, 1, 0, 0)])
         self.assertEqual(cost, 5)
@@ -57,7 +57,7 @@ class TestRealEngine(unittest.TestCase):
     def test_two_instructions_cost_2(self):
         # registres : 0=x, 1=y, 2=const 0, 3=const 1, 4=temp 1, 5=temp 2
         prog, cost, status = self.engine.run_engine(
-            parse_spec_ir("add:0,1;add:4,1"), [0, 1], 2, max_cost=2)
+            parse_spec_ir("add:0,1;add:4,1"), [0, 1], 2, max_cost=2, timeout=60)
         self.assertEqual(status, "FOUND")
         self.assertEqual(cost, 2)
         self.assertEqual(len(prog), 2)
@@ -68,19 +68,19 @@ class TestRealEngine(unittest.TestCase):
     def test_cost_is_not_confused_with_length(self):
         # mul coûte 5 avec UNE instruction : LENGTH 1, COST 5
         prog, cost, status = self.engine.run_engine(
-            parse_spec_ir("mul:0,1"), [0, 1], 2, max_cost=5)
+            parse_spec_ir("mul:0,1"), [0, 1], 2, max_cost=5, timeout=60)
         self.assertEqual(len(prog), 1)
         self.assertEqual(cost, 5)
 
     def test_invalid_register_is_error_not_panic(self):
         prog, cost, status = self.engine.run_engine(
-            parse_spec_ir("mul:0,50"), [0, 1], 1, max_cost=5)
+            parse_spec_ir("mul:0,50"), [0, 1], 1, max_cost=5, timeout=60)
         self.assertIsNone(prog)
         self.assertIn(status, ("INVALID_SPEC", "RESOURCE_LIMIT", "ERROR"))
 
     def test_zero_budget_is_budget_exhausted(self):
         prog, cost, status = self.engine.run_engine(
-            parse_spec_ir("xor:0,1"), [0, 1], 2, max_cost=4, node_budget=0)
+            parse_spec_ir("xor:0,1"), [0, 1], 2, max_cost=4, node_budget=0, timeout=60)
         self.assertIsNone(prog)
         self.assertEqual(status, "BUDGET_EXHAUSTED")
 
@@ -89,7 +89,7 @@ class TestRealEngine(unittest.TestCase):
         t0 = time.time()
         prog, cost, status = self.engine.run_engine(
             parse_spec_ir("add:0,1;add:4,1"), [0, 1], 2, max_cost=4,
-            node_budget=2000)
+            node_budget=2000, timeout=60)
         self.assertLess(time.time() - t0, 60)
         self.assertIn(status, ("BUDGET_EXHAUSTED", "EXHAUSTED_NO_CANDIDATE",
                                "EXHAUSTED_WITH_HEURISTIC_DEDUP", "FOUND"))
@@ -98,9 +98,9 @@ class TestRealEngine(unittest.TestCase):
 
     def test_budget_and_invalid_are_distinct(self):
         _p1, _c1, s_budget = self.engine.run_engine(
-            parse_spec_ir("xor:0,1"), [0, 1], 2, max_cost=4, node_budget=0)
+            parse_spec_ir("xor:0,1"), [0, 1], 2, max_cost=4, node_budget=0, timeout=60)
         _p2, _c2, s_invalid = self.engine.run_engine(
-            parse_spec_ir("mul:0,50"), [0, 1], 1, max_cost=4)
+            parse_spec_ir("mul:0,50"), [0, 1], 1, max_cost=4, timeout=60)
         self.assertEqual(s_budget, "BUDGET_EXHAUSTED")
         self.assertNotEqual(s_invalid, "BUDGET_EXHAUSTED")
 

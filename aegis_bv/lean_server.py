@@ -182,6 +182,16 @@ class LeanServer:
                     self.proc.kill()
                 except Exception:
                     pass
+                try:
+                    self.proc.wait(timeout=5)
+                except Exception:
+                    pass
+                for pipe in (self.proc.stdin, self.proc.stdout):
+                    try:
+                        if pipe is not None:
+                            pipe.close()
+                    except Exception:
+                        pass
                 self.proc = None
 
 

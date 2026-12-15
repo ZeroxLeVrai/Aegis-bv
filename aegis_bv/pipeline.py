@@ -266,7 +266,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
              proof_mode="auto", arch=None, constant_time=False,
              certify_ct=False, secret_inputs=None,
-             trust_cache=False, anytime_budget=None):
+             trust_cache=False, anytime_budget=None, cfg_label=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -284,6 +284,31 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                      (opt-in) saute la passe Rust/SMT dès qu'un gain
                      d'étage 0 existe ; la preuve n'est JAMAIS affaiblie
                      par ces choix de recherche.
+
+    Matrice des options (0.5.2) — compatibilités et conflits :
+      - fast × race/use_sketch/anytime_budget : --fast TRONQUE la
+        RECHERCHE (passe Rust/SMT sautée si gain d'étage 0) ; un PROVED
+        fast-path est REFUSÉ en mode strict TCB (relancer sans --fast).
+      - proof_scope × fast : compatible ; la portée de preuve restreint
+        ce qui doit être prouvé, --fast ne fait que sauter des étages.
+      - certify_ct × constant_time : certify_ct ADMET un candidat de coût
+        ≥ spec (la transformation CT est le livrable) — incompatible avec
+        l'objectif de minimisation stricte, à réserver aux specs CT.
+      - arch/mca_cpu × AEGIS_UARCH : arch/--mca-cpu forcent le classement
+        micro-architectural des candidats PROUVÉS ; AEGIS_UARCH=0 le
+        désactive (premier prouvé gagne). N'affecte JAMAIS le juge.
+      - use_cache × trust_cache : trust_cache RÉUTILISE un livrable caché
+        sans re-certification Lean — à réserver au rejeu local ; en CI,
+        garder use_cache seul (re-certification systématique).
+      - anytime_budget × engine_timeout : anytime_budget borne le temps
+        de recherche Rust (meilleur effort) ; engine_timeout est une
+        garde dure. anytime_budget ≤ engine_timeout recommandé.
+      - lean="defer" : aucune preuve exécutée (verdict CANDIDATE,
+        audits=0) — incompatible avec les statuts PROVED ; le TCB refuse
+        un livrable non prouvé en mode strict.
+      - seen_bits : largeur d'énumération exhaustive Rust (indépendant de
+        Bitwuzla) ; proof_mode/width/free_consts/demanded modulent la
+        spécification ou la preuve, jamais l'oracle.
     """
     t0 = time.time()
     spec_cost = prog_cost(spec_prog)
@@ -307,6 +332,13 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     def log(msg):
         if verbose:
             print(f"    {msg}")
+
+    def _tcb_gain_pct(cost, spec_cost):
+        """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
+        si la spec coûte 0 (jamais de division par zéro)."""
+        if not spec_cost:
+            return "n/a"
+        return f"{round((cost - spec_cost) * 100 / spec_cost)}%"
 
     # Motif d'échec lisible pour la ligne [TCB] pipeline (verdict=REJECTED) —
     # émise sur TOUS les FAILED : sans elle, impossible de distinguer « le TCB
@@ -349,6 +381,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         import sys as _sys
         _sys.stderr.write(
             f"[TCB] pipeline {name} | "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
             f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
             f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
             f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
@@ -434,10 +467,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             import sys as _sys
             _trusted = bool(entry.get("trusted"))
             _sys.stderr.write(
-                f"[TCB] pipeline {name} | diff=CACHED rust=CACHED bz=CACHED "
+                f"[TCB] pipeline {name} | "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
+                            f"diff=CACHED rust=CACHED bz=CACHED "
                 f"lean={'TRUSTED(cert_sha)' if _trusted else 'OK(cached,mode=' + str(entry_mode or 'unknown') + ')'} "
                 f"| audits={tcb_audits} "
                 f"| verdict={'CACHED_EXHAUSTIVE' if entry_mode == 'exhaustive' else 'CACHED'} "
+                f"cost={entry['cost']} (spec={spec_cost}, "
+                f"gain={_tcb_gain_pct(entry['cost'], spec_cost)}) "
                 f"| t={round(time.time() - t0, 1)}s\n")
             return {"status": "CACHED_EXHAUSTIVE" if entry_mode == "exhaustive"
                     else "CACHED", "cost": entry["cost"],
@@ -1032,6 +1069,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         import sys as _sys
         _sys.stderr.write(
             f"[TCB] pipeline {name} | "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
             f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
             f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
             f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
@@ -1072,11 +1110,14 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     import sys as _sys
     _sys.stderr.write(
         f"[TCB] pipeline {name} | "
-        f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
+                    f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
         f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
         f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
         f"lean={stage_stats.get('lean_status') or 'OK'} "
         f"| audits={tcb_audits} | verdict=PROVED "
+        f"cost={best['cost']} (spec={spec_cost}, "
+        f"gain={_tcb_gain_pct(best['cost'], spec_cost)}) "
         f"| t={round(time.time() - t0, 1)}s\n")
 
     if use_cache:

@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.1`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.3`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.1
+## Aegis-bv 0.5.3
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,13 +28,20 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.1** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.3** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
   (structs, `<N x i8>` vectors, multi-edge phis, `getelementptr`,
   metadata) — pure-DAG patterns that regex passes miss are now discovered
-  and rewritten by `opt-aegis`.
+  and rewritten by `opt-aegis`. Scope note: 100 % is SYNTAX coverage for
+  AST recognition; EXECUTION semantics remain an acyclic linear-SSA subset
+  (`getelementptr` is lowered to pure address arithmetic since 0.5.3 —
+  pointers are 64-bit BitVecs, `base + Σ idx·sizeof` mul/add, with structs,
+  non-i64 indices and pointer arithmetic still rejected fail-closed;
+  `br`/`phi` are lowered for ACYCLIC diamonds since 0.5.3 — phi becomes a
+  select, arms are emitted sequentially with fresh SSA names, loops/
+  back-edges are rejected explicitly, proved only for pure islands).
 - **Alive2 semantics in Lean 4** (`llvm_flags.py`): every register is a
   pair `(val : BitVec w, poison : Bool)`; the poison refinement theorem
   (nsw/nuw/exact/disjoint) is proved by `bv_decide`, no Z3, no C++.
@@ -48,6 +55,22 @@ stdlib):
   from `constant [N x iT]` globals with a provably in-bounds index are
   rewritten into pure bit-level select trees, optimizable and Lean-4
   certifiable (Base64/UTF-8/CRC-style LUTs).
+- **Inter-procedural inlining & stack SROA** (`ll_ast.py` + `mem_sym.py`):
+  pure same-module callees are inlined (fresh SSA renaming, recursion
+  rejected fail-closed) before pure-island discovery; non-escaping
+  single-block `alloca` scalars are promoted to direct SSA values
+  (certified by the Lean 4 memory model, `store_load_fwd`).
+- **Symbolic loop idioms** (`ll_ast.py`): closed-form O(1) reduction of
+  symbolic-counter loops (linear accumulation `acc0 + N*C`) and the
+  Kernighan `popcount` loop, lowered to a call-free SWAR chain proved by
+  Lean 4 `bv_decide` on 32/64 bits.
+- **Next-generation SLP** (`mem_vec.py`): coalescing beyond `<4 x i32>` —
+  `<8 x i32>` (256-bit, `align 32`) and `<16 x i8>` (128-bit, `align 16`)
+  with dedicated Lean 4 kernels (`memvec_v8i32_*`, `memvec_v16i8_*`);
+  horizontal reductions `vhadd32`/`vhxor32` and the per-lane sign-mask
+  select `vselect32` on 128/256/512 bits, emitted as AVX2/AVX-512
+  (`_mm256_blendv_epi8`, `_mm512_mask_blend_epi32`) and NEON (`vbslq_s32`)
+  intrinsics.
 - **Persistent Lean 4 server** (`lean_server.py`, LSP stdio): proofs in
   ~50 ms instead of 4–7 s; transparent subprocess fallback on any
   incident (`AEGIS_LEAN_SERVER=0` to disable).
@@ -190,12 +213,21 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.1 (current): inter-procedural inlining of pure callees, SROA for
-  non-escaping scalar allocas, closed-form O(1) reduction of symbolic-count
-  loops (linear accumulation, Kernighan popcount to pure SWAR) under Lean 4
-  certificates, wide SLP (`<8 x i32>` / `<16 x i8>`), horizontal
-  reductions and lane masks (`vhadd32`/`vhxor32`/`vselect32` on
-  128/256/512 bits).
+- 0.5.3 (current): `getelementptr` lowered to pure address arithmetic
+  in the scalar frontend (pointers as 64-bit BitVecs; `inbounds` accepted
+  as a documented choice — equivalence-preserving rewrites never add an
+  inbounds hypothesis) and `br`/`phi` lowered for acyclic diamonds
+  (phi → select, multiple simultaneous phis, empty-arm triangles, chains
+  of diamonds; loops/back-edges rejected explicitly with
+  `loop/back-edge not modeled`; `cfg=linear|diamond` field in the [TCB]
+  pipeline line), fix for conv/freeze after a binary op
+  (use-before-def), benchmark-panel speed (SMT-hard fmix64 blocks
+  opt-in), dedicated ll_ast/mem_sym test coverage, option-matrix
+  documentation, version alignment.
+- 0.5.1: inter-procedural inlining of pure callees, stack SROA
+  for non-escaping allocas, symbolic loop idioms (linear accumulation,
+  Kernighan SWAR popcount), wide SLP (`<8 x i32>`, `<16 x i8>`), horizontal
+  reductions (`vhadd32`/`vhxor32`) and vectorial masks (`vselect32`).
 - 0.5.0: benchmark-driven fixes (native-assembly llvm-mca
   metrics, fail-soft SIMD SMT encoding, restructured Lean constant-division
   lemmas, profile-wired SMT budgets), multi-core Rust search, constant
@@ -220,9 +252,13 @@ aegis-menu
 
 Language: `aegis-bv --lang en` (or `--lang fr`); the interactive menu asks
 once (`1` English / `2` Français), stores the choice in `~/.aegis_lang`, and
-only downloads the selected `locales/<lang>/strings.json` file on demand.
-Machine statuses (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`,
+only downloads the selected `aegis_bv/locales/<lang>/strings.json` file on
+demand. Machine statuses (`PROVED`, `CACHED`, `CANDIDATE`, `FAILED`,
 `BUDGET_EXHAUSTED`, …), JSON keys and emitted Lean code are never translated.
+
+Note: the `benchmarks/` directory is a development-only harness (it imports
+the package from a repo checkout); it is intentionally NOT packaged in the
+wheel — run it from a git clone, not from an installed distribution.
 
 ## Usage
 

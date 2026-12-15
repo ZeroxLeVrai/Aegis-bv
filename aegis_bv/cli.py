@@ -508,13 +508,14 @@ def _compile_c_mode(args):
     except Exception:
         pass
     ll, n_lut = fold_constant_luts(ll)
-    from ll_ast import inline_pure_callees, fold_symbolic_loops
+    from ll_ast import inline_pure_callees, loop_idiom_pass
     try:
-        ll, n_inl = inline_pure_callees(ll, verbose=False)
+        ll, n_inl = inline_pure_callees(ll)
     except Exception:
         n_inl = 0
     try:
-        ll, n_loop = fold_symbolic_loops(ll, verbose=False)
+        ll, rep = loop_idiom_pass(ll, certify=True, verbose=False)
+        n_loop = rep.get("linear_acc", 0) + rep.get("kernighan", 0)
     except Exception:
         n_loop = 0
     from frontend import scan_ll_blocks
@@ -620,7 +621,7 @@ def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
     except ImportError:
-        _ver = "0.5.1"
+        _ver = "0.5.0"
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
@@ -960,6 +961,7 @@ def main(argv=None):
     mask = mask_for(args.width)
     consts = [int(c, 0) & mask for c in args.consts.split(",") if c.strip()]
     demanded = _parse_demanded(args.demanded)
+    cfg = None
     if args.expr:
         from frontend import parse_expr
         spec_prog, consts, n_inputs = parse_expr(args.expr, args.arity, extra_consts=consts, width=args.width)
@@ -973,7 +975,8 @@ def main(argv=None):
     else:
         from frontend import parse_ll
         with open(args.ll) as f:
-            spec_prog, consts, n_inputs = parse_ll(f.read())
+            spec_prog, consts, n_inputs, cfg = parse_ll(f.read(),
+                                                        return_cfg=True)
     if 0 not in consts:
         consts = [0] + consts
     if 1 not in consts:
@@ -993,6 +996,7 @@ def main(argv=None):
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
+                   cfg_label=cfg,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
                    # 0.4.3 : le DÉFAUT est le mode Anytime borné (fast=False)

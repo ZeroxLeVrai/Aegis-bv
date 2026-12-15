@@ -395,23 +395,44 @@ _LL_INST_RE = re.compile(
 _LL_ICMP_RE = re.compile(
     r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt|ne|uge|ugt|ule|sge|sgt|sle)\s+"
     r"(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*,\s*(?:%([\w.]+)|(-?\d+))$")
 _LL_SELECT_RE = re.compile(
     r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*,\s*(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))$")
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_CONV_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*(zext|sext|trunc|bitcast)\s+"
+    r"^%([\w.]+)\s*=\s*(zext|sext|trunc|bitcast|ptrtoint|inttoptr)\s+"
     r"(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*to\s+(?:"
-    + _LL_VALUE_TYPE_RE + r")$")
+    + _LL_VALUE_TYPE_RE + r"|ptr)$")
+_LL_GEP_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*getelementptr\s+"
+    r"((?:(?:inbounds|inrange|nuw)\s+)*)(.+)$")
 _LL_CONV_TYPE_RE = re.compile(
     r"=\s*(zext|sext|trunc|bitcast)\s+"
     r"(i(?:8|16|32|64|128)|<[^>]+>)\s+(?:%[\w.]+|-?\d+)"
     r"\s*to\s+(i(?:8|16|32|64|128)|<[^>]+>)")
+
+
+def _ll_ty_size(ty):
+    """Taille en OCTETS d'un type LLVM simple (scalaire, vecteur, tableau),
+    ou None si indéterminable sans data-layout (struct, i1, type nommé,
+    flottant). Les structs sont refusés : le padding dépend du layout
+    cible — jamais approximé."""
+    if ty.kind == "int":
+        return ty.size // 8 if ty.size >= 8 and ty.size % 8 == 0 else None
+    if ty.kind == "vec":
+        if ty.inner is None or ty.inner.kind != "int":
+            return None
+        bits = ty.inner.size * ty.size
+        return bits // 8 if bits >= 8 and bits % 8 == 0 else None
+    if ty.kind == "array":
+        inner = _ll_ty_size(ty.inner)
+        return None if inner is None else inner * ty.size
+    return None
 
 
 def _ll_conv_types(line):
@@ -442,12 +463,324 @@ _LL_DEFINE_RE = re.compile(
     r"\(([^)]*)\)[^{}]*\{")
 _LL_PARAM_RE = re.compile(
     r"^(?:noundef\s+)?(?:range\([^)]*\)\s*)?(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:noundef\s+)?(?:align\s+\d+\s+)?"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:noundef\s+)?(?:align\s+\d+\s+)?"
     r"%([\w.]+)$")
 _LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
-                 "getelementptr", "load ", "store ", "alloca")
+                 "load ", "store ", "alloca")
+
+_LL_LABEL_LINE_RE = re.compile(r"^([\w.$-]+):\s*$")
+_LL_BR_COND_RE = re.compile(
+    r"^br\s+i1\s+%([\w.]+)\s*,\s*label\s*%([\w.$-]+)\s*,"
+    r"\s*label\s*%([\w.$-]+)$")
+_LL_BR_UNCOND_RE = re.compile(r"^br\s+label\s*%([\w.$-]+)$")
+_LL_PHI_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*phi\s+(i(?:8|16|32|64|128)|ptr)\s+(.+)$")
+_LL_PHI_ARM_RE = re.compile(
+    r"\[\s*(?:%([\w.]+)|(-?\d+))\s*,\s*%([\w.$-]+)\s*\]")
+_LL_DIV_RE = re.compile(
+    r"=\s*(?:nuw\s+|nsw\s+|exact\s+)*(?:udiv|urem|sdiv|srem)\b")
+_LL_NAME_RE = re.compile(r"%([\w.]+)")
+
+
+def _ll_split_blocks(body):
+    """Corps de fonction → liste de blocs [(label|None, [lignes])] dans
+    l'ordre du fichier. Le bloc d'entrée (sans label) est premier."""
+    blocks = []
+    cur_label = None
+    cur = []
+    for raw in body.splitlines():
+        line = raw.split(";")[0].strip()
+        if not line:
+            continue
+        ml = _LL_LABEL_LINE_RE.match(line)
+        if ml:
+            if cur or cur_label is not None:
+                blocks.append((cur_label, cur))
+            cur_label = ml.group(1)
+            cur = []
+            continue
+        cur.append(line)
+    blocks.append((cur_label, cur))
+    return blocks
+
+
+def _lower_ll_cfg(body, params):
+    """0.5.3 — abaisse un CFG ACYCLIQUE borné aux DIAMANTS en SSA linéaire.
+
+    Formes supportées (sinon refus fail-closed explicite) :
+    • bloc linéaire unique (cfg=linear) ;
+    • enchaînement de diamants `entry → {T,F} → J` (cfg=diamond) : les
+      bras sont émis séquentiellement avec renommage SSA frais, chaque
+      `phi` de la jointure (plusieurs phi simultanés supportés, type iN ou
+      ptr) est abaissé en `select i1 %c, vT, vF` ;
+    • triangle (bras vide : un prédécesseur de la jointure est le bloc du
+      branchement lui-même, phi multi-edge de fait).
+
+    L'abaissement est SAIN parce que l'IR modélisé est PUR (aucune mémoire,
+    aucun effet de bord) : exécuter les deux bras puis sélectionner est
+    équivalent au branchement — SAUF pour les instructions poison
+    (udiv/urem/sdiv/srem à diviseur symbolique), REFUSÉES dans les bras
+    (exécution spéculative jamais prouvée ici).
+
+    REFUS explicites : back-edge/boucle (`loop/back-edge not modeled`),
+    diamant imbriqué dans un bras, bras avec `ret`, phi à plus de 2
+    prédécesseurs ou multi-edge (même label deux fois), phi dont les
+    prédécesseurs ne correspondent pas aux branches, valeur définie dans
+    un bras et utilisée hors phi, bras partagé par plusieurs
+    prédécesseurs, ordre de blocs non topologique, br inconditionnel non
+    linéaire. Rien n'est approximé.
+    """
+    blocks = _ll_split_blocks(body)
+    if not blocks:
+        raise ValueError("corps de fonction LLVM vide")
+    has_cfg = any(lbl is not None for lbl, _ in blocks) or len(blocks) > 1
+    if not has_cfg:
+        only = blocks[0][1]
+        if only and (_LL_BR_COND_RE.match(only[-1])
+                     or _LL_BR_UNCOND_RE.match(only[-1])):
+            raise ValueError(
+                "br en fin de fonction sans bloc cible — refus fail-closed")
+        return [l for l in only if not _LL_LABEL_LINE_RE.match(l)], "linear"
+
+    by_label = {}
+    for i, (lbl, lines) in enumerate(blocks):
+        if lbl is None:
+            if i != 0:
+                raise ValueError("bloc sans label en position non-entrée")
+            continue
+        if lbl in by_label:
+            raise ValueError(f"label LLVM dupliqué : %{lbl}")
+        by_label[lbl] = i
+    for i, (_lbl, lines) in enumerate(blocks):
+        if not lines:
+            raise ValueError(f"bloc LLVM vide (position {i})")
+
+    taken = set(params) | set(_LL_NAME_RE.findall(body))
+    defined = set(params)
+    out = []
+    skipped = set()
+    merge_done = set()
+    arm_defs = {}
+    shape = {"v": "linear"}
+
+    def fresh(name):
+        cand = name
+        while cand in taken:
+            cand += ".b"
+        taken.add(cand)
+        return cand
+
+    def rewrite(line, ren, reject, ctx):
+        def sub(m):
+            n = m.group(1)
+            if n in ren:
+                return "%" + ren[n]
+            if n in reject:
+                raise ValueError(
+                    f"{ctx} : %{n} est défini dans une branche du diamant "
+                    "et utilisé sans phi — refus fail-closed")
+            return m.group(0)
+        return _LL_NAME_RE.sub(sub, line)
+
+    def emit_fixed(fixed):
+        out.append(fixed)
+        md = re.match(r"^%([\w.]+)\s*=", fixed)
+        if md:
+            defined.add(md.group(1))
+
+    def label_refs(name):
+        n = 0
+        for _j, (_lbl, blines) in enumerate(blocks):
+            for line in blines:
+                if re.search(r"label\s*%" + re.escape(name) + r"\b", line):
+                    n += 1
+        return n
+
+    def handle_seq(i, ctx_lbl, lines, nxt_label, nxt_idx):
+        """Émet une séquence linéaire ; la DERNIÈRE ligne peut être un
+        terminateur (br conditionnel → diamant, br inconditionnel →
+        fallthrough, ret). nxt_label/nxt_idx = bloc suivant dans l'ordre
+        du fichier (pour valider le fallthrough)."""
+        last = lines[-1]
+        mbr = _LL_BR_COND_RE.match(last)
+        if mbr is None:
+            mu = _LL_BR_UNCOND_RE.match(last)
+            if mu is not None:
+                tgt = mu.group(1)
+                if tgt == nxt_label and by_label.get(tgt) == nxt_idx:
+                    for line in lines[:-1]:
+                        emit_fixed(rewrite(line, {}, arm_defs,
+                                           f"bloc %{ctx_lbl}"))
+                    return
+                if by_label.get(tgt, -1) <= i:
+                    raise ValueError(
+                        f"boucle/back-edge vers %{tgt} non modélisée "
+                        "(loop/back-edge not modeled — 0.5.3 : SSA "
+                        "acyclique seulement) — refus fail-closed")
+                raise ValueError(
+                    f"br inconditionnel non linéaire vers %{tgt} non "
+                    "supporté — refus fail-closed")
+            for line in lines:
+                emit_fixed(rewrite(line, {}, arm_defs, f"bloc %{ctx_lbl}"))
+            return
+
+        cond, l1, l2 = mbr.groups()
+        for line in lines[:-1]:
+            emit_fixed(rewrite(line, {}, arm_defs, f"bloc %{lbl}"))
+        if l1 == l2:
+            raise ValueError(
+                f"br conditionnel vers deux fois %{l1} non supporté")
+        i1, i2 = by_label.get(l1), by_label.get(l2)
+        if i1 is None or i2 is None:
+            raise ValueError(
+                f"br conditionnel vers un label inconnu (%{l1} / %{l2})")
+        if i1 <= i or i2 <= i:
+            raise ValueError(
+                "boucle/back-edge non modélisée (loop/back-edge not "
+                "modeled — 0.5.3 : SSA acyclique seulement) — refus "
+                "fail-closed")
+        shape["v"] = "diamond"
+        t1, t2 = blocks[i1][1][-1], blocks[i2][1][-1]
+        m1 = _LL_BR_UNCOND_RE.match(t1)
+        m2 = _LL_BR_UNCOND_RE.match(t2)
+        if m1 is not None and m1.group(1) == l2:
+            merge_i, preds = i2, ((l1, i1), (lbl, None))
+        elif m2 is not None and m2.group(1) == l1:
+            merge_i, preds = i1, ((lbl, None), (l2, i2))
+        elif m1 is not None and m2 is not None and m1.group(1) == m2.group(1) \
+                and by_label.get(m1.group(1), -1) > max(i1, i2):
+            merge_i, preds = by_label[m1.group(1)], ((l1, i1), (l2, i2))
+        else:
+            for mi, ai in ((m1, i1), (m2, i2)):
+                if mi is not None and by_label.get(mi.group(1), -1) <= ai:
+                    raise ValueError(
+                        "boucle/back-edge non modélisée (loop/back-edge "
+                        "not modeled — 0.5.3 : SSA acyclique seulement) — "
+                        "refus fail-closed")
+            raise ValueError(
+                "CFG non reconnu (diamant imbriqué dans un bras, bras avec "
+                "ret, ou pas un diamant simple entry → {T,F} → J) — refus "
+                "fail-closed")
+        merge_lbl = blocks[merge_i][0]
+        if merge_lbl in merge_done:
+            raise ValueError(
+                f"jointure %{merge_lbl} partagée par plusieurs diamants "
+                "— refus fail-closed")
+        merge_done.add(merge_lbl)
+        arm_is = [ai for _pl, ai in preds if ai is not None]
+        for ai in arm_is:
+            arm_lbl = blocks[ai][0]
+            if label_refs(arm_lbl) > 1:
+                raise ValueError(
+                    f"bras %{arm_lbl} partagé par plusieurs prédécesseurs "
+                    "— refus fail-closed")
+        if cond not in defined:
+            raise ValueError(
+                f"condition de branchement %{cond} non définie avant le "
+                "diamant — refus fail-closed")
+        for pl, ai in preds:
+            if ai is None:
+                continue
+            arm_lbl = blocks[ai][0]
+            for line in blocks[ai][1][:-1]:
+                if _LL_DIV_RE.search(line):
+                    raise ValueError(
+                        f"division (poison) dans le bras %{arm_lbl} : "
+                        "l'exécution spéculative des deux bras n'est pas "
+                        "prouvée pour les instructions poison — refus "
+                        "fail-closed")
+        ren_by_arm = {}
+        for _pl, ai in sorted(preds, key=lambda p: p[1] or 10 ** 9):
+            if ai is None:
+                continue
+            arm_lbl = blocks[ai][0]
+            body_lines = blocks[ai][1][:-1]
+            reject = {n: lb for n, lb in arm_defs.items() if lb != arm_lbl}
+            ren = {}
+            for line in body_lines:
+                md = re.match(r"^%([\w.]+)\s*=", line)
+                if md:
+                    ren[md.group(1)] = fresh(md.group(1))
+            for line in body_lines:
+                emit_fixed(rewrite(line, ren, reject, f"bras %{arm_lbl}"))
+            for orig in ren:
+                arm_defs[orig] = arm_lbl
+            ren_by_arm[arm_lbl] = ren
+        skipped.update(blocks[ai][0] for _pl, ai in preds if ai is not None)
+        skipped.add(merge_lbl)
+
+        mlines = blocks[merge_i][1]
+        j = 0
+        while j < len(mlines) and _LL_PHI_RE.match(mlines[j]):
+            j += 1
+        for k in range(j):
+            line = mlines[k]
+            mp = _LL_PHI_RE.match(line)
+            dst, ty, arms_txt = mp.groups()
+            arms = _LL_PHI_ARM_RE.findall(arms_txt)
+            if len(arms) != 2:
+                raise ValueError(
+                    f"phi %{dst} à {len(arms)} prédécesseurs non supporté "
+                    "(0.5.3 : diamants acycliques seulement) — refus "
+                    "fail-closed")
+            (v1, c1, p1), (v2, c2, p2) = arms
+            v1 = v1 or None
+            v2 = v2 or None
+            c1 = c1 or None
+            c2 = c2 or None
+            if p1 == p2:
+                raise ValueError(
+                    f"phi %{dst} multi-edge (%{p1} deux fois) non supporté "
+                    "— refus fail-closed")
+            arms_by_pred = {p1: (v1, c1), p2: (v2, c2)}
+            resolved = {}
+            unmatched = []
+            for pl, _ai in preds:
+                if pl in arms_by_pred:
+                    resolved[pl] = arms_by_pred.pop(pl)
+                else:
+                    unmatched.append(pl)
+            if len(unmatched) == 1 and len(arms_by_pred) == 1:
+                resolved[unmatched[0]] = arms_by_pred.popitem()[1]
+            elif unmatched or arms_by_pred:
+                raise ValueError(
+                    f"phi %{dst} : prédécesseurs {[p1, p2]} ne correspondent "
+                    "pas aux branches du diamant — refus fail-closed")
+            vals = []
+            for pl, ai in preds:
+                v, c = resolved[pl]
+                if ai is not None:
+                    ren = ren_by_arm[blocks[ai][0]]
+                    if v is not None and v in ren:
+                        vals.append("%" + ren[v])
+                        continue
+                if v is None:
+                    vals.append(c)
+                    continue
+                if v in defined and v not in arm_defs:
+                    vals.append("%" + v)
+                    continue
+                raise ValueError(
+                    f"phi %{dst} : valeur %{v} du prédécesseur %{pl} non "
+                    "résolue (définie dans une autre branche ?) — refus "
+                    "fail-closed")
+            emit_fixed(f"%{dst} = select i1 %{cond}, {ty} {vals[0]}, "
+                       f"{ty} {vals[1]}")
+        rest = mlines[j:]
+        if rest:
+            nxt = blocks[merge_i + 1][0] if merge_i + 1 < len(blocks) else None
+            handle_seq(merge_i, merge_lbl, rest, nxt, merge_i + 1)
+
+    for i in range(len(blocks)):
+        lbl, lines = blocks[i]
+        if lbl is not None and lbl in skipped:
+            continue
+        nxt = blocks[i + 1][0] if i + 1 < len(blocks) else None
+        handle_seq(i, lbl or "entry", lines, nxt, i + 1)
+    return out, shape["v"]
+
 
 
 def _ll_close_brace(text, open_brace):
@@ -458,11 +791,26 @@ def _ll_close_brace(text, open_brace):
     return text.find("}", open_brace + 1)
 
 
-def parse_ll(text):
-    """UNE fonction, SSA linéaire mono-bloc → (prog, consts, n_inputs).
-    icmp (i1 typé) et select acceptés. Deux passes : TOUTES les constantes
-    (y compris les quantités de shift — correctif V17) collectées AVANT toute
-    allocation. Slicing arrière depuis `ret i64`."""
+def parse_ll(text, return_cfg=False):
+    """UNE fonction LLVM → (prog, consts, n_inputs[, cfg]).
+
+    0.5.3 : SSA linéaire OU CFG acyclique borné aux DIAMANTS (`br i1` +
+    `phi` abaissés en select par _lower_ll_cfg, plusieurs phi simultanés,
+    triangles à bras vide, enchaînement de diamants ; back-edges/boucles,
+    diamants imbriqués, phi à >2 prédécesseurs et valeurs de bras hors phi
+    REFUSÉS explicitement). `return_cfg=True` renvoie un 4-tuple dont le
+    dernier élément est cfg="linear"|"diamond" (champ [TCB] du pipeline).
+
+    getelementptr accepté comme ARITHMÉTIQUE D'ADRESSES PURE (base +
+    Σ idx_k·sizeof(ty_k) sur BitVec 64, scalaires/vecteurs/tableaux) ;
+    `inbounds` est accepté comme choix documenté — le pipeline ne produit
+    que des réécritures d'équivalence, la précondition du programme
+    original est préservée et aucune hypothèse d'inbounds n'est ajoutée
+    par Aegis. Les accès mémoire (load/store), struct (padding dépendant
+    du data-layout), indices non-i64 et ret d'un pointeur restent REFUSÉS
+    (fail-closed). Deux passes : TOUTES les constantes (y compris les
+    quantités de shift — correctif V17) collectées AVANT toute allocation.
+    Slicing arrière depuis `ret i64`."""
     import os as _osf
     if _osf.environ.get("AEGIS_LLVM_FLAGS") == "1":
         # V21.3 chantier 12 : diamants + nsw/nuw/exact retires AVANT le garde
@@ -483,10 +831,6 @@ def parse_ll(text):
         text = lower_llvm_intrinsics(text)
     except Exception:
         pass
-    for bad in _LL_FORBIDDEN:
-        if bad in text:
-            raise ValueError(f"construction LLVM non supportée : {bad!r} "
-                             "(sémantique non modélisée par l'IR BitVec)")
 
     mdef = _LL_DEFINE_RE.search(text)
     open_brace = text.index("{", mdef.start())
@@ -506,12 +850,38 @@ def parse_ll(text):
         if not mp:
             raise ValueError(f"paramètre LLVM non supporté : {p!r}")
         names[mp.group(1)] = n_inputs
-        type_match = re.match(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
-        types[mp.group(1)] = type_match.group(1) if type_match else "i64"
+        if re.match(r"^(?:noundef\s+|align\s+\d+\s+|range\([^)]*\)\s+)*ptr\b",
+                    p):
+            types[mp.group(1)] = "ptr"
+        else:
+            type_match = re.match(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
+            types[mp.group(1)] = type_match.group(1) if type_match else "i64"
         n_inputs += 1
     if n_inputs > 6:
         raise ValueError("plus de six paramètres LLVM non supporté")
 
+    # 0.5.3 — CFG acyclique borné aux diamants abaissé en SSA linéaire
+    # (phi → select, bras séquentiels renommés) AVANT le garde
+    # _LL_FORBIDDEN : un diamant bien formé ne déclenche plus le refus
+    # phi/br ; toute forme non reconnue est refusée explicitement par
+    # _lower_ll_cfg (jamais approximée). Le garde conserve phi/br comme
+    # filet : rien ne doit subsister après abaissement.
+    body_lines, cfg = _lower_ll_cfg(body, set(names))
+    lowered_text = "\n".join(body_lines)
+    for bad in _LL_FORBIDDEN:
+        if bad in lowered_text:
+            raise ValueError(f"construction LLVM non supportée : {bad!r} "
+                             "(sémantique non modélisée par l'IR BitVec)")
+    if return_cfg:
+        return _parse_ll_linear(body_lines, names, types, n_inputs, cfg)
+    prog, consts, nn, _cfg = _parse_ll_linear(body_lines, names, types,
+                                              n_inputs, cfg)
+    return prog, consts, nn
+
+
+def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
+    """Passe 1 + passe 2 + DCE sur un corps DÉJÀ abaissé en SSA linéaire
+    (sortie de _lower_ll_cfg). Renvoie (prog, consts, n_inputs, cfg)."""
     consts = [0, 1]
     regs = dict(names)
     prog = []
@@ -526,19 +896,20 @@ def parse_ll(text):
     def reg_or_const(name, const):
         if const is not None:
             return const_reg(int(const) & MASK)
-        if name not in regs:
+        r = regs.get(name)
+        if r is None:
             raise ValueError(f"opérande SSA non défini ou inconnu : %{name}")
-        return regs[name]
+        return r
 
     def require_i64(name, const, ctx):
         typ = types.get(name)
         if const is None and typ not in (
-                "i8", "i16", "i32", "i64", "i128") \
+                "i8", "i16", "i32", "i64", "i128", "ptr") \
                 and not (isinstance(typ, str) and typ.startswith("<")):
             raise ValueError(f"{ctx} : %{name} n'a pas un type entier supporté")
 
     parsed = []
-    for raw in body.splitlines():
+    for raw in body_lines:
         line = raw.split(";")[0].strip()
         if not line:
             continue
@@ -551,6 +922,27 @@ def parse_ll(text):
         m = _LL_CONV_RE.match(line)
         if m:
             dst, op, s1, c1 = m.groups()
+            if op in ("ptrtoint", "inttoptr"):
+                # Adresses = BitVec 64 : ptrtoint/inttoptr sont des alias
+                # purs (aucune troncation, la largeur du pointeur est 64).
+                if c1 is not None:
+                    regs[dst] = const_reg(int(c1) & MASK)
+                elif s1 in regs:
+                    parsed.append(("palias", dst, s1))
+                    regs[dst] = None
+                else:
+                    raise ValueError(
+                        f"{op} vers %{dst} : registre %{s1} inconnu")
+                types[dst] = "i64" if op == "ptrtoint" else "ptr"
+                continue
+            if op == "bitcast" and types.get(s1) == "ptr" and c1 is None:
+                if s1 not in regs:
+                    raise ValueError(
+                        f"conversion vers %{dst} : registre %{s1} inconnu")
+                parsed.append(("palias", dst, s1))
+                regs[dst] = None
+                types[dst] = "ptr"
+                continue
             conv = _ll_conv_types(line)
             # 0.4.1 — sémantique RÉELLE des conversions scalaires iN (N < 64) :
             # l'IR interne est 64 bits ; un alias pur faussait les blocs qui
@@ -580,19 +972,24 @@ def parse_ll(text):
                         const_reg(1 << (src_w - 1))
                 regs[dst] = regs[s1]
                 parsed.append(("conv", dst, op, s1, None, src_w))
-            dest_type = re.search(r"\bto\s+(i(?:8|16|32|64|128)|<[^>]+>)",
-                                  line)
+            dest_type = re.search(r"\bto\s+((?:i(?:8|16|32|64|128))|<[^>]+>|"
+                                  r"ptr)", line)
             types[dst] = dest_type.group(1) if dest_type else "i64"
             continue
         m = _LL_FREEZE_RE.match(line)
         if m:
             dst, s1, c1, token = m.groups()
+            if c1 is None and types.get(s1) == "ptr":
+                raise ValueError(
+                    f"freeze %{dst} sur un pointeur non supporté — "
+                    "utiliser ptrtoint d'abord")
             if token:
                 regs[dst] = const_reg(0)
             elif c1 is None:
                 if s1 not in regs:
                     raise ValueError(f"freeze %{dst} : registre %{s1} inconnu")
-                regs[dst] = regs[s1]
+                parsed.append(("falias", dst, s1))
+                regs[dst] = None
             else:
                 regs[dst] = const_reg(int(c1) & MASK)
             types[dst] = "i64"
@@ -600,6 +997,11 @@ def parse_ll(text):
         m = _LL_INST_RE.match(line)
         if m:
             dst, op, s1, c1, s2, c2 = m.groups()
+            if (c1 is None and types.get(s1) == "ptr") or \
+                    (c2 is None and types.get(s2) == "ptr"):
+                raise ValueError(
+                    f"%{dst} : arithmétique directe sur un pointeur non "
+                    "supportée — utiliser getelementptr, puis ptrtoint")
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
                 if c2 is None:
@@ -624,6 +1026,7 @@ def parse_ll(text):
             if c2 is not None and ir_op not in SHIFTS:
                 const_reg(int(c2))
             types[dst] = "i64"
+            regs[dst] = None
             continue
         m = _LL_ICMP_RE.match(line)
         if m:
@@ -636,6 +1039,7 @@ def parse_ll(text):
             if c2 is not None:
                 const_reg(int(c2))
             types[dst] = "i1"
+            regs[dst] = None
             continue
         m = _LL_SELECT_RE.match(line)
         if m:
@@ -650,7 +1054,104 @@ def parse_ll(text):
                 const_reg(int(c1))
             if c2 is not None:
                 const_reg(int(c2))
-            types[dst] = "i64"
+            if c1 is None and c2 is None and types.get(s1) == "ptr" \
+                    and types.get(s2) == "ptr":
+                types[dst] = "ptr"
+            else:
+                types[dst] = "i64"
+            regs[dst] = None
+            continue
+        m = _LL_GEP_RE.match(line)
+        if m:
+            # 0.5.3 — getelementptr = ARITHMÉTIQUE D'ADRESSES PURE. Un
+            # pointeur est une BitVec 64 ; gep l'abaisse en mul/add linéaires
+            # (base + Σ idx_k · sizeof(ty_k)) — aucun accès mémoire n'est
+            # modélisé (load/store restent refusés). Choix DOCUMENTÉ pour
+            # `inbounds` : accepté comme arithmétique pure, car le pipeline
+            # ne produit que des réécritures d'équivalence — la précondition
+            # inbounds du programme original est préservée par toute
+            # réécriture équivalente, et Aegis n'ajoute JAMAIS d'hypothèse
+            # d'inbounds lui-même (pas d'UB inventé). Fail-closed : struct
+            # (layout cible/padding non modélisé), indice non-i64 (sext non
+            # modélisé) et profondeur de types au-delà des scalaires/vecteurs
+            # /tableaux sont REFUSÉS, jamais approximés.
+            dst, _flags, rest = m.groups()
+            from ll_ast import parse_type as _llty
+            from ll_ast import _split_top as _llsplit
+            from ll_ast import Ty as _llTy
+            parts = [q.strip() for q in _llsplit(rest) if q.strip()]
+            if len(parts) < 2:
+                raise ValueError(f"getelementptr mal formé : {line!r}")
+            ty_txt = parts[0]
+            # chaque opérande porte son type LLVM (<ty> <value>) : le
+            # préfixe de type est dépouillé, la valeur seule est analysée.
+            ops = []
+            for q in parts[1:]:
+                v = re.sub(r"^(?:i\d+|ptr|<[^>]*>|\[[^\]]*\]|"
+                           r"\{[^}]*\})\s+", "", q)
+                if v == q:
+                    raise ValueError(
+                        f"getelementptr %{dst} : opérande sans type "
+                        f"LLVM : {q!r}")
+                ops.append(v)
+            base_txt, idx_txts = ops[0], ops[1:]
+            mb = re.match(r"^%([\w.]+)$", base_txt)
+            if not mb:
+                raise ValueError(
+                    f"getelementptr %{dst} : base doit être un pointeur SSA "
+                    f"(ptr %reg), pas {base_txt!r}")
+            bname = mb.group(1)
+            if bname not in regs or types.get(bname) != "ptr":
+                raise ValueError(
+                    f"getelementptr %{dst} : la base %{bname} n'est pas un "
+                    "pointeur connu (paramètre ptr, gep, inttoptr ou "
+                    "bitcast ptr→ptr)")
+            ty = _llty(ty_txt)
+            scales = []
+            cur = ty
+            for _ in idx_txts:
+                s = _ll_ty_size(cur)
+                if s is None or s <= 0:
+                    raise ValueError(
+                        f"getelementptr %{dst} : taille de {ty_txt!r} non "
+                        "déterminable sans data-layout (struct, i1, "
+                        "type nommé) — refus fail-closed")
+                scales.append(s)
+                cur = cur.inner if cur.kind == "array" else None
+            off = 0
+            terms = []
+            for itxt, s in zip(idx_txts, scales):
+                mc = re.match(r"^(-?\d+)$", itxt)
+                if mc:
+                    off += int(mc.group(1)) * s
+                    continue
+                mr = re.match(r"^%([\w.]+)$", itxt)
+                if not mr:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice non compris : "
+                        f"{itxt!r}")
+                iname = mr.group(1)
+                if iname not in regs:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} non défini")
+                if types.get(iname) == "ptr":
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice pointeur (%{iname}) "
+                        "non supporté")
+                if types.get(iname, "i64") != "i64":
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} de type "
+                        f"{types.get(iname)} — seuls les indices i64 sont "
+                        "modélisés (sext non modélisé)")
+                terms.append((iname, s))
+            if off:
+                const_reg(off)
+            for _iname, s in terms:
+                if s != 1:
+                    const_reg(s)
+            types[dst] = "ptr"
+            regs[dst] = None
+            parsed.append(("gep", dst, bname, off, terms))
             continue
         raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
 
@@ -689,6 +1190,46 @@ def parse_ll(text):
                 r_flipped = n_inputs + len(consts) + len(prog) - 1
                 prog.append(("sub", r_flipped, const_reg(sign_bit), 0, 0))
             regs[dst] = n_inputs + len(consts) + len(prog) - 1
+            continue
+        elif kind == "falias":
+            _, dst, s1 = entry
+            r1 = regs.get(s1)
+            if r1 is None:
+                raise ValueError(f"freeze %{dst} : registre %{s1} inconnu")
+            regs[dst] = r1
+            continue
+        elif kind == "palias":
+            _, dst, s1 = entry
+            r1 = regs.get(s1)
+            if r1 is None:
+                raise ValueError(
+                    f"conversion vers %{dst} : registre %{s1} inconnu")
+            regs[dst] = r1
+            continue
+        elif kind == "gep":
+            _, dst, bname, off, terms = entry
+            r = regs.get(bname)
+            if r is None:
+                raise ValueError(
+                    f"getelementptr %{dst} : base %{bname} non définie "
+                    "avant usage")
+            if off:
+                prog.append(("add", r, const_reg(off), 0, 0))
+                r = n_inputs + len(consts) + len(prog) - 1
+            for iname, s in terms:
+                ri = regs.get(iname)
+                if ri is None:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} non défini "
+                        "avant usage")
+                if s != 1:
+                    prog.append(("mul", ri, const_reg(s), 0, 0))
+                    rt = n_inputs + len(consts) + len(prog) - 1
+                else:
+                    rt = ri
+                prog.append(("add", r, rt, 0, 0))
+                r = n_inputs + len(consts) + len(prog) - 1
+            regs[dst] = r
             continue
         else:
             _, _, cond, s1, c1, s2, c2 = entry
@@ -741,7 +1282,7 @@ def parse_ll(text):
     kept = [(inst[0], mapping.get(inst[1], inst[1]),
              mapping.get(inst[2], inst[2]), mapping.get(inst[3], inst[3]),
              inst[4]) for inst in kept]
-    return kept, consts, n_inputs
+    return kept, consts, n_inputs, cfg
 
 
 # ── Scanner multi-blocs (fichiers COMPLETS) ─────────────────────────────────

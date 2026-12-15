@@ -183,17 +183,23 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
         from pipeline import optimize as optimize_fn
     text, m2r = mem2reg_prepass(text)
     text, n_intr = _intrinsic_prepass(text)
-    n_inlined = n_loops = 0
+    # 0.5.1 — inlining sélectif des fonctions pures du module (avant la
+    # détection d'îlots purs et l'optimisation). FAIL-CLOSED : rejet de la
+    # récursion directe/mutuelle par construction ; si `opt -passes=verify`
+    # échoue sur le module inliné, le texte original est conservé.
+    n_inlined = 0
     try:
-        from ll_ast import inline_pure_callees as _ipc
-        text, n_inlined = _ipc(text, verbose=verbose)
+        from ll_ast import inline_pure_callees
+        inl_text, n_inlined = inline_pure_callees(text)
+        if n_inlined and inl_text != text:
+            if llvm_verify(inl_text) == "FAIL":
+                n_inlined = 0
+            else:
+                text = inl_text
+        else:
+            n_inlined = 0
     except Exception:
         n_inlined = 0
-    try:
-        from ll_ast import fold_symbolic_loops as _fsl
-        text, n_loops = _fsl(text, verbose=verbose)
-    except Exception:
-        n_loops = 0
     blocks, skipped = scan_ll_blocks(text)
     ast_extra = 0
     n_islands = 0
@@ -256,8 +262,10 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                       "skipped": skipped, "rows": rows, "verify": "FAIL",
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
+                      "inlined": n_inlined,
                       "diamonds": n_diamonds, "unrolled": n_unrolled,
-                      "inlined": n_inlined, "loops_sym": n_loops}
+                      "loops": {"linear_acc": 0, "kernighan": 0,
+                                "rejected": 0}}
     mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
     if new_text != text:
         try:
@@ -270,24 +278,42 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                 new_text = mem_text
         except Exception:
             mem = {"forward": 0, "redundant": 0, "cert": "ERROR"}
+    # 0.5.1 — réduction des boucles symboliques (idiomes fermés O(1) :
+    # accumulation linéaire, Kernighan SWAR). FAIL-CLOSED : la réécriture
+    # n'est conservée que si son certificat Lean passe ET que
+    # `opt -passes=verify` accepte le module réécrit.
+    loops = {"linear_acc": 0, "kernighan": 0, "rejected": 0}
+    try:
+        from ll_ast import loop_idiom_pass
+        loop_text, loops = loop_idiom_pass(new_text, certify=True,
+                                           verbose=verbose)
+        if loops.get("linear_acc", 0) + loops.get("kernighan", 0) \
+                and loop_text != new_text:
+            if llvm_verify(loop_text) == "FAIL":
+                loops = {"linear_acc": 0, "kernighan": 0, "rejected": 0}
+            else:
+                new_text = loop_text
+    except Exception:
+        loops = {"linear_acc": 0, "kernighan": 0, "rejected": 0}
     if verbose:
         print(f"  ▶ {len(blocks)} bloc(s) pur(s) ({ast_extra} via AST), "
               f"{len(skipped)} ignoré(s), {len(omap)} prouvé(s), "
               f"{len(rewritten)} réécrit(s), verify={verify}, "
               f"mémoire=fwd:{mem['forward']} rld:{mem['redundant']} "
-              f"({mem['cert']}), îlots={n_islands}, "
+              f"sroa:{mem.get('sroa', 0)} ({mem['cert']}), îlots={n_islands}, "
               f"drapeaux={n_flags_blocks}, mem2reg={m2r}, "
-              f"intrinsèques={n_intr}, losanges={n_diamonds}, "
-              f"déroulés={n_unrolled}, inlinés={n_inlined}, "
-              f"boucles_sym={n_loops}")
+              f"inlinés={n_inlined}, intrinsèques={n_intr}, "
+              f"losanges={n_diamonds}, déroulés={n_unrolled}, "
+              f"boucles=lin:{loops['linear_acc']} ker:{loops['kernighan']}")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
                       "ast_extra": ast_extra, "rewritten": rewritten,
                       "skipped": skipped, "rows": rows, "verify": verify,
                       "memory": mem,
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
+                      "inlined": n_inlined,
                       "diamonds": n_diamonds, "unrolled": n_unrolled,
-                      "inlined": n_inlined, "loops_sym": n_loops}
+                      "loops": loops}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,

@@ -1,6 +1,6 @@
 # Contribuer à Aegis-bv
 
-Merci de votre intérêt ! Le projet est en **pré-alpha (`0.5.1`)** : l'API et
+Merci de votre intérêt ! Le projet est en **pré-alpha (`0.5.3`)** : l'API et
 la CLI peuvent changer à tout moment.
 
 ## La règle d'or : fail-closed
@@ -36,7 +36,7 @@ python3 -m unittest discover -s tests
   statuts, codes de diagnostic et clés JSON en anglais, non traduits.
 - Un commit par intention, message explicite ; ne jamais committer de
   fichiers générés (`__pycache__/`, `*.pyc`, artefacts `.lean`).
-- Les locales `locales/{en,fr}/strings.json` doivent rester alignées
+- Les locales `aegis_bv/locales/{en,fr}/strings.json` doivent rester alignées
   (les clés sont comparées par un test).
 
 ## Soumettre

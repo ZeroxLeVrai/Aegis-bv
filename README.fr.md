@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.1`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.3`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.1 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.3 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -150,12 +150,22 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.1 (actuelle) : inlining inter-procédural des fonctions pures, SROA
-  des `alloca` scalaires non échappés, réduction O(1) des boucles à
-  compteur symbolique (accumulation linéaire, popcount de Kernighan en
-  SWAR pur) sous certificats Lean 4, SLP large (`<8 x i32>` / `<16 x i8>`),
-  réductions horizontales et masques par voie (`vhadd32`/`vhxor32`/
-  `vselect32` sur 128/256/512 bits).
+- 0.5.3 (actuelle) : `getelementptr` abaissé en arithmétique d'adresses
+  pure dans le frontend scalaire (pointeurs = BitVec 64 ; `inbounds`
+  accepté comme choix documenté — les réécritures d'équivalence
+  n'ajoutent jamais d'hypothèse d'inbounds) et `br`/`phi` abaissés pour
+  les diamants acycliques (phi → select, plusieurs phi simultanés,
+  triangles à bras vide, chaînes de diamants ; boucles/back-edges
+  rejetées explicitement avec `loop/back-edge not modeled` ; champ
+  `cfg=linear|diamond` dans la ligne [TCB] du pipeline), correctif
+  conv/freeze après une op binaire (use-before-def), rapidité du banc
+  (blocs SMT-hard fmix64 en opt-in), tests dédiés ll_ast/mem_sym,
+  documentation de la matrice d'options, alignement de version.
+- 0.5.1 : inlining inter-procédural des fonctions pures, SROA
+  pile pour les `alloca` non échappés, idiomes de boucles symboliques
+  (accumulation linéaire, popcount Kernighan SWAR), SLP large
+  (`<8 x i32>`, `<16 x i8>`), réductions horizontales
+  (`vhadd32`/`vhxor32`) et masques vectoriels (`vselect32`).
 - 0.5.0 : correctifs issus du banc réel (métriques llvm-mca sur
   assembleur natif, encodage SMT SIMD fail-soft, lemmes Lean de division
   par constante restructurés, budgets SMT câblés au profil), recherche

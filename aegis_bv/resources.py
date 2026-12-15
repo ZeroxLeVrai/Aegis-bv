@@ -96,6 +96,10 @@ def resolve_resource_plan(profile=DEFAULT_PROFILE, max_ram_mb=None, threads=None
        smt_budget, seen_bits, env}
     `env` : variables d'environnement à activer (extreme : AEGIS_KB,
     AEGIS_ENGINE_MULTIWIDTH, AEGIS_SIMD_SYNTH).
+    smt_budget identique (15 s) pour eco et balanced : DÉLIBÉRÉ (0.4.9) —
+    les blocages de 5 min sur bench_hash_4..7 n'ont jamais produit de
+    candidat ; 15 s suffit et eco→balanced ne promet PAS de résoudre
+    smt_incomplete (seuls node_budget et la RAM augmentent).
     """
     if profile not in PROFILES:
         raise ValueError(f"profil inconnu : {profile!r} (attendu {PROFILES})")

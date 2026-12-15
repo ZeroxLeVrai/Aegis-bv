@@ -3,32 +3,170 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
-## 0.5.1 — inlining inter-procédural, boucles symboliques, SLP large, SIMD horizontal
+## 0.5.3 — getelementptr + br/phi en diamants acycliques (phi/br/gep terminé)
 
-- **Phase 1 — inlining & SROA** : `ll_ast.inline_pure_callees` (inlining
-  sélectif des fonctions pures mono-bloc du même module, renommage SSA
-  frais, refus fail-closed récursion/arité/multi-bloc) branché avant
-  `pure_islands`/`opt_aegis` et dans `--compile-c` ; `mem_sym.sroa_pass`
-  (remplacement store/load des `alloca` scalaires non échappés par des
-  valeurs SSA, hooké dans `memory_pass`).
-- **Phase 2 — boucles symboliques** : `ll_ast.fold_symbolic_loops` —
-  accumulation linéaire (`acc0 + N*C`, forme close O(1), garde `icmp ult`
-  exclusive) et boucle de Kernighan → SWAR pur 32/64, chacune sous
-  certificat Lean 4 mémoïsé (acc : induction + omega ; kern : kcnt
-  récursif + bridge strongRecOn) — sans preuve CI, réécriture refusée.
-- **Phase 3 — SLP large & SIMD horizontal** : `mem_vec` généralisé
-  (`<8 x i32>` align 32, `<16 x i8>` align 16, fusion gloutonne
-  anti-chevauchement, noyaux Lean `memvec_v8i32_*`/`memvec_v16i8_*`) ;
-  ops `vhadd32`/`vhxor32`/`vselect32` (réductions horizontales voies 32,
-  select par bit 31 de voie) sur 128/256/512 — sémantique, Lean
-  (`extractLsb'`), équivalence Bitwuzla (`ext_bz_equiv`), émission
-  AVX2/AVX-512/NEON (`_mm*_blendv_epi8` avec masque `srai_epi32`,
-  `_mm512_movepi32_mask`, `vbslq_s32`, `vaddvq_s32`) ; hors pool de
-  synthèse SMT et hors e-graph (fail-closed, comme les autres EXT_OPS).
-- **Phase 4** : version `0.5.1` partout ; `tests/test_051_release.py`
-  (inlining/SROA + refus, boucle symbolique O(1) + Kernighan SWAR, SLP
-  multi-configs, vhadd/vhxor/vselect différentiel + émission + shapes
-  Lean, version).
+- **`br`/`phi` abaissés pour les DIAMANTS ACYCLIQUES** (`frontend.py`,
+  `_lower_ll_cfg`) : le CFG est reconnu par blocs ; les bras d'un diamant
+  sont émis séquentiellement avec renommage SSA frais, chaque `phi` de la
+  jointure devient `select i1 %c, vT, vF`. Supporté : plusieurs phi
+  simultanés, types iN et ptr, triangles à bras vide (if sans else,
+  prédécesseur = bloc du branchement), enchaînement de diamants
+  (jointure = tête du suivant), bras vides, constantes dans les bras.
+  SAIN car l'IR modélisé est pur — SAUF les instructions poison
+  (udiv/urem/sdiv/srem dans un bras = exécution spéculative non prouvée)
+  qui sont REFUSÉES.
+- **Refus fail-closed explicites** : boucles/back-edges (`loop/back-edge
+  not modeled — 0.5.3 : SSA acyclique seulement`), diamant imbriqué dans
+  un bras, bras avec `ret`, phi à plus de 2 prédécesseurs, phi
+  multi-edge (même label deux fois), phi dont les prédécesseurs ne
+  correspondent pas aux branches, valeur définie dans un bras et
+  utilisée hors phi, bras partagé par plusieurs prédécesseurs,
+  jointure partagée par plusieurs diamants, condition de branchement non
+  définie, br inconditionnel non linéaire.
+- **Champ `cfg=linear|diamond` dans la ligne `[TCB] pipeline`**
+  (`pipeline.optimize(cfg=...)`) : savoir si un bench tournait sur un
+  diamant pendant les runs comparatifs. Le CLI (`--ll`) le renseigne
+  automatiquement via `parse_ll(..., return_cfg=True)`.
+- **`getelementptr` abaissé en arithmétique d'adresses** (`frontend.py`) :
+  un pointeur est une BitVec 64 ; gep est abaissé à la frontière en
+  mul/add linéaires (`base + Σ idx_k · sizeof(ty_k)`). Aucun oracle
+  (egraph, Rust, SMT, Lean) n'est modifié. Supporté : scalaires
+  (i8→1, i32→4, i64→8, i128→16), vecteurs `<N x iW>`, tableaux
+  `[K x T]` (descente récursive des scales), indices symboliques et
+  constants mélangés, gep chaînés, `icmp`/`select` sur pointeurs
+  (comparaisons d'adresses pures), `ptrtoint`/`inttoptr` en alias purs.
+- **Choix DOCUMENTÉ — `inbounds`** : accepté comme arithmétique pure,
+  car le pipeline ne produit que des réécritures d'équivalence — la
+  précondition inbounds du programme original est préservée par toute
+  réécriture équivalente, et Aegis n'ajoute jamais d'hypothèse
+  d'inbounds lui-même (pas d'UB inventé).
+- **Refus fail-closed** (jamais approximés) : structs (padding
+  data-layout non modélisé), indices non-i64 (sext non modélisé),
+  arithmétique directe sur un pointeur (utiliser gep puis ptrtoint),
+  `ret ptr`, `freeze ptr`, base non pointeur, use-before-def.
+- **Correctif frontend** : conv/freeze référençant le résultat d'une op
+  binaire étaient refusés à tort (« registre inconnu ») — résolution
+  différée en passe 2 via placeholders + garde anti use-before-def.
+- **Tests** (`tests/test_053_gep.py`, 15 tests) : différentiel gep
+  scalaire symbolique (y compris négatif wrap), repli d'indice constant,
+  gep chaînés + inbounds, tableaux deux indices, icmp/select sur ptr,
+  inttoptr→gep→ptrtoint, conv après bin, et les 7 refus fail-closed.
+- **Tests** (`tests/test_053_cfg.py`, 15 tests) : diamant simple,
+  multi-phi, triangle à bras vide, chaîne de deux diamants, constantes
+  dans les bras, bloc linéaire (cfg=linear), et les 7 refus fail-closed
+  (back-edge, diamant imbriqué, phi 3 prédécesseurs, multi-edge, valeur
+  de bras hors phi, division spéculative) + champ cfg= de la ligne [TCB].
+- **Version** alignée en `0.5.3` (paquet, pyproject, app, READMEs,
+  CONTRIBUTING, ARCHITECTURE, template d'issue).
+
+## 0.5.2 — rapidité du banc, couverture de tests dédiés, alignement
+
+- **Panel de benchmarks allégé** (`benchmarks/suite.py`) : les blocs
+  hash_4..7 (fmix64, SMT-hard — Bitwuzla UNKNOWN après épuisement du
+  budget, ~4 min/run sans résultat mesuré) sont exclus du panel par
+  défaut (`benches()` → 46 blocs) et restent disponibles via
+  `benches(include_smt_hard=True)` (50 blocs, campagnes longues/tests).
+- **Tests dédiés `ll_ast`** (`tests/test_ll_ast.py`, 33 tests) : parseur
+  AST tolerant — types composés (vecteurs `<8 x i32>`/`<16 x i8>`,
+  tableaux, structs littéraux et imbriqués, types nommés), attributs
+  (`noundef`, `noalias`, `local_unnamed_addr`, `#0`), métadonnées
+  (`!dbg`), drapeaux binaires (`nsw`/`nuw`), icmp/select/conversions,
+  load/store/gep/call/phi/freeze, labels multi-blocs, segments purs et
+  îlots (`pure_segments`/`pure_islands`), levage de diamants CFG.
+- **Tests dédiés `mem_sym`** (`tests/test_mem_sym.py`, 15 tests) :
+  forwarding store→load, chaînes de forwarding, élimination de lectures
+  redondantes, invalidation conservatrice (`call`, store vers un autre
+  pointeur, largeur différente, multi-blocs), raisonnement `noalias`,
+  réécriture bout-en-bout et refus des fonctions avec commentaires,
+  `memory_pass` certifié + fail-closed (certificat non prouvé).
+- **Matrice des options documentée** (`pipeline.optimize` docstring) :
+  compatibilités/conflits `fast` × strict TCB, `certify_ct`,
+  `arch`/`mca_cpu` × `AEGIS_UARCH`, `use_cache` × `trust_cache`,
+  `anytime_budget` × `engine_timeout`, `lean="defer"`.
+- **CI** : la non-blocabilité du step benchmark est documentée
+  (variance des timings sur runners partagés — surveillance via
+  l'artifact `bench.json`, pas un seuil figé).
+- **Version** alignée en `0.5.2` (paquet, pyproject, app, READMEs,
+  CONTRIBUTING, ARCHITECTURE, template d'issue).
+
+- **Correctif démo certifiée** (`colab_setup.run_demo`) : les statuts
+  `CACHED_EXHAUSTIVE` (rejeu du cache exhaustif) sont comptés comme succès
+  comme `PROVED`/`CACHED` — la démo mode 4 affichait « 0/4 » malgré 4
+  livrables valides ; tests de régression (`tests/test_menu.py`).
+- **Journal de tests consolidé** : `test_044..049_roadmap.py` +
+  `test_050_release.py` fusionnés en `tests/test_roadmap.py` (214 tests,
+  classes et fixtures inchangées, zéro collision de valeurs — vérifié) ;
+  le checklist de sortie courante reste dans `test_051_release.py`.
+
+## 0.5.1 — inlining inter-procédural, SROA pile, boucles symboliques, SIMD nouvelle génération
+
+- **Inlining sélectif des fonctions pures** (`ll_ast.inline_pure_callees`) :
+  détection des fonctions pures définies dans le même module (aucun
+  `load`/`store`/`call` externe/volatile, graphe d'appels acyclique —
+  récursion directe ET mutuelle rejetée), inlining avec renommage SSA frais
+  et branchement de retour propre, exécuté AVANT la découverte d'îlots
+  purs ; vérification `opt -passes=verify` fail-closed.
+- **SROA pile** (`mem_sym.sroa_pass`) : promotion des `alloca` scalaires
+  i32/i64 non échappés mono-bloc en valeurs SSA directes (paires
+  store/load de même largeur, lecture avant écriture refusée) — gagnée sur
+  le certificat Lean 4 du modèle mémoire (`store_load_fwd`), hook dans
+  `memory_pass` (rapport `"sroa"`).
+- **Idiomes de boucles symboliques** (`ll_ast.loop_idiom_pass`) :
+  accumulation linéaire `acc0 + N*C` (compteur symbolique `N`, garde
+  `icmp ult`) et boucle de Kernighan abaissée en chaîne SWAR pure
+  (12 instructions, sans `call`), chacune certifiée par un théorème Lean 4
+  dédié (`linear_acc_*` / `kernighan_swar_*`, `bv_decide` sur 32/64 bits) ;
+  hook `opt_aegis` avec preuve + `llvm_verify` (revert si FAIL).
+- **SLP multi-largeurs** (`mem_vec.py`) : détection paramétrée par forme —
+  `<8 x i32>` (align 32 prouvable, noyaux Lean `memvec_v8i32_*`, BitVec
+  256) et `<16 x i8>` (align 16, noyaux `memvec_v16i8_*`, BitVec 128) en
+  plus du `<4 x i32>` historique ; spans revendiqués partagés entre formes
+  (aucun chevauchement inter-formes).
+- **Réductions horizontales & masques vectoriels** (`ir.py`,
+  `lean_judge`/`prog_to_lean`, `emit_simd.py`) : `vhadd32`/`vhxor32`
+  (réduction de toutes les voies 32 bits vers la voie 0, voies hautes à
+  zéro) et `vselect32` (sélection par voie selon le bit de signe du
+  masque) sur 128/256/512 bits ; traduction Lean 4 `extractLsb'` ;
+  intrinsèques AVX2/AVX-512 (`_mm256_blendv_epi8`,
+  `_mm512_mask_blend_epi32` + `_mm512_cmplt_epi32_mask`) et NEON
+  (`vbslq_s32`) — NEON refusé pour les réductions (fail-closed).
+- **Alignement versions** : `0.5.1` dans `aegis_bv/__init__.py`,
+  `pyproject.toml`, `app.py`, `CONTRIBUTING.md`, `ARCHITECTURE.md`,
+  `README.md`, `README.fr.md` et le template de bug ; suite
+  `tests/test_051_release.py` (inlining, SROA, boucles symboliques, SLP
+  large, réductions/masques — différentiel + émission + garde Lean).
+- **Correctifs CI (post-livraison)** : certificat Lean `linear_acc_*`
+  réécrit en récurrence `Nat` + transfert `toNat` + `omega` (injectivité
+  via `BitVec.eq_of_toNat_eq` — `BitVec.mk` n'existe pas dans le cœur
+  Lean 4.28, où `BitVec w` est un synonyme de `Fin (2^w)`) ; serveur Lean
+  (`lean_server.py`) : `wait` + fermeture des pipes au shutdown
+  (ResourceWarning) ; `locales/` déplacé sous `aegis_bv/locales/`
+  (embarqué dans le wheel via `package-data`, recherche package → dépôt →
+  cache → téléchargement) ; compilation des kernels Rust en CI
+  (`engine.rs` + fragments `include!`-és, kernels autonomes) ; test
+  paramétré constdiv sur les 8 diviseurs du banc (chemins nat/split) ;
+  ligne `[TCB] pipeline` enrichie du coût et du gain (`cost=N
+  (spec=M, gain=…)`).
+- **Correctif constdiv « kernel deep recursion » (P0 audit)** : le
+  transfert `toNat` du juge Lean reposait sur une chaîne `simp only` dont
+  le terme de preuve dépassait la profondeur du KERNEL sur les candidats
+  mulhu imbriqués (div_1/2/3/5/7, erreurs `(kernel) deep recursion
+  detected` que `try` n'attrape pas — erreur kernel, pas tactique) ;
+  diagnostic par sondes CI (trace_state du but post-simp, théorème
+  standalone reproduisant l'échec). Le chemin constdiv (faits présents)
+  bascule sur un endgame sans `simp` : `show` sur corps zeta-expansé
+  (defs + `let` consommés par defeq), transfert par `rw` lemma-par-lemma
+  (3 passages `try`-protégés), normalisation des littéraux `v % 2^w` /
+  `2^s` par `have … := by rfl`, strips + faits constdiv externalisés en
+  théorèmes auxiliaires dans les DEUX modes (nat et split), purge
+  `try clear` du contexte gras avant le `omega` final (contexte minimal
+  `{hlt, hdm}`, forme validée par sonde CI). Aucun axiome ajouté, aucun
+  `sorry` — `#print axioms` inchangé (liste blanche stricte) ;
+  `linter.unusedSimpArgs false` dans le préambule Lean (bruit de linter
+  uniquement, ne masque aucune erreur). Les fragments Rust `kb_ext.rs` et
+  `engine_word.rs` sont `include!`-és dans `engine.rs` — leur vérification
+  est déjà couverte par la compilation de `engine.rs` (audit P1 : fausse
+  hypothèse d'un défaut).
 
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 

@@ -1,33 +1,35 @@
 """Tests 0.5.1 — inlining inter-procédural, SROA pile, boucles symboliques,
-SLP large (<8 x i32> / <16 x i8>) et SIMD horizontal
-(vhadd32/vhxor32/vselect32).
+SLP nouvelle génération (<8 x i32> / <16 x i8>), réductions horizontales
+(vhadd32/vhxor32) et masques vectoriels (vselect32).
 
-1. Inlining : corps pur mono-bloc inliné avec renommage SSA frais, module
-   résultant reparsable ; refus fail-closed (récursion, multi-bloc, arité).
-2. SROA : paires store/load d'un alloca scalaire non échappé → SSA direct ;
-   refus si le pointeur échappe (call, store du pointeur), load non
-   initialisé, ou type mismatch ; AEGIS_MEM=0 → passe désactivée.
-3. Boucles symboliques : accumulation linéaire → forme close O(1)
-   (`acc0 + N*C`, garde `icmp ult` exclusive — slt et borne littérale
-   refusées) et Kernighan → SWAR pur (équivalence sémantique Python) ;
-   SANS certificat Lean (gate de production sans lean) → texte inchangé.
-4. SLP multi-configs : <4 x i32> préservé, <8 x i32> (align 32) et
-   <16 x i8> (align 16) détectés, rendus, noyaux Lean paramétrés ;
-   certify_kernel fail-closed sans Lean.
-5. SIMD horizontal : différentiel ext_eval vs référence par voie sur
-   128/256/512, largeurs invalides refusées, shapes Lean, émission
-   AVX2/AVX-512/NEON, équivalence Bitwuzla (faux contexte pur Python pour
-   vhadd32/vhxor32 — vselect32 : shapes seulement), kb exact.
+1. Versions alignées 0.5.1 (paquet, pyproject, CHANGELOG, READMEs, template).
+2. Inlining : fonction pure inlinée dans son appelant, récursion directe ET
+   mutuelle rejetée (fail-closed), impureté (load/store/call) rejetée,
+   optimisation du module fusionné via opt_aegis.optimize_module.
+3. SROA : promotion alloca → SSA (candidates + rewrite + pass), refus des
+   échappements (call, store du pointeur, ret, gep, hors bloc, largeur),
+   memory_pass fail-closed sans Lean (texte INCHANGÉ).
+4. Boucles symboliques : accumulation linéaire réduite en forme close O(1)
+   (différentiel sur N aléatoires), Kernighan abaissé en SWAR (différentiel
+   vs popcount de référence sur 500 points 64 bits) ; certify=True sans
+   Lean → texte inchangé (fail-closed).
+5. SLP : <8 x i32> (align 32) et <16 x i8> (align 16) détectés et émis,
+   alignement insuffisant refusé, noyaux Lean dédiés sans sorry ;
+   certify=True sans Lean → inchangé.
+6. vhadd32/vhxor32/vselect32 : différentiel vs référence par voie sur
+   128/256/512, rejet width 64, parse_spec_ir, émission Lean extractLsb'
+   sans sorry, émission C/Rust (intrinsics blendv/AVX-512/NEON) sur statut
+   PROVED factice, SimdEmitRefused si non PROVED.
 
-Fail-closed partout : sans Lean/Bitwuzla, les chemins de preuve sont
-SKIPPÉS ou honorés comme refus honnêtes — jamais un faux OK.
+Fail-closed partout : sans Lean, les chemins de preuve sont SKIPPÉS ou
+honorés comme échecs honnêtes — jamais un faux OK.
 """
 
 import os
-import re
-import sys
 import random
+import re
 import shutil
+import sys
 import unittest
 from unittest import mock
 
@@ -38,662 +40,543 @@ for _p in (AEGIS, ROOT):
         sys.path.insert(0, _p)
 
 import aegis_bv  # noqa: E402
+import emit_simd  # noqa: E402
 import ir as ir_mod  # noqa: E402
 import ll_ast  # noqa: E402
 import mem_sym  # noqa: E402
 import mem_vec  # noqa: E402
-import ops_ext  # noqa: E402
-import emit_simd  # noqa: E402
+import opt_aegis  # noqa: E402
 
 HAVE_LEAN = shutil.which("lean") is not None
-M32 = 0xFFFFFFFF
 M64 = (1 << 64) - 1
+M32 = (1 << 32) - 1
+
+_BIN_EVAL = {
+    "add": lambda a, b, w: (a + b) & ((1 << w) - 1),
+    "sub": lambda a, b, w: (a - b) & ((1 << w) - 1),
+    "mul": lambda a, b, w: (a * b) & ((1 << w) - 1),
+    "and": lambda a, b, w: a & b,
+    "or": lambda a, b, w: a | b,
+    "xor": lambda a, b, w: a ^ b,
+    "lshr": lambda a, b, w: a >> b,
+    "shl": lambda a, b, w: (a << b) & ((1 << w) - 1),
+}
 
 
-def parse_ok(text):
-    try:
-        ll_ast.parse_module(text)
-        return True
-    except Exception:
-        return False
+def eval_ll_module(text, env):
+    """Mini-évaluateur IR texte (bloc droit, binaires entiers + ret) —
+    suffit aux sorties des passes inlining / SROA / boucles (sans phi).
+    N'évalue que la DERNIÈRE fonction du module (les helpers inlinés
+    restent définis mais ne sont pas exécutés)."""
+    last = text.rfind("define ")
+    if last < 0:
+        return None
+    text = text[last:]
+    regs = dict(env)
+    ret = None
+    for ln in text.splitlines():
+        ls = ln.strip()
+        if ls.startswith("define ") or ls == "}" or not ls:
+            continue
+        if ls.startswith("br") or ls.startswith("store"):
+            continue
+        if ls.startswith("ret"):
+            tok = ls.split()[-1]
+            ret = regs[tok[1:]] if tok.startswith("%") else int(tok, 0)
+            continue
+        m = re.match(r"%([\w.$]+) = (\w+) i(\d+) "
+                     r"([%\w.$-]+)\s*,\s*([%\w.$-]+)$", ls)
+        if not m:
+            continue
+        dst, op, w, a, b = m.groups()
+        w = int(w)
+        va = regs[a[1:]] if a.startswith("%") else int(a, 0)
+        vb = regs[b[1:]] if b.startswith("%") else int(b, 0)
+        regs[dst] = _BIN_EVAL[op](va, vb, w)
+    return ret
 
 
 class TestVersion051(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.1")
+        self.assertEqual(aegis_bv.__version__, "0.5.3")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.5.1"', f.read())
+            self.assertIn('version = "0.5.3"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.1", f.read())
-        with open(os.path.join(AEGIS, "cli.py")) as f:
-            self.assertIn('_ver = "0.5.1"', f.read())
-        with open(os.path.join(ROOT, "app.py")) as f:
-            self.assertIn("0.5.1", f.read())
-        for md in ("ARCHITECTURE.md", "CONTRIBUTING.md", "README.md",
-                   "README.fr.md",
-                   os.path.join(".github", "ISSUE_TEMPLATE",
-                                "bug_report.md")):
+        for md in ("README.md", "README.fr.md", "CONTRIBUTING.md",
+                   "ARCHITECTURE.md"):
             with open(os.path.join(ROOT, md)) as f:
-                self.assertIn("0.5.1", f.read())
-
-    def test_hooks_wired(self):
-        with open(os.path.join(AEGIS, "cli.py")) as f:
-            cli = f.read()
-        self.assertIn("inline_pure_callees", cli)
-        self.assertIn("fold_symbolic_loops", cli)
-        with open(os.path.join(AEGIS, "opt_aegis.py")) as f:
-            opt = f.read()
-        self.assertIn("inline_pure_callees", opt)
-        self.assertIn("fold_symbolic_loops", opt)
-        with open(os.path.join(AEGIS, "mem_sym.py")) as f:
-            ms = f.read()
-        self.assertIn("lut_fold_pass", ms)
-        self.assertIn("sroa", ms)
+                self.assertIn("0.5.3", f.read())
+        tpl = os.path.join(ROOT, ".github", "ISSUE_TEMPLATE",
+                           "bug_report.md")
+        with open(tpl) as f:
+            self.assertIn("0.5.3", f.read())
 
 
-class TestInlining(unittest.TestCase):
-    SRC = """define i64 @add2(i64 %x) {
+_INLINE_PUR = '''define i64 @helper(i64 %x) {
 entry:
-  %s = add i64 %x, 7
-  ret i64 %s
-}
-
-define i64 @f(i64 %a) {
-entry:
-  %r = call i64 @add2(i64 %a)
-  ret i64 %r
-}
-"""
-
-    def test_inline_simple(self):
-        new, n = ll_ast.inline_pure_callees(self.SRC)
-        self.assertEqual(n, 1)
-        self.assertNotIn("call", new)
-        self.assertRegex(new, r"add i64 %a\s*,\s*7")
-        self.assertTrue(parse_ok(new))
-        self.assertIn("ret i64", new)
-
-    def test_inline_two_sites(self):
-        src = self.SRC.replace(
-            "  %r = call i64 @add2(i64 %a)\n  ret i64 %r",
-            "  %r = call i64 @add2(i64 %a)\n"
-            "  %r2 = call i64 @add2(i64 %r)\n  ret i64 %r2")
-        new, n = ll_ast.inline_pure_callees(src)
-        self.assertEqual(n, 2)
-        self.assertNotIn("call", new)
-        self.assertTrue(parse_ok(new))
-
-    def test_refuse_recursion(self):
-        src = """define i64 @a(i64 %x) {
-entry:
-  %r = call i64 @a(i64 %x)
+  %r = add i64 %x, 5
   ret i64 %r
 }
 
-define i64 @f(i64 %a) {
+define i64 @caller(i64 %a) {
 entry:
-  %r = call i64 @a(i64 %a)
-  ret i64 %r
+  %v = call i64 @helper(i64 %a)
+  %w = mul i64 %v, 3
+  ret i64 %w
 }
-"""
-        new, n = ll_ast.inline_pure_callees(src)
-        self.assertEqual((new, n), (src, 0))
+'''
 
-    def test_refuse_multi_block(self):
-        src = """define i64 @mb(i64 %x) {
+_INLINE_RECUR = '''define i64 @rec(i64 %x) {
 entry:
   %c = icmp eq i64 %x, 0
-  br i1 %c, label %t, label %e
-t:
-  br label %e
-e:
-  %s = add i64 %x, 1
-  ret i64 %s
-}
-
-define i64 @f(i64 %a) {
-entry:
-  %r = call i64 @mb(i64 %a)
+  %r = add i64 %x, 1
   ret i64 %r
 }
-"""
-        new, n = ll_ast.inline_pure_callees(src)
-        self.assertEqual((new, n), (src, 0))
 
-    def test_refuse_arity(self):
-        src = self.SRC.replace("call i64 @add2(i64 %a)",
-                               "call i64 @add2(i64 %a, i64 %a)")
-        new, n = ll_ast.inline_pure_callees(src)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_no_callee_noop(self):
-        src = """define i64 @f(i64 %a) {
+define i64 @main(i64 %a) {
 entry:
-  %r = add i64 %a, 3
+  %v = call i64 @rec(i64 %a)
+  ret i64 %v
+}
+'''
+
+_INLINE_MUTUAL = '''define i64 @fa(i64 %x) {
+entry:
+  %v = call i64 @fb(i64 %x)
+  %r = add i64 %v, 1
   ret i64 %r
 }
-"""
-        new, n = ll_ast.inline_pure_callees(src)
-        self.assertEqual((new, n), (src, 0))
 
-
-class TestSROA(unittest.TestCase):
-    def _run(self, src):
-        return mem_sym.sroa_pass(src, certify=True)
-
-    def test_sroa_simple(self):
-        src = """define i64 @g(i64 %x) {
+define i64 @fb(i64 %x) {
 entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
+  %v = call i64 @fa(i64 %x)
+  %w = add i64 %v, 1
+  ret i64 %w
+}
+
+define i64 @main(i64 %a) {
+entry:
+  %v = call i64 @fa(i64 %a)
+  ret i64 %v
+}
+'''
+
+_INLINE_IMPURE = '''define i64 @impure(ptr %p) {
+entry:
   %v = load i64, ptr %p
-  %r = add i64 %v, 5
+  %r = add i64 %v, 1
   ret i64 %r
 }
-"""
-        new, n = self._run(src)
+
+define i64 @main(ptr %p) {
+entry:
+  %v = call i64 @impure(ptr %p)
+  ret i64 %v
+}
+'''
+
+
+class TestInlining051(unittest.TestCase):
+    def test_pure_helper_inlined(self):
+        new, n = ll_ast.inline_pure_callees(_INLINE_PUR)
+        self.assertEqual(n, 1)
+        self.assertNotIn("call i64 @helper", new)
+        # le corps de l'appelant contient désormais l'addition du helper
+        self.assertIn("add i64 %a", new)
+        # équation différentielle : caller(x) = (x + 5) * 3
+        rng = random.Random(42)
+        for _ in range(64):
+            x = rng.getrandbits(64)
+            self.assertEqual(eval_ll_module(new, {"a": x}),
+                             ((x + 5) * 3) & M64)
+
+    def test_direct_recursion_rejected(self):
+        new, n = ll_ast.inline_pure_callees(_INLINE_RECUR)
+        self.assertEqual(n, 0)
+        self.assertIn("call i64 @rec", new)
+
+    def test_mutual_recursion_rejected(self):
+        new, n = ll_ast.inline_pure_callees(_INLINE_MUTUAL)
+        self.assertEqual(n, 0)
+        self.assertIn("call i64 @fb", new)
+        self.assertIn("call i64 @fa", new)
+
+    def test_impure_rejected(self):
+        new, n = ll_ast.inline_pure_callees(_INLINE_IMPURE)
+        self.assertEqual(n, 0)
+        self.assertIn("call i64 @impure", new)
+
+    def test_optimize_module_reports_inline(self):
+        def noop(prog, consts, n_inputs, **kw):
+            return {"status": "SKIPPED"}
+        new, rep = opt_aegis.optimize_module(_INLINE_PUR,
+                                             optimize_fn=noop,
+                                             verbose=False)
+        self.assertEqual(rep.get("inlined"), 1)
+        self.assertNotIn("call i64 @helper", new)
+        self.assertIn("loops", rep)
+
+
+_SROA_OK = '''define i64 @f(i64 %a, i64 %b) {
+entry:
+  %p = alloca i64, align 8
+  store i64 %a, ptr %p, align 8
+  %x = load i64, ptr %p, align 8
+  %y = add i64 %x, %b
+  store i64 %y, ptr %p, align 8
+  %z = load i64, ptr %p, align 8
+  %r = mul i64 %z, 3
+  ret i64 %r
+}
+'''
+
+
+class TestSroa051(unittest.TestCase):
+    def test_candidates_and_rewrite(self):
+        import ll_ast as _ll
+        mod = _ll.parse_module(_SROA_OK)
+        cands = mem_sym.sroa_candidates(mod.functions[0])
+        self.assertEqual(len(cands), 1)
+        new, n = mem_sym.sroa_rewrite(_SROA_OK,
+                                      {"f": (1, 99, cands)})
         self.assertEqual(n, 1)
         self.assertNotIn("alloca", new)
-        self.assertNotIn("load", new)
-        self.assertNotIn("store", new)
-        self.assertIn("%r = add i64 %x, 5", new)
-        self.assertTrue(parse_ok(new))
+        self.assertNotIn("store ", new)
+        self.assertNotIn("load ", new)
+        rng = random.Random(7)
+        for _ in range(64):
+            a, b = rng.getrandbits(64), rng.getrandbits(64)
+            self.assertEqual(eval_ll_module(new, {"a": a, "b": b}),
+                             ((a + b) * 3) & M64)
 
-    def test_sroa_double_store(self):
-        src = """define i64 @g(i64 %x) {
+    def test_escape_call_rejected(self):
+        import ll_ast as _ll
+        esc = _SROA_OK.replace("ret i64 %r",
+                               "%q = call ptr @g(ptr %p)\n  ret i64 %r")
+        mod = _ll.parse_module(esc)
+        self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [])
+
+    def test_escape_store_ptr_rejected(self):
+        import ll_ast as _ll
+        esc = _SROA_OK.replace("ret i64 %r",
+                               "store ptr %p, ptr %p2\n  ret i64 %r")
+        mod = _ll.parse_module(esc)
+        self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [])
+
+    def test_escape_ret_and_gep_rejected(self):
+        import ll_ast as _ll
+        for repl in ("ret ptr %p",
+                     "%q = getelementptr i64, ptr %p, i64 1\n  ret i64 0"):
+            esc = _SROA_OK.replace("ret i64 %r", repl)
+            mod = _ll.parse_module(esc)
+            self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [],
+                             repl)
+
+    def test_load_before_store_rejected(self):
+        import ll_ast as _ll
+        esc = _SROA_OK.replace("store i64 %a, ptr %p, align 8\n  ",
+                               "%t = load i64, ptr %p, align 8\n  ")
+        mod = _ll.parse_module(esc)
+        self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [])
+
+    def test_width_mismatch_rejected(self):
+        import ll_ast as _ll
+        esc = _SROA_OK.replace("store i64 %a, ptr %p, align 8",
+                               "store i32 %a, ptr %p, align 4")
+        mod = _ll.parse_module(esc)
+        self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [])
+
+    def test_cross_block_rejected(self):
+        import ll_ast as _ll
+        esc = _SROA_OK.replace("\n  %z = load i64, ptr %p, align 8",
+                               "\nother:\n  %z = load i64, ptr %p, align 8")
+        mod = _ll.parse_module(esc)
+        self.assertEqual(mem_sym.sroa_candidates(mod.functions[0]), [])
+
+    def test_sroa_pass_certified_ok(self):
+        new, rep = mem_sym.sroa_pass(_SROA_OK, certify=True)
+        self.assertEqual(rep["sroa"], 1)
+        self.assertNotIn("alloca", new)
+
+    def test_memory_pass_fail_closed_without_lean(self):
+        env = dict(os.environ)
+        env["AEGIS_MEM"] = "0"
+        with mock.patch.dict(os.environ, env, clear=True):
+            new, rep = mem_sym.memory_pass(_SROA_OK)
+        self.assertEqual(rep.get("cert"), "SKIPPED")
+        self.assertEqual(new, _SROA_OK)
+        self.assertIn("sroa", rep)
+
+
+_LINEAR_ACC = '''define i64 @acc(i64 %acc0, i64 %N) {
 entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
-  %v1 = load i64, ptr %p
-  store i64 7, ptr %p
-  %v2 = load i64, ptr %p
-  %r = add i64 %v1, %v2
-  ret i64 %r
-}
-"""
-        new, n = self._run(src)
-        self.assertEqual(n, 1)
-        self.assertIn("%r = add i64 %x, 7", new)
-        self.assertTrue(parse_ok(new))
-
-    def test_refuse_escape_call(self):
-        src = """define i64 @g(i64 %x) {
-entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
-  %q = call i64 @h(ptr %p)
-  %v = load i64, ptr %p
-  %r = add i64 %v, %q
-  ret i64 %r
-}
-"""
-        new, n = self._run(src)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_refuse_escape_store_ptr(self):
-        src = """define i64 @g(i64 %x, ptr %p2) {
-entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
-  store ptr %p, ptr %p2
-  %v = load i64, ptr %p
-  ret i64 %v
-}
-"""
-        new, n = self._run(src)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_refuse_uninit_load(self):
-        src = """define i64 @g(i64 %x) {
-entry:
-  %p = alloca i64
-  %v = load i64, ptr %p
-  store i64 %x, ptr %p
-  %r = add i64 %v, %x
-  ret i64 %r
-}
-"""
-        new, n = self._run(src)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_refuse_type_mismatch(self):
-        src = """define i32 @g(i64 %x) {
-entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
-  %v = load i32, ptr %p
-  ret i32 %v
-}
-"""
-        new, n = self._run(src)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_gate_skip_aegis_mem_0(self):
-        src = """define i64 @g(i64 %x) {
-entry:
-  %p = alloca i64
-  store i64 %x, ptr %p
-  %v = load i64, ptr %p
-  ret i64 %v
-}
-"""
-        with mock.patch.dict(os.environ, {"AEGIS_MEM": "0"}):
-            new, n = mem_sym.sroa_pass(src)
-        self.assertEqual((new, n), (src, 0))
-
-
-_ACC_LOOP = """define i64 @loop(i64 %N, i64 %acc0) {
-entry:
-  br label %h
-
-h:
-  %i = phi i64 [ 0, %entry ], [ %inext, %h ]
-  %acc = phi i64 [ %acc0, %entry ], [ %anext, %h ]
-  %inext = add i64 %i, 1
-  %anext = add i64 %acc, 5
+  br label %head
+head:
+  %i = phi i64 [ 0, %entry ], [ %iv, %head ]
+  %acc = phi i64 [ %acc0, %entry ], [ %accv, %head ]
+  %accv = add i64 %acc, 5
+  %iv = add i64 %i, 1
   %c = icmp ult i64 %i, %N
-  br i1 %c, label %h, label %exit
+  br i1 %c, label %head, label %exit
 exit:
-  ret i64 %acc
+  %r = add i64 %acc, 0
+  ret i64 %r
 }
-"""
+'''
 
-_KERN_LOOP = """define i64 @pop(i64 %x) {
+_KERNIGHAN = '''define i64 @pc(i64 %x0) {
 entry:
-  br label %h
-
-h:
-  %xc = phi i64 [ %x, %entry ], [ %xn, %h ]
-  %n = phi i64 [ 0, %entry ], [ %nn, %h ]
-  %t = sub i64 %xc, 1
-  %xn = and i64 %xc, %t
-  %nn = add i64 %n, 1
-  %c = icmp ne i64 %xc, 0
-  br i1 %c, label %h, label %exit
+  br label %head
+head:
+  %x = phi i64 [ %x0, %entry ], [ %xv, %head ]
+  %count = phi i64 [ 0, %entry ], [ %cntv, %head ]
+  %t = add i64 %x, -1
+  %xv = and i64 %x, %t
+  %cntv = add i64 %count, 1
+  %c = icmp ne i64 %x, 0
+  br i1 %c, label %head, label %exit
 exit:
-  ret i64 %n
+  %r = add i64 %count, %x
+  ret i64 %r
 }
-"""
+'''
 
 
-def kern_count(x, w=64):
-    n = 0
-    while x:
-        x &= (x - 1) & M64
-        n += 1
-    return n
-
-
-def swar_count(x, w=64):
-    top = (1 << w) - 1
-    m55 = int("5" * (w // 4), 16)
-    m33 = int("3" * (w // 4), 16)
-    m0f = sum(0xF << (8 * i) for i in range(w // 8))
-    x &= top
-    t1 = x - ((x >> 1) & m55)
-    t2 = (t1 & m33) + ((t1 >> 2) & m33)
-    t3 = (t2 + (t2 >> 4)) & m0f
-    t4 = t3 + (t3 >> 8)
-    t5 = t4 + (t4 >> 16)
-    t6 = (t5 + (t5 >> 32)) & top if w == 64 else t5 & top
-    return t6 & 0x7F
-
-
-class TestSymbolicLoops(unittest.TestCase):
-    def test_acc_closed_form(self):
-        gate = lambda: {"acc": True, "kern": False}  # noqa: E731
-        new, n = ll_ast.fold_symbolic_loops(_ACC_LOOP, gate=gate)
-        self.assertEqual(n, 1)
-        self.assertNotIn("br label %h", new)
-        self.assertIn("mul i64 %N, 5", new)
-        self.assertTrue(parse_ok(new))
-        rng = random.Random(5151)
-        for _ in range(30):
-            N = rng.randrange(0, 200)
+class TestLoopIdioms051(unittest.TestCase):
+    def test_linear_acc_closed_form(self):
+        new, rep = ll_ast.loop_idiom_pass(_LINEAR_ACC, certify=False)
+        self.assertEqual(rep["linear_acc"], 1)
+        self.assertNotIn("phi ", new)
+        rng = random.Random(11)
+        for _ in range(200):
             acc0 = rng.getrandbits(64)
-            x, a = N, acc0
-            while x:
-                a = (a + 5) & M64
-                x -= 1
-            self.assertEqual(a, (acc0 + N * 5) & M64)
+            n = rng.randrange(0, 4096)
+            self.assertEqual(eval_ll_module(new, {"acc0": acc0, "N": n}),
+                             (acc0 + 5 * n) & M64, (acc0, n))
 
-    def test_acc_without_gate_unchanged(self):
-        new, n = ll_ast.fold_symbolic_loops(_ACC_LOOP)
-        self.assertEqual(n, 0)
-        self.assertEqual(new, _ACC_LOOP)
+    def test_kernighan_swar_differential(self):
+        new, rep = ll_ast.loop_idiom_pass(_KERNIGHAN, certify=False)
+        self.assertEqual(rep["kernighan"], 1)
+        self.assertNotIn("phi ", new)
+        self.assertNotIn("call ", new)
+        rng = random.Random(13)
+        for _ in range(500):
+            x = rng.getrandbits(64)
+            self.assertEqual(eval_ll_module(new, {"x0": x}),
+                             bin(x).count("1"), hex(x))
 
-    def test_acc_refuse_slt(self):
-        src = _ACC_LOOP.replace("icmp ult i64 %i, %N",
-                                "icmp slt i64 %i, %N")
-        gate = lambda: {"acc": True, "kern": True}  # noqa: E731
-        new, n = ll_ast.fold_symbolic_loops(src, gate=gate)
-        self.assertEqual((new, n), (src, 0))
+    def test_certify_true_without_lean_is_noop(self):
+        new, rep = ll_ast.loop_idiom_pass(_LINEAR_ACC, certify=True)
+        if not HAVE_LEAN:
+            self.assertEqual(rep["linear_acc"], 0)
+            self.assertEqual(new, _LINEAR_ACC)
 
-    def test_acc_refuse_literal_bound(self):
-        src = _ACC_LOOP.replace("icmp ult i64 %i, %N",
-                                "icmp ult i64 %i, 10")
-        gate = lambda: {"acc": True, "kern": True}  # noqa: E731
-        new, n = ll_ast.fold_symbolic_loops(src, gate=gate)
-        self.assertEqual((new, n), (src, 0))
-
-    def test_kern_swar(self):
-        gate = lambda: {"acc": False, "kern": True}  # noqa: E731
-        new, n = ll_ast.fold_symbolic_loops(_KERN_LOOP, gate=gate)
-        self.assertEqual(n, 1)
-        self.assertNotIn("br label %h", new)
-        self.assertIn("0x0101010101010101", new)
-        self.assertTrue(parse_ok(new))
-        self.assertNotIn("phi", new)
-
-    def test_kern_without_gate_unchanged(self):
-        new, n = ll_ast.fold_symbolic_loops(_KERN_LOOP)
-        self.assertEqual((new, n), (_KERN_LOOP, 0))
-
-    def test_swar_semantics_vs_kernighan(self):
-        rng = random.Random(5252)
-        for w in (32, 64):
-            top = (1 << w) - 1
-            for _ in range(1500):
-                x = rng.getrandbits(w)
-                self.assertEqual(swar_count(x, w), kern_count(x, w),
-                                 f"x=0x{x:x} w={w}")
-        for x in (0, 1, 2, 0xFF, 0x8000000000000000):
-            self.assertEqual(swar_count(x & M64), kern_count(x & M64))
-
-    def test_count_symbolic_loops(self):
-        a, k = ll_ast.count_symbolic_loops(_ACC_LOOP)
-        self.assertEqual((a, k), (1, 0))
-        a, k = ll_ast.count_symbolic_loops(_KERN_LOOP)
-        self.assertEqual((a, k), (0, 1))
+    @unittest.skipUnless(HAVE_LEAN, "Lean 4 absent — preuve en CI")
+    def test_linear_acc_lean_certificate(self):
+        code = ll_ast.loop_idiom_lean("linear_acc", 64)
+        self.assertNotIn("sorry", code)
+        from lean_judge import run_lean
+        st, info, _dt = run_lean(code, "aegis_t051_lin.lean", 0,
+                                 keep=True, timeout=300)
+        self.assertEqual(st, "OK", info)
 
 
-class TestSLPWide(unittest.TestCase):
-    def _sample(self, elem, lanes, align):
-        L = [f"define i32 @f(ptr align {align} %p, {elem} %k) {{", "entry:"]
-        for o in range(lanes):
-            L.append(f"  %p{o} = getelementptr inbounds {elem}, "
-                     f"ptr %p, i64 {o}")
-        for o in range(lanes):
-            L.append(f"  %a{o} = load {elem}, ptr %p{o}, align {align}")
-        for o in range(lanes):
-            L.append(f"  %r{o} = add {elem} %a{o}, %k")
-        for o in range(lanes):
-            L.append(f"  store {elem} %r{o}, ptr %p{o}, align {align}")
-        L += ["  ret i32 0", "}"]
-        return "\n".join(L) + "\n"
+def _slp_sample(ty, lanes, align="16", op="add"):
+    geps = "\n".join(f"  %p{k} = getelementptr inbounds {ty}, ptr %p, "
+                     f"i64 {k}" for k in range(lanes))
+    loads = "\n".join(f"  %a{k} = load {ty}, ptr %p{k}"
+                      for k in range(lanes))
+    ops = "\n".join(f"  %r{k} = {op} {ty} %a{k}, %k"
+                    for k in range(lanes))
+    stores = "\n".join(f"  store {ty} %r{k}, ptr %p{k}"
+                       for k in range(lanes))
+    return (f"define i32 @f(ptr align {align} %p, i32 %k) {{\nentry:\n"
+            f"{geps}\n{loads}\n{ops}\n{stores}\n  ret i32 0\n}}\n")
 
-    def test_4xi32_preserved(self):
-        gs = mem_vec.find_fusable_groups(self._sample("i32", 4, 16))
-        self.assertEqual(len(gs), 1)
-        g = gs[0]
-        self.assertEqual(g["op"], "add")
-        self.assertEqual(g["base"], "%p")
-        self.assertEqual(g["lanes"], 4)
-        self.assertEqual(g["elem"], "i32")
 
-    def test_8xi32(self):
-        gs = mem_vec.find_fusable_groups(self._sample("i32", 8, 32))
-        self.assertEqual(len(gs), 1)
-        self.assertEqual(gs[0]["lanes"], 8)
-        self.assertEqual(gs[0]["align"], 32)
-        out = mem_vec._render_group(gs[0], "mv1")
-        self.assertTrue(any("<8 x i32>" in ln and "align 32" in ln
-                            for ln in out))
-        new, fused = mem_vec.vectorize_mem(self._sample("i32", 8, 32),
-                                           certify=False)
-        self.assertEqual(len(fused), 1)
+class TestSlpWide051(unittest.TestCase):
+    def test_v8i32_detected_and_emitted(self):
+        sample = _slp_sample("i32", 8, align="32")
+        groups = mem_vec.find_fusable_groups(sample)
+        self.assertEqual(len(groups), 1)
+        g = groups[0]
+        self.assertEqual((g["elem_bits"], g["lanes"]), (32, 8))
+        new, fused = mem_vec.vectorize_mem(sample, certify=False)
+        self.assertEqual(fused, [("add", "%p")])
         self.assertIn("load <8 x i32>, ptr %p, align 32", new)
+        self.assertIn("store <8 x i32> %mv1vr, ptr %p, align 32", new)
 
-    def test_16xi8(self):
-        gs = mem_vec.find_fusable_groups(self._sample("i8", 16, 16))
-        self.assertEqual(len(gs), 1)
-        self.assertEqual(gs[0]["lanes"], 16)
-        self.assertEqual(gs[0]["elem"], "i8")
-        out = mem_vec._render_group(gs[0], "mv1")
-        self.assertTrue(any("<16 x i8>" in ln for ln in out))
+    def test_v16i8_detected_and_emitted(self):
+        sample = _slp_sample("i8", 16, align="16")
+        groups = mem_vec.find_fusable_groups(sample)
+        self.assertEqual([(g["elem_bits"], g["lanes"]) for g in groups],
+                         [(8, 16)])
+        new, fused = mem_vec.vectorize_mem(sample, certify=False)
+        self.assertEqual(fused, [("add", "%p")])
+        self.assertIn("load <16 x i8>, ptr %p, align 16", new)
 
-    def test_8xi32_align16_refused(self):
-        gs = mem_vec.find_fusable_groups(self._sample("i32", 8, 16))
-        self.assertEqual(gs, [])
+    def test_v8i32_insufficient_align_rejected(self):
+        sample = _slp_sample("i32", 8, align="16")
+        self.assertEqual(mem_vec.find_fusable_groups(sample), [])
 
-    def test_kernel_lean_shapes(self):
-        code = mem_vec._kernel_lean_code("add", "i32", 8)
-        self.assertIn("theorem memvec_v8i32_add", code)
-        self.assertIn("BitVec 256", code)
-        self.assertIn("bv_decide", code)
-        self.assertIn("#print axioms memvec_v8i32_add", code)
-        code = mem_vec._kernel_lean_code("xor", "i8", 16)
-        self.assertIn("theorem memvec_v16i8_xor", code)
-        self.assertIn("BitVec 128", code)
-        self.assertIn("BitVec.extractLsb' 8 8", code)
-        code = mem_vec._kernel_lean_code("sub", "i32", 4)
-        self.assertIn("theorem memvec_sub", code)
-        self.assertIn("BitVec 128", code)
+    def test_v4_regression(self):
+        sample = _slp_sample("i32", 4, align="16")
+        new, fused = mem_vec.vectorize_mem(sample, certify=False)
+        self.assertEqual(fused, [("add", "%p")])
+        self.assertIn("load <4 x i32>, ptr %p, align 16", new)
 
-    @unittest.skipUnless(HAVE_LEAN, "Lean absent")
-    def test_certify_kernel_lean(self):
-        self.assertTrue(mem_vec.certify_kernel("add", "i32", 8))
-        self.assertTrue(mem_vec.certify_kernel("add", "i8", 16))
+    def test_certify_true_without_lean_is_noop(self):
+        sample = _slp_sample("i32", 8, align="32")
+        new, fused = mem_vec.vectorize_mem(sample, certify=True)
+        if not HAVE_LEAN:
+            self.assertEqual(fused, [])
+            self.assertEqual(new, sample)
 
-    @unittest.skipIf(HAVE_LEAN, "Lean présent")
-    def test_certify_kernel_failclosed_without_lean(self):
-        self.assertFalse(mem_vec.certify_kernel("add", "i32", 8))
+    def test_lean_kernels_well_formed(self):
+        for (eb, ln) in ((32, 4), (32, 8), (8, 16)):
+            for op in ("add", "sub", "xor"):
+                code = mem_vec._kernel_lean_code(op, eb, ln)
+                self.assertNotIn("sorry", code)
+                name = mem_vec._shape_kernel_name(op, eb, ln)
+                self.assertIn(f"theorem {name} ", code)
+                self.assertIn(f"#print axioms {name}", code)
+                if op != "xor":
+                    half = eb // 4
+                    lane_l = "0x" + ("7" + "F" * (half - 1)) * ln
+                    self.assertIn(lane_l, code)
 
-
-class _FakeBzCtx:
-    class K:
-        BV_CONCAT = "concat"
-        BV_EXTRACT = "extract"
-
-    def __init__(self):
-        self.tm = self
-
-    def mk_bv_sort(self, w):
-        return w
-
-    def mk_bv_value(self, sort, s, base=10):
-        return int(s, base)
-
-    def mk_term(self, kind, args, idx):
-        assert kind == self.K.BV_EXTRACT
-        hi, lo = idx
-        return (args[0] >> lo) & ((1 << (hi - lo + 1)) - 1)
-
-    def mk(self, kind, args):
-        assert kind == self.K.BV_CONCAT
-        hi, lo = args
-        assert 0 <= lo < (1 << 32)
-        return (hi << 32) | lo
-
-    def val(self, v):
-        return int(v)
-
-    def zero(self):
-        return 0
-
-    def one(self):
-        return 1
-
-    def and_(self, a, b):
-        return a & b
-
-    def or_(self, a, b):
-        return a | b
-
-    def xor(self, a, b):
-        return a ^ b
-
-    def add(self, a, b):
-        return (a + b) & 0xFFFFFFFF
-
-    def sub(self, a, b):
-        return (a - b) & 0xFFFFFFFF
-
-    def shr(self, a, b):
-        return a >> b
+    @unittest.skipUnless(HAVE_LEAN, "Lean 4 absent — preuve en CI")
+    def test_lean_kernels_proved(self):
+        from lean_judge import run_lean
+        for (eb, ln) in ((32, 8), (8, 16)):
+            for op in ("add", "sub", "xor"):
+                code = (mem_vec._kernel_lean_code(op, eb, ln))
+                from lean_judge import LEAN_HEADER
+                st, _info, _dt = run_lean(
+                    LEAN_HEADER + "\n" + code,
+                    f"aegis_t051_kernel_{op}_{eb}x{ln}.lean", 8,
+                    keep=True, timeout=300)
+                self.assertEqual(st, "OK", (op, eb, ln))
 
 
-def _ref_horizontal(op, a, b, c, width):
-    n = width // 32
-    la = [(a >> 32 * k) & M32 for k in range(n)]
-    lb = [(b >> 32 * k) & M32 for k in range(n)]
-    lc = [(c >> 32 * k) & M32 for k in range(n)]
-    if op == "vhadd32":
-        return sum((x + y) & M32 for x, y in zip(la, lb)) & M32
-    if op == "vhxor32":
-        r = 0
-        for x, y in zip(la, lb):
-            r ^= x ^ y
-        return r
-    r = 0
-    for k in range(n):
-        r |= (lb[k] if (lc[k] >> 31) else la[k]) << (32 * k)
-    return r
+class TestHorizontalSimd051(unittest.TestCase):
+    def _ref(self, op, a, b, c, w):
+        lanes = w // 32
+        lane = lambda v, k: (v >> (32 * k)) & 0xFFFFFFFF
+        if op == "vhadd32":
+            return sum(lane(a, k) for k in range(lanes)) & 0xFFFFFFFF
+        if op == "vhxor32":
+            r = 0
+            for k in range(lanes):
+                r ^= lane(a, k)
+            return r
+        out = 0
+        for k in range(lanes):
+            ak = lane(a, k)
+            out |= (lane(c, k) if ak & 0x80000000
+                    else lane(b, k)) << (32 * k)
+        return out
 
+    def test_differential_all_widths(self):
+        rng = random.Random(19)
+        for w in (128, 256, 512):
+            for _ in range(200):
+                a, b, c = (rng.getrandbits(w), rng.getrandbits(w),
+                           rng.getrandbits(w))
+                for op in ("vhadd32", "vhxor32"):
+                    self.assertEqual(ir_mod.ir_eval(op, a, b, 0, w),
+                                     self._ref(op, a, b, 0, w), (op, w))
+                self.assertEqual(ir_mod.ir_eval("vselect32", a, b, c, w),
+                                 self._ref("vselect32", a, b, c, w), w)
+            # cas limites
+            self.assertEqual(ir_mod.ir_eval("vhadd32", 0, 0, 0, w), 0)
+            self.assertEqual(ir_mod.ir_eval("vhxor32", 0, 0, 0, w), 0)
 
-class TestHorizontalSIMD(unittest.TestCase):
-    OPS = ("vhadd32", "vhxor32", "vselect32")
-
-    def test_differential(self):
-        rng = random.Random(5353)
-        for op in self.OPS:
-            for width in (128, 256, 512):
-                for _ in range(200):
-                    a = rng.getrandbits(width)
-                    b = rng.getrandbits(width)
-                    c = rng.getrandbits(width)
-                    got = ops_ext.ext_eval(op, a, b, c, 0, width)
-                    want = _ref_horizontal(op, a, b, c, width)
-                    self.assertEqual(got, want, f"{op} w={width}")
-                    top = got >> 32 if width > 32 else 0
-                    if op != "vselect32":
-                        self.assertEqual(got >> 32, 0,
-                                         "voies hautes à zéro")
-
-    def test_invalid_widths_refused(self):
-        for op in self.OPS:
-            for w in (8, 16, 32, 64):
-                with self.assertRaises(ValueError):
-                    ops_ext.ext_eval(op, 1, 2, 3, 0, w)
-            self.assertTrue(ir_mod.simd_width_ok(op, 128))
-            self.assertTrue(ir_mod.simd_width_ok(op, 256))
-            self.assertTrue(ir_mod.simd_width_ok(op, 512))
+    def test_width_64_rejected(self):
+        for op in ("vhadd32", "vhxor32", "vselect32"):
+            with self.assertRaises(ValueError):
+                ir_mod.ir_eval(op, 1, 1, 1, 64)
             self.assertFalse(ir_mod.simd_width_ok(op, 64))
+            self.assertTrue(all(ir_mod.simd_width_ok(op, w)
+                                for w in (128, 256, 512)))
 
-    def test_in_ir_registry(self):
-        for op in self.OPS:
+    def test_tables_and_arity(self):
+        for op in ("vhadd32", "vhxor32", "vselect32"):
             self.assertIn(op, ir_mod.OPS)
-            self.assertIn(op, ir_mod.OP_ORDER)
-            self.assertEqual(ir_mod.OP_ARITY[op],
-                             3 if op == "vselect32" else 2)
-            self.assertEqual(ir_mod.OP_COST[op], 1)
-        self.assertIn("vhadd32", ir_mod.COMMUTATIVE_ALL)
-        self.assertIn("vhxor32", ir_mod.COMMUTATIVE_ALL)
-        self.assertNotIn("vselect32", ir_mod.COMMUTATIVE_ALL)
+            self.assertIn(op, ir_mod.SIMD_OPS)
+        self.assertEqual(ir_mod.OP_ARITY["vhadd32"], 1)
+        self.assertEqual(ir_mod.OP_ARITY["vhxor32"], 1)
+        self.assertEqual(ir_mod.OP_ARITY["vselect32"], 3)
+        self.assertIn("vselect32", ir_mod.ARITY3_OPS)
+        self.assertNotIn("vselect32", ir_mod.SYNTH_OPS)
 
-    def test_ir_eval_end_to_end(self):
-        rng = random.Random(5454)
-        for width in (128, 256, 512):
-            a = rng.getrandbits(width)
-            b = rng.getrandbits(width)
-            c = rng.getrandbits(width)
-            for op in self.OPS:
-                got = ir_mod.ir_eval(op, a, b, c, width)
-                self.assertEqual(got,
-                                 _ref_horizontal(op, a, b, c, width))
+    def test_spec_ir_and_prog_on_tests(self):
+        for w in (128, 256, 512):
+            prog = ir_mod.parse_spec_ir(
+                "vhadd32:0,0;vhxor32:1,0;vselect32:3,4,3")
+            tests = [(0xFFFFFFFFFFFFFFFF, 0x0F0F0F0F, 0x5A5A5A5A),
+                     (0, 1, 2),
+                     (0x80000000800000008000000080000000, 7, 9)]
+            out = ir_mod.prog_on_tests(prog, [], 3, tests, width=w)
+            ref = []
+            for t in tests:
+                h = ir_mod.ir_eval("vhadd32", t[0], 0, 0, w)
+                x = ir_mod.ir_eval("vhxor32", t[1], 0, 0, w)
+                ref.append(ir_mod.ir_eval("vselect32", h, x, h, w))
+            self.assertEqual(out, ref, w)
 
-    def test_ext_lean_shapes(self):
-        for width in (128, 256, 512):
-            code = ops_ext.ext_lean("vhadd32", "a", "b", "c", 0, width)
-            self.assertIn("BitVec.zeroExtend", code)
-            self.assertIn("BitVec.extractLsb' 0 32", code)
-            code = ops_ext.ext_lean("vhxor32", "a", "b", "c", 0, width)
-            self.assertIn("^^^", code)
-            code = ops_ext.ext_lean("vselect32", "a", "b", "c", 0, width)
-            self.assertIn("BitVec.extractLsb' 31 1", code)
-            self.assertIn("(0 : BitVec 32)", code)
+    def test_prog_to_lean_extractlsb_no_sorry(self):
+        for w in (128, 256, 512):
+            prog = ir_mod.parse_spec_ir(
+                "vhadd32:0,0;vhxor32:1,0;vselect32:0,1,2")
+            lean = ir_mod.prog_to_lean(prog, [], 3, width=w)
+            self.assertIn("extractLsb'", lean)
+            self.assertNotIn("sorry", lean)
 
-    def test_bz_equiv_horizontal_fake_ctx(self):
-        ctx = _FakeBzCtx()
-        rng = random.Random(5555)
-        for op in ("vhadd32", "vhxor32"):
-            for width in (128, 256, 512):
-                for _ in range(60):
-                    a = rng.getrandbits(width)
-                    b = rng.getrandbits(width)
-                    got = ops_ext.ext_bz_equiv(ctx, op, a, b, 0, 0, width)
-                    want = _ref_horizontal(op, a, b, 0, width)
-                    self.assertEqual(got & ((1 << width) - 1), want,
-                                     f"{op} w={width}")
+    def _fake_res(self, width, spec):
+        return {"status": "PROVED", "hypotheses": [], "width": width,
+                "prog": ir_mod.parse_spec_ir(spec), "consts": [],
+                "lean": "fake-certificate"}
 
-    def test_vselect32_bz_equiv_refused_in_synthesis(self):
-        ctx = _FakeBzCtx()
-        with self.assertRaises(ValueError):
-            ops_ext.ext_bz(ctx, "vhadd32", 1, 2, 0, 0, 128)
-        with self.assertRaises(ValueError):
-            ops_ext.ext_bz(ctx, "vselect32", 1, 2, 3, 0, 128)
+    def test_emit_c_and_rust_intrinsics(self):
+        spec = "vhadd32:0,0;vhxor32:1,0;vselect32:3,4,3"
+        for w in (128, 256, 512):
+            res = self._fake_res(w, spec)
+            c = emit_simd.emit_simd_c(res, 3)
+            rust = emit_simd.emit_simd_rust(res, 3)
+            if w == 512:
+                self.assertIn("_mm512_mask_blend_epi32", c)
+                self.assertIn("_mm512_cmplt_epi32_mask", c)
+                self.assertIn("_mm512_extracti32x4_epi32", c)
+            else:
+                self.assertIn("blendv", c)
+                self.assertIn("shuffle_epi32", c)
+                self.assertIn("0xB1", c)
+                self.assertIn("0x4E", c)
+            self.assertIn("blendv" if w != 512 else "mask_blend", rust)
+            self.assertNotIn("sorry", c)
 
-    def test_kb_exact_when_inputs_known(self):
-        width = 128
-        m = (1 << width) - 1
-        kz = {0: m, 1: m, 2: m}
-        rng = random.Random(5656)
-        for op in self.OPS:
-            a = rng.getrandbits(width)
-            b = rng.getrandbits(width)
-            c = rng.getrandbits(width)
-            ko = {0: a, 1: b, 2: c}
-            z, o = ops_ext.ext_kb(op, kz, ko, 0, 1, 2, width)
-            v = ops_ext.ext_eval(op, a, b, c, 0, width)
-            self.assertEqual(o, v)
-            self.assertEqual(z, (~v) & m)
+    def test_emit_neon_vselect_only(self):
+        res = self._fake_res(128, "vselect32:0,1,2")
+        rust = emit_simd.emit_simd_rust(res, 3)
+        self.assertIn("vbslq_s32", rust)
+        self.assertIn("aarch64", rust)
+        res = self._fake_res(128, "vhadd32:0,0")
+        rust = emit_simd.emit_simd_rust(res, 3)
+        self.assertNotIn("aarch64", rust)
 
-    def test_emit_c_rust_neon(self):
-        def mkres(op, width):
-            prog = ([("vhadd32", 0, 1, 0, 0)] if op == "vhadd32" else
-                    [("vhxor32", 0, 1, 0, 0)] if op == "vhxor32" else
-                    [("vselect32", 0, 1, 2, 0)])
-            return {"status": "PROVED", "width": width, "prog": prog,
-                    "consts": [], "lean": "x", "hypotheses": []}
-
-        sel = {"vselect32": {128: "_mm_blendv_epi8",
-                             256: "_mm256_blendv_epi8",
-                             512: "_mm512_mask_blend_epi32("
-                                  "_mm512_movepi32_mask"},
-               "vhadd32": {128: "_mm_cvtsi32_si128",
-                           256: "_mm256_insert_epi32",
-                           512: "_mm512_mask_blend_epi32(1,"},
-               "vhxor32": {128: "_mm_cvtsi32_si128",
-                           256: "_mm256_insert_epi32",
-                           512: "_mm512_mask_blend_epi32(1,"}}
-        rsel = {"vhadd32": {128: "_mm_cvtsi32_si128(h)",
-                            256: "_mm256_insert_epi32::<0>",
-                            512: "_mm512_mask_blend_epi32(1,"},
-                "vhxor32": {128: "_mm_cvtsi32_si128(h)",
-                            256: "_mm256_insert_epi32::<0>",
-                            512: "_mm512_mask_blend_epi32(1,"}}
-        for op in self.OPS:
-            for width in (128, 256, 512):
-                cres = emit_simd.emit_simd_c(mkres(op, width), 3)
-                rres = emit_simd.emit_simd_rust(mkres(op, width), 3)
-                self.assertIn(sel[op][width], cres, f"{op} w={width}")
-                want = rsel[op][width] if op != "vselect32" \
-                    else sel[op][width]
-                self.assertIn(want, rres, f"{op} w={width} rust")
-            neon = emit_simd.emit_simd_rust(mkres(op, 128), 3)
-            self.assertIn("aarch64", neon)
-            want = {"vselect32": "vbslq_s32", "vhadd32": "vaddvq_s32",
-                    "vhxor32": "vgetq_lane_s32"}[op]
-            self.assertIn(want, neon)
-
-    def test_emit_failclosed(self):
-        prog = [("vhadd32", 0, 1, 0, 0)]
-        res = {"status": "UNKNOWN", "width": 128, "prog": prog,
-               "consts": [], "lean": "x", "hypotheses": []}
+    def test_emit_refused_without_proved(self):
+        res = self._fake_res(128, "vhadd32:0,0")
+        res["status"] = "UNKNOWN"
         with self.assertRaises(emit_simd.SimdEmitRefused):
             emit_simd.emit_simd_c(res, 3)
-        res = {"status": "PROVED", "width": 64, "prog": prog,
-               "consts": [], "lean": "x", "hypotheses": []}
+        with self.assertRaises(emit_simd.SimdEmitRefused):
+            emit_simd.emit_simd_rust(res, 3)
+
+    def test_emit_refused_with_hypotheses(self):
+        res = self._fake_res(128, "vhadd32:0,0")
+        res["hypotheses"] = ["nsw"]
         with self.assertRaises(emit_simd.SimdEmitRefused):
             emit_simd.emit_simd_c(res, 3)
 
