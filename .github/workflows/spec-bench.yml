@@ -69,7 +69,7 @@ jobs:
       - name: Génération des .ll (clang -O0 puis opt -passes=mem2reg)
         run: |
           set -e
-          mkdir -p spec_out/ll
+          mkdir -p spec_out/ll spec_out/ll_raw
           shopt -s nullglob
           files=("${{ inputs.corpus_dir }}"/*.c)
           if [ ${#files[@]} -eq 0 ]; then
@@ -78,9 +78,9 @@ jobs:
           for c in "${files[@]}"; do
             base=$(basename "$c" .c)
             clang -S -emit-llvm -O0 -Xclang -disable-O0-optnone \
-              -o "spec_out/ll/${base}.raw.ll" "$c"
+              -o "spec_out/ll_raw/${base}.raw.ll" "$c"
             opt -passes=mem2reg -S \
-              -o "spec_out/ll/${base}.ll" "spec_out/ll/${base}.raw.ll"
+              -o "spec_out/ll/${base}.ll" "spec_out/ll_raw/${base}.raw.ll"
             n=$(grep -c "alloca" "spec_out/ll/${base}.ll" || true)
             echo "$base : allocas restants = $n"
           done
@@ -114,5 +114,7 @@ jobs:
         if: always()
         with:
           name: spec-ll-corpus
-          path: spec_out/ll/
+          path: |
+            spec_out/ll/
+            spec_out/ll_raw/
           if-no-files-found: ignore
