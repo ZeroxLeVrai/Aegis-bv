@@ -1344,6 +1344,47 @@ def _ll_supported(line):
                 or _LL_FREEZE_RE.match(line))
 
 
+_LL_BIN_TYPE_RE = re.compile(
+    r"^\s*%[\w.]+\s*=\s*(?:add|sub|mul|xor|and|or|shl|lshr|ashr|udiv|urem)\s+"
+    r"(?:(?:nuw|nsw|exact|disjoint)\s+)*(i\d+)\s")
+_LL_ICMP_TYPE_RE = re.compile(
+    r"^\s*%[\w.]+\s*=\s*icmp\s+\w+\s+(i\d+)\s")
+_LL_SELECT_VALS_RE = re.compile(
+    r"^\s*%[\w.]+\s*=\s*select\s+i1\s+%[\w.]+\s*,\s*(i\d+)\s+"
+    r"(?:%[\w.]+|-?\d+)\s*,\s*(i\d+)\s+(?:%[\w.]+|-?\d+)\s*$")
+
+
+def ll_narrow_types(line):
+    """Types scalaires iN des opérandes de valeur d'une instruction
+    bin/icmp/select — [] si non applicable (ret, conv, gep, br...)."""
+    m = _LL_BIN_TYPE_RE.match(line)
+    if m:
+        return [m.group(1)]
+    m = _LL_ICMP_TYPE_RE.match(line)
+    if m:
+        return [m.group(1)]
+    m = _LL_SELECT_VALS_RE.match(line)
+    if m:
+        return [m.group(1), m.group(2)]
+    return []
+
+
+def ll_narrow_reason(text):
+    """Raison de refus fail-closed si le corps contient une opération
+    scalaire iN ≠ i64 : l'IR interne est 64 bits et seules les
+    conversions scalaires sont masquées (0.4.1) — une opération
+    arithmétique/logique iN serait prouvée sur un programme DIFFÉRENT du
+    programme LLVM source (ex. `mul i32` abaissé en mul 64 bits sans
+    masque). None si tout est i64 ou sans opération scalaire."""
+    for ln in text.splitlines():
+        ln = ln.split(";")[0].strip()
+        for t in ll_narrow_types(ln):
+            if t != "i64":
+                return (f"{t} : opération scalaire non modélisée fidèlement "
+                        "(seul i64 l'est) — refus fail-closed")
+    return None
+
+
 def _ll_line_uses(line):
     """Noms SSA utilisés (opérandes) — hors destination."""
     rhs = line.split("=", 1)[1] if "=" in line else line
@@ -1377,6 +1418,17 @@ def scan_ll_blocks(text):
             lines, defs = seg, seg_defs
             seg, seg_defs = [], {}
             if not lines:
+                return
+            narrow = None
+            for ln, _s, _e in lines:
+                for t in ll_narrow_types(ln.split(";")[0].strip()):
+                    if t != "i64":
+                        narrow = ll_narrow_reason(ln)
+                        break
+                if narrow:
+                    break
+            if narrow:
+                skipped.append({"func": fname, "reason": narrow})
                 return
             target = None
             if ret_name and ret_name in defs:

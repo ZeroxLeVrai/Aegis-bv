@@ -40,7 +40,7 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-REASON_ORDER = ("boucle", "mémoire", "appel", "frontend")
+REASON_ORDER = ("boucle", "mémoire", "appel", "largeur", "frontend")
 
 
 def _line_of(text, offset):
@@ -73,6 +73,9 @@ def classify_function(body):
         return "boucle"
     if re.search(r"\b(load|store|alloca|atomicrmw|cmpxchg)\b", low):
         return "mémoire"
+    from frontend import ll_narrow_reason
+    if ll_narrow_reason(low):
+        return "largeur"
     return None
 
 
@@ -146,6 +149,8 @@ _TRACKER_SCOPE = {
     "mémoire": "load/store/alloca non modélisés — modélisation mémoire "
                "non planifiée",
     "appel": "analyse inter-procédurale non planifiée",
+    "largeur": "opérations scalaires iN ≠ 64 bits non fidèles — masquage "
+               "à implémenter (seules les conversions le sont, 0.4.1)",
     "frontend": "aucun bloc pur extrait — instructions non supportées "
                 "ou fonction sans valeur entière",
 }
