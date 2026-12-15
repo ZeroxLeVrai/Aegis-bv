@@ -382,6 +382,16 @@ _LL_MAP = {"add": "add", "sub": "sub", "mul": "mul", "xor": "xor",
            "and": "and", "or": "or", "shl": "shl", "lshr": "lshr",
            "ashr": "ashr", "udiv": "udiv", "urem": "urem"}
 _LL_ICMP_MAP = {"eq": "icmpeq", "ult": "icmpult", "slt": "icmpslt"}
+# 0.5.4 — décomposition des 10 prédicats icmp LLVM sur les 3 opérations IR.
+# ("eq"/"ult"/"slt"/"ult_r"/"slt_r", inverser_le_résultat) : _r = opérandes
+# permutés ; inverser = xor 1 (le résultat icmp est exactement 0/1).
+_LL_ICMP_DECOMP = {
+    "eq": ("eq", False), "ne": ("eq", True),
+    "ult": ("ult", False), "uge": ("ult", True),
+    "ugt": ("ult_r", False), "ule": ("ult_r", True),
+    "slt": ("slt", False), "sge": ("slt", True),
+    "sgt": ("slt_r", False), "sle": ("slt_r", True),
+}
 
 _LL_SCALAR_TYPES = ("i8", "i16", "i32", "i64", "i128")
 _LL_VECTOR_RE = r"<(?:4|8|16|32|64)\s+x\s+i(?:8|16|32|64)>"
@@ -1171,7 +1181,27 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             _, _, pred, s1, c1, s2, c2 = entry
             r1 = reg_or_const(s1, c1)
             r2 = reg_or_const(s2, c2)
-            prog.append((_LL_ICMP_MAP[pred], r1, r2, 0, 0))
+            # 0.5.4 — TOUS les prédicats icmp LLVM sont abaissés sur les
+            # trois opérations IR (icmpeq/icmpult/icmpslt) : permutation
+            # des opérandes pour les prédicats inversés, xor 1 pour les
+            # négations (le résultat icmp est exactement 0/1). Aucun
+            # oracle modifié ; le coût IR supérieur est rattrapable par
+            # l'egraph. Avant : KeyError sur ne/ugt/sgt/… (code réel
+            # `if (x != y)` rejeté).
+            base, inv = _LL_ICMP_DECOMP[pred]
+            if base == "eq":
+                prog.append(("icmpeq", r1, r2, 0, 0))
+            elif base == "ult":
+                prog.append(("icmpult", r1, r2, 0, 0))
+            elif base == "ult_r":
+                prog.append(("icmpult", r2, r1, 0, 0))
+            elif base == "slt":
+                prog.append(("icmpslt", r1, r2, 0, 0))
+            else:  # slt_r
+                prog.append(("icmpslt", r2, r1, 0, 0))
+            if inv:
+                r_last = n_inputs + len(consts) + len(prog) - 1
+                prog.append(("xor", r_last, const_reg(1), 0, 0))
         elif kind == "conv":
             _, _, op, s1, _c, src_w = entry
             r1 = regs[s1]

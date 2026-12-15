@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.3`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.4`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.3 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.4 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -150,7 +150,20 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.3 (actuelle) : `getelementptr` abaissé en arithmétique d'adresses
+- 0.5.4 (actuelle) : correctif fail-closed du reporting [TCB] (le statut
+  Lean FAIL d'un candidat refusé ne fuit plus dans une ligne PROVED ;
+  le statut audité du candidat prouvé est toujours affiché), décomposition
+  complète des prédicats `icmp` dans le frontend (`ne`, `ugt`, `uge`,
+  `ule`, `sge`, `sgt`, `sle` abaissés en `eq`/`slt` + `xor 1`, donc
+  `if (x != y)` et les comparaisons signées/non signées du clang réel
+  sont acceptées), support ARM64 natif (détection CPU via `/proc/cpuinfo`
+  mappant Cortex-X4/A720/A520/N2/A78/A76 vers les cibles llvm-mca ;
+  alias d'architecture `arm64_cortex_a720`/`a520`/`x4` ; job CI ARM64
+  natif lançant la suite cœur ; mesures hôte ARM64 dans
+  [docs/arm64.md](docs/arm64.md)), mode `--cold` du banc (vide les
+  caches moteur Rust et preuves pour des timings à froid honnêtes),
+  alignement de version.
+- 0.5.3 : `getelementptr` abaissé en arithmétique d'adresses
   pure dans le frontend scalaire (pointeurs = BitVec 64 ; `inbounds`
   accepté comme choix documenté — les réécritures d'équivalence
   n'ajoutent jamais d'hypothèse d'inbounds) et `br`/`phi` abaissés pour

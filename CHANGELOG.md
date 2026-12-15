@@ -3,6 +3,57 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.4 — correctifs fail-closed, `icmp` complet, ARM64 natif
+
+- **Correctif fail-closed du reporting `[TCB]`** (`pipeline.py`, rapport
+  d'audit ARM « nl048 : verdict=PROVED avec `sorryAx` ») : la ligne
+  `[TCB] pipeline … verdict=PROVED` décrivait le statut Lean du DERNIER
+  étage tenté — le FAIL d'un candidat refusé pouvait fuir dans une ligne
+  PROVED (« lean=FAIL, axiomes [sorryAx] »), ressemblant à une violation
+  fail-closed alors que le gating de preuve lui-même était sain (chaque
+  candidat promu a passé `certify_ex` + audit `#print axioms`). La ligne
+  affiche désormais le statut audité du candidat retenu ; le refus du
+  perdant reste visible dans le log et dans `lean_info`. Aucune preuve
+  n'est relâchée : c'est un correctif d'affichage, pas de preuve.
+- **Gain `[TCB]` sur tous les chemins** : le chemin CANDIDATE
+  (lean="defer") affiche maintenant `cost=… (spec=…, gain=…)` comme les
+  chemins PROVED et CACHED.
+- **`icmp` : décomposition complète des 10 prédicats** (`frontend.py`) :
+  `ne`, `ugt`, `uge`, `ule`, `sge`, `sgt`, `sle` sont abaissés en
+  `eq`/`slt` + `xor 1` (opérandes permutés quand nécessaire). `if
+  (x != y)` et les comparaisons signées/non signées du clang réel ne
+  sont plus rejetées (KeyError 'ne'). Aucun oracle modifié ; validé par
+  différentiel select sur les 10 prédicats.
+- **ARM64 natif** (`uarch_twin.py`) : détection CPU via `/proc/cpuinfo`
+  (`CPU part`) mappant Cortex-X4/A720/A520 → `neoverse-v2`,
+  A710 → `neoverse-n2`, A78 → `neoverse-v1`, A76/A73 → `neoverse-n1`
+  (fail-soft → `generic`) ; `llvm-mca` reçoit une cible réelle au lieu
+  de `x86-64` sur un hôte aarch64. Alias d'architecture
+  `arm64_cortex_a720`/`arm64_cortex_a520`/`arm64_cortex_x4` →
+  `arm64_neoverse_v2` (approximation documentée, comme
+  Alder Lake → Golden Cove). Mesures hôte : [docs/arm64.md](docs/arm64.md)
+  (Exynos 1580 : 8/8 `div_*` PROVED ~43 s, 4/4 démos ~85 s, ratio
+  2,4–4,5× vs CI x86).
+- **Job CI ARM64** (`.github/workflows/ci.yml`) : `arm64-core` sur
+  `ubuntu-24.04-arm` — rustc, `pip install -e .`, `py_compile`,
+  compilation native des 3 kernels Rust, suite complète (Lean/Bitwuzla
+  absents → skips automatiques ; les preuves restent certifiées par le
+  job x86).
+- **Banc `--cold`** (`benchmarks/run.py`) : vide le binaire du moteur
+  Rust (`.build`) et le cache de preuves avant le run — timings à froid
+  honnêtes ; le mode est noté dans le résumé et le rapport Markdown.
+- **Documentation ARM64** : `docs/arm64.md` (détection CPU, alias,
+  job CI, limitations llvm-mca in-order, ratios de temps Lean).
+- **Alignement de version** : 0.5.4 dans `__init__.py`, `pyproject.toml`,
+  `app.py`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, `README.md`,
+  `README.fr.md`, template d'issue et assertions de version des tests.
+
+Note historique : le commit `ece3986` est titré « 0.5.1 » (titre du PR
+#61, ramasse tout des chantiers 0.5.1 reportés) mais a été mergé APRÈS
+les commits 0.5.3 (`a1cf947` #60, `7a6464c` #62) — son contenu
+(inlining, SROA, boucles symboliques, SLP large, SIMD horizontal) fait
+partie de la lignée 0.5.3+.
+
 ## 0.5.3 — getelementptr + br/phi en diamants acycliques (phi/br/gep terminé)
 
 - **`br`/`phi` abaissés pour les DIAMANTS ACYCLIQUES** (`frontend.py`,

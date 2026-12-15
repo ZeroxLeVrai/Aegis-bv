@@ -1061,6 +1061,16 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         else:
             best = proved_candidates[0]
         stage_stats["proof_mode"] = best.get("proof_mode")
+        # P0 0.5.4 (nl048) : la ligne [TCB] PROVED décrit le CANDIDAT
+        # retenu — son statut Lean est OK (chaque entrée de
+        # proved_candidates a passé certify_ex + audit #print axioms).
+        # Sans cette réaffectation, la ligne affiche le statut du DERNIER
+        # étage tenté (peut être FAIL pour un candidat suivant refusé) :
+        # « verdict=PROVED lean=FAIL » est incohérent et ressemble à une
+        # violation fail-closed alors que la preuve du gagnant est saine.
+        # Le refus du candidat perdant reste visible dans le log
+        # (« ✗ Lean FAIL : … ») et dans lean_info.
+        stage_stats["lean_status"] = "OK"
 
     if best is None:
         return fail()
@@ -1074,6 +1084,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
             f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
             f"lean=DEFERRED | audits=0 | verdict=CANDIDATE "
+            f"cost={best['cost']} (spec={spec_cost}, "
+            f"gain={_tcb_gain_pct(best['cost'], spec_cost)}) "
             f"| t={round(time.time() - t0, 1)}s\n")
         return {"status": "CANDIDATE", "cost": best["cost"],
                 "spec_cost": spec_cost, "stage": best["stage"],

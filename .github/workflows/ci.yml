@@ -116,3 +116,42 @@ jobs:
           name: v19-bench-results
           path: bench.json
           if-no-files-found: ignore
+
+  # 0.5.4 — runner ARM64 public (gratuit) : la suite tournait JAMAIS sur
+  # ARM → les bugs spécifiques aarch64 (compilation Rust inline, timings,
+  # résolution cpu llvm-mca) ne pouvaient pas être attrapés en CI.
+  # Périmètre réduit : le noyau sans Lean/Bitwuzla (déjà couvert côté x86
+  # pour les oracles) + compilation des kernels Rust natifs ARM.
+  arm64-core:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Rustc présent ? (sinon installation minimale)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustc --version
+      - name: Installation du package (pip install -e .)
+        run: pip install -e .
+      - name: Vérification syntaxe Python
+        run: python -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
+      - name: Compilation des kernels Rust (aegis_bv/*.rs, natif ARM64)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p /tmp/aegis_rs
+          for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
+                   aegis_bv/uarch_twin_kernel.rs; do
+            rustc --edition 2021 --crate-type lib --emit=metadata \
+              -o /tmp/aegis_rs/$(basename "$f" .rs).rmeta "$f"
+            echo "OK $f"
+          done
+      - name: Suite de tests (noyau sans Lean/Bitwuzla, skips automatiques)
+        run: python -m unittest discover -s tests -v
+

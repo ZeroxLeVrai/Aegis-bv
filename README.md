@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.3`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.4`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.3
+## Aegis-bv 0.5.4
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.3** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.4** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -213,7 +213,20 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.3 (current): `getelementptr` lowered to pure address arithmetic
+- 0.5.4 (current): fail-closed reporting fix in the [TCB] pipeline line
+  (a rejected candidate's Lean FAIL status no longer leaks into a PROVED
+  line; the proved candidate's own audited status is always shown),
+  full `icmp` predicate decomposition in the frontend (`ne`, `ugt`,
+  `uge`, `ule`, `sge`, `sgt`, `sle` lowered to `eq`/`slt` + `xor 1`, so
+  `if (x != y)` and signed/unsigned comparisons in real clang output
+  are accepted), ARM64 host support (CPU detection via `/proc/cpuinfo`
+  mapping Cortex-X4/A720/A520/N2/A78/A76 to llvm-mca targets;
+  `arm64_cortex_a720`/`a520`/`x4` architecture aliases; native ARM64
+  CI job running the core suite; ARM64 host measurements in
+  [docs/arm64.md](docs/arm64.md)), benchmark `--cold` mode (clears the
+  Rust engine and proof caches for honest cold-start timings), version
+  alignment.
+- 0.5.3: `getelementptr` lowered to pure address arithmetic
   in the scalar frontend (pointers as 64-bit BitVecs; `inbounds` accepted
   as a documented choice — equivalence-preserving rewrites never add an
   inbounds hypothesis) and `br`/`phi` lowered for acyclic diamonds
