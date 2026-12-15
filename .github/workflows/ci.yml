@@ -84,8 +84,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           mkdir -p /tmp/aegis_rs
           for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
-                   aegis_bv/uarch_twin_kernel.rs aegis_bv/engine_word.rs \
-                   aegis_bv/kb_ext.rs; do
+                   aegis_bv/uarch_twin_kernel.rs; do
             rustc --edition 2021 --crate-type lib --emit=metadata \
               -o /tmp/aegis_rs/$(basename "$f" .rs).rmeta "$f"
             echo "OK $f"

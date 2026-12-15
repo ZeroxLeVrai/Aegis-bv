@@ -68,9 +68,10 @@ Historique des versions. La version courante est documentée dans
   `{hlt, hdm}`, forme validée par sonde CI). Aucun axiome ajouté, aucun
   `sorry` — `#print axioms` inchangé (liste blanche stricte) ;
   `linter.unusedSimpArgs false` dans le préambule Lean (bruit de linter
-  uniquement, ne masque aucune erreur) ; compilation CI de TOUS les
-  kernels Rust (`engine_word.rs`, `kb_ext.rs` ajoutés à la boucle
-  `rustc`).
+  uniquement, ne masque aucune erreur). Les fragments Rust `kb_ext.rs` et
+  `engine_word.rs` sont `include!`-és dans `engine.rs` — leur vérification
+  est déjà couverte par la compilation de `engine.rs` (audit P1 : fausse
+  hypothèse d'un défaut).
 
 ## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 
