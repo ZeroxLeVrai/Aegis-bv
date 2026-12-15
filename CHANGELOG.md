@@ -33,6 +33,15 @@ Historique des versions. La version courante est documentée dans
 - **Version** alignée en `0.5.2` (paquet, pyproject, app, READMEs,
   CONTRIBUTING, ARCHITECTURE, template d'issue).
 
+- **Correctif démo certifiée** (`colab_setup.run_demo`) : les statuts
+  `CACHED_EXHAUSTIVE` (rejeu du cache exhaustif) sont comptés comme succès
+  comme `PROVED`/`CACHED` — la démo mode 4 affichait « 0/4 » malgré 4
+  livrables valides ; tests de régression (`tests/test_menu.py`).
+- **Journal de tests consolidé** : `test_044..049_roadmap.py` +
+  `test_050_release.py` fusionnés en `tests/test_roadmap.py` (214 tests,
+  classes et fixtures inchangées, zéro collision de valeurs — vérifié) ;
+  le checklist de sortie courante reste dans `test_051_release.py`.
+
 ## 0.5.1 — inlining inter-procédural, SROA pile, boucles symboliques, SIMD nouvelle génération
 
 - **Inlining sélectif des fonctions pures** (`ll_ast.inline_pure_callees`) :

@@ -83,5 +83,49 @@ class TestMenuTextHonesty(unittest.TestCase):
         self.assertNotIn("recherche exhaustive", src)
 
 
+class TestRunDemoCacheStatuses(unittest.TestCase):
+    """run_demo doit compter comme succès TOUS les statuts livrables
+    (PROVED, CACHED, CACHED_EXHAUSTIVE) — bug 0.5.2 : une démo rejouée
+    depuis le cache était comptée 0/4."""
+
+    def _run(self, status, code=0):
+        import colab_setup
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            old = os.getcwd()
+            os.chdir(td)
+            try:
+                with open("demo.json", "w", encoding="utf-8") as f:
+                    json.dump({"result": {"status": status}}, f)
+                def fake_cli(args):
+                    with open("demo.json", "w", encoding="utf-8") as f:
+                        json.dump({"result": {"status": status}}, f)
+                    return code
+                cli_mod = mock.MagicMock()
+                cli_mod.main = fake_cli
+                with mock.patch.dict(sys.modules, {"cli": cli_mod}):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        ok = colab_setup.run_demo("demo", ["--expr", "x"])
+                return ok, buf.getvalue()
+            finally:
+                os.chdir(old)
+
+    def test_cached_exhaustive_counts_as_success(self):
+        ok, out = self._run("CACHED_EXHAUSTIVE")
+        self.assertTrue(ok)
+        self.assertIn("CACHED_EXHAUSTIVE", out)
+
+    def test_cached_and_proved_count_as_success(self):
+        self.assertTrue(self._run("PROVED")[0])
+        self.assertTrue(self._run("CACHED")[0])
+
+    def test_failure_not_counted(self):
+        self.assertFalse(self._run("FAILED")[0])
+        self.assertFalse(self._run("CACHED_EXHAUSTIVE", code=1)[0])
+        self.assertFalse(self._run("CANDIDATE")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
