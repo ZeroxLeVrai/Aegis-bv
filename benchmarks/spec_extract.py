@@ -141,6 +141,60 @@ def summarize(funcs):
                 {f["reason"] for f in rejected})}
 
 
+_TRACKER_SCOPE = {
+    "boucle": "hors subset acyclique — analyse de boucle non planifiée",
+    "mémoire": "load/store/alloca non modélisés — modélisation mémoire "
+               "non planifiée",
+    "appel": "analyse inter-procédurale non planifiée",
+    "frontend": "aucun bloc pur extrait — instructions non supportées "
+                "ou fonction sans valeur entière",
+}
+
+
+def tracker(funcs):
+    """Dette fonctionnelle : chaque refus devient une entrée suivie,
+    agrégée par raison — rejets de classification (boucle, mémoire,
+    appel) ET fonctions candidates dont aucun bloc n'est pur (frontend).
+    Rien n'est masqué : c'est la colonne « à débloquer » de la roadmap.
+    Retourne {raison: {count, functions, skip_reasons}}."""
+    out = {}
+    for f in funcs:
+        r = f["reason"]
+        if r is None and f["blocks"]:
+            continue
+        if r is None:
+            r = "frontend"
+        reasons = {s.get("reason") for s in f.get("skips", [])
+                   if s.get("reason")}
+        e = out.setdefault(r, {"count": 0, "functions": [],
+                               "skip_reasons": []})
+        e["count"] += 1
+        e["functions"].append(f["name"])
+        for x in sorted(reasons):
+            if x not in e["skip_reasons"]:
+                e["skip_reasons"].append(x)
+    return out
+
+
+def tracker_md(funcs):
+    t = tracker(funcs)
+    if not t:
+        return []
+    lines = ["", "## Traqueur de refus — dette fonctionnelle", "",
+             "Chaque refus est une entrée suivie : raison, fonctions",
+             "concernées, ce qui la débloquerait. La dette est explicite,",
+             "jamais masquée.", "",
+             "| raison | nb | fonctions | cause détaillée | déblocage |",
+             "|---|---|---|---|---|"]
+    for r in sorted(t, key=lambda x: (-t[x]["count"], x)):
+        e = t[r]
+        fns = ", ".join(f"`{n}`" for n in e["functions"])
+        cause = "; ".join(e["skip_reasons"]) or "—"
+        scope = _TRACKER_SCOPE.get(r, "—")
+        lines.append(f"| {r} | {e['count']} | {fns} | {cause} | {scope} |")
+    return lines
+
+
 def report_md(funcs, meta):
     s = summarize(funcs)
     lines = ["# Subset acyclique SPEC — rapport d'extraction",
@@ -170,6 +224,7 @@ def report_md(funcs, meta):
             f"| `{f['name']}` | {f['file']}:{f['line']} "
             f"| {f['reason'] or '—'} | {len(f['blocks'])} "
             f"| {len(proven)} | {'; '.join(costs) or '—'} |")
+    lines += tracker_md(funcs)
     lines.append("")
     return "\n".join(lines)
 
@@ -234,7 +289,7 @@ def main(argv=None):
 
     out = {"meta": {"source": src, "prove": bool(args.prove),
                     "profile": args.profile},
-           "summary": s, "functions": funcs}
+           "summary": s, "tracker": tracker(funcs), "functions": funcs}
     if args.json:
         d = os.path.dirname(os.path.abspath(args.json)) or "."
         os.makedirs(d, exist_ok=True)
