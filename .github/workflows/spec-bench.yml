@@ -1,0 +1,118 @@
+name: Aegis-bv SPEC bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      corpus_dir:
+        description: "Répertoire du corpus .c (compilé clang -O0 puis mem2reg)"
+        required: false
+        default: "benchmarks/spec_corpus"
+      prove:
+        description: "Lancer le pipeline complet (oracles + Lean) ?"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aegis-spec-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spec-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache elan / Lean 4.28.0
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean4-v4.28.0-${{ runner.os }}
+      - name: Cache rustup / cargo (minimal)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo
+          key: rustup-minimal-${{ runner.os }}
+      - name: Rustc présent ? (sinon installation minimale)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustc --version
+      - name: Installation Bitwuzla (QF_BV, version épinglée)
+        run: pip install bitwuzla==0.11.1
+      - name: Installation Lean 4.28.0 (elan, sautée si cache hit)
+        run: |
+          if ! "$HOME/.elan/bin/lean" --version 2>/dev/null | grep -q "4.28.0"; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+      - name: clang + llvm (opt, nouveau pass manager)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang llvm
+          clang --version | head -1
+          opt --version
+      - name: Installation du package (pip install -e .)
+        run: pip install -e .
+      - name: Génération des .ll (clang -O0 puis opt -passes=mem2reg)
+        run: |
+          set -e
+          mkdir -p spec_out/ll
+          shopt -s nullglob
+          files=("${{ inputs.corpus_dir }}"/*.c)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Aucun .c dans ${{ inputs.corpus_dir }} — rien à extraire"; exit 1
+          fi
+          for c in "${files[@]}"; do
+            base=$(basename "$c" .c)
+            clang -S -emit-llvm -O0 -Xclang -disable-O0-optnone \
+              -o "spec_out/ll/${base}.raw.ll" "$c"
+            opt -passes=mem2reg -S \
+              -o "spec_out/ll/${base}.ll" "spec_out/ll/${base}.raw.ll"
+            n=$(grep -c "alloca" "spec_out/ll/${base}.ll" || true)
+            echo "$base : allocas restants = $n"
+          done
+      - name: Extraction SPEC (classification fail-closed + preuve)
+        run: |
+          set -e
+          export PATH="$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
+          PROVE=""
+          if [ "${{ inputs.prove }}" = "true" ]; then PROVE="--prove"; fi
+          python3 benchmarks/spec_extract.py spec_out/ll $PROVE \
+            --json spec_out/spec_acyclic.json \
+            --md spec_out/spec_acyclic.md 2>&1 | tee spec_out/spec_extract.log
+      - name: Rapport dans le résumé du run
+        if: always()
+        run: |
+          if [ -f spec_out/spec_acyclic.md ]; then
+            cat spec_out/spec_acyclic.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Publication du rapport
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spec-acyclic-report
+          path: |
+            spec_out/spec_acyclic.md
+            spec_out/spec_acyclic.json
+            spec_out/spec_extract.log
+          if-no-files-found: ignore
+      - name: Publication des .ll générés
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spec-ll-corpus
+          path: spec_out/ll/
+          if-no-files-found: ignore
