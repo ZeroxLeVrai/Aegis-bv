@@ -395,23 +395,44 @@ _LL_INST_RE = re.compile(
 _LL_ICMP_RE = re.compile(
     r"^%([\w.]+)\s*=\s*icmp\s+(eq|ult|slt|ne|uge|ugt|ule|sge|sgt|sle)\s+"
     r"(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*,\s*(?:%([\w.]+)|(-?\d+))$")
 _LL_SELECT_RE = re.compile(
     r"^%([\w.]+)\s*=\s*select\s+i1\s+%([\w.]+)\s*,\s*(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*,\s*(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))$")
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))$")
 _LL_CONV_RE = re.compile(
-    r"^%([\w.]+)\s*=\s*(zext|sext|trunc|bitcast)\s+"
+    r"^%([\w.]+)\s*=\s*(zext|sext|trunc|bitcast|ptrtoint|inttoptr)\s+"
     r"(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:%([\w.]+)|(-?\d+))"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:%([\w.]+)|(-?\d+))"
     r"\s*to\s+(?:"
-    + _LL_VALUE_TYPE_RE + r")$")
+    + _LL_VALUE_TYPE_RE + r"|ptr)$")
+_LL_GEP_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*getelementptr\s+"
+    r"((?:(?:inbounds|inrange|nuw)\s+)*)(.+)$")
 _LL_CONV_TYPE_RE = re.compile(
     r"=\s*(zext|sext|trunc|bitcast)\s+"
     r"(i(?:8|16|32|64|128)|<[^>]+>)\s+(?:%[\w.]+|-?\d+)"
     r"\s*to\s+(i(?:8|16|32|64|128)|<[^>]+>)")
+
+
+def _ll_ty_size(ty):
+    """Taille en OCTETS d'un type LLVM simple (scalaire, vecteur, tableau),
+    ou None si indéterminable sans data-layout (struct, i1, type nommé,
+    flottant). Les structs sont refusés : le padding dépend du layout
+    cible — jamais approximé."""
+    if ty.kind == "int":
+        return ty.size // 8 if ty.size >= 8 and ty.size % 8 == 0 else None
+    if ty.kind == "vec":
+        if ty.inner is None or ty.inner.kind != "int":
+            return None
+        bits = ty.inner.size * ty.size
+        return bits // 8 if bits >= 8 and bits % 8 == 0 else None
+    if ty.kind == "array":
+        inner = _ll_ty_size(ty.inner)
+        return None if inner is None else inner * ty.size
+    return None
 
 
 def _ll_conv_types(line):
@@ -442,12 +463,12 @@ _LL_DEFINE_RE = re.compile(
     r"\(([^)]*)\)[^{}]*\{")
 _LL_PARAM_RE = re.compile(
     r"^(?:noundef\s+)?(?:range\([^)]*\)\s*)?(?:"
-    + _LL_VALUE_TYPE_RE + r")\s+(?:noundef\s+)?(?:align\s+\d+\s+)?"
+    + _LL_VALUE_TYPE_RE + r"|ptr)\s+(?:noundef\s+)?(?:align\s+\d+\s+)?"
     r"%([\w.]+)$")
 _LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
-                 "getelementptr", "load ", "store ", "alloca")
+                 "load ", "store ", "alloca")
 
 
 def _ll_close_brace(text, open_brace):
@@ -460,9 +481,16 @@ def _ll_close_brace(text, open_brace):
 
 def parse_ll(text):
     """UNE fonction, SSA linéaire mono-bloc → (prog, consts, n_inputs).
-    icmp (i1 typé) et select acceptés. Deux passes : TOUTES les constantes
-    (y compris les quantités de shift — correctif V17) collectées AVANT toute
-    allocation. Slicing arrière depuis `ret i64`."""
+    icmp (i1 typé) et select acceptés. 0.5.3 : getelementptr accepté comme
+    ARITHMÉTIQUE D'ADRESSES PURE (base + Σ idx_k·sizeof(ty_k) sur BitVec 64,
+    scalaires/vecteurs/tableaux) ; `inbounds` est accepté comme choix
+    documenté — le pipeline ne produit que des réécritures d'équivalence,
+    la précondition du programme original est préservée et aucune hypothèse
+    d'inbounds n'est ajoutée par Aegis. Les accès mémoire (load/store),
+    struct (padding dépendant du data-layout), indices non-i64 et ret d'un
+    pointeur restent REFUSÉS (fail-closed). Deux passes : TOUTES les
+    constantes (y compris les quantités de shift — correctif V17) collectées
+    AVANT toute allocation. Slicing arrière depuis `ret i64`."""
     import os as _osf
     if _osf.environ.get("AEGIS_LLVM_FLAGS") == "1":
         # V21.3 chantier 12 : diamants + nsw/nuw/exact retires AVANT le garde
@@ -506,8 +534,12 @@ def parse_ll(text):
         if not mp:
             raise ValueError(f"paramètre LLVM non supporté : {p!r}")
         names[mp.group(1)] = n_inputs
-        type_match = re.match(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
-        types[mp.group(1)] = type_match.group(1) if type_match else "i64"
+        if re.match(r"^(?:noundef\s+|align\s+\d+\s+|range\([^)]*\)\s+)*ptr\b",
+                    p):
+            types[mp.group(1)] = "ptr"
+        else:
+            type_match = re.match(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
+            types[mp.group(1)] = type_match.group(1) if type_match else "i64"
         n_inputs += 1
     if n_inputs > 6:
         raise ValueError("plus de six paramètres LLVM non supporté")
@@ -526,14 +558,15 @@ def parse_ll(text):
     def reg_or_const(name, const):
         if const is not None:
             return const_reg(int(const) & MASK)
-        if name not in regs:
+        r = regs.get(name)
+        if r is None:
             raise ValueError(f"opérande SSA non défini ou inconnu : %{name}")
-        return regs[name]
+        return r
 
     def require_i64(name, const, ctx):
         typ = types.get(name)
         if const is None and typ not in (
-                "i8", "i16", "i32", "i64", "i128") \
+                "i8", "i16", "i32", "i64", "i128", "ptr") \
                 and not (isinstance(typ, str) and typ.startswith("<")):
             raise ValueError(f"{ctx} : %{name} n'a pas un type entier supporté")
 
@@ -551,6 +584,27 @@ def parse_ll(text):
         m = _LL_CONV_RE.match(line)
         if m:
             dst, op, s1, c1 = m.groups()
+            if op in ("ptrtoint", "inttoptr"):
+                # Adresses = BitVec 64 : ptrtoint/inttoptr sont des alias
+                # purs (aucune troncation, la largeur du pointeur est 64).
+                if c1 is not None:
+                    regs[dst] = const_reg(int(c1) & MASK)
+                elif s1 in regs:
+                    parsed.append(("palias", dst, s1))
+                    regs[dst] = None
+                else:
+                    raise ValueError(
+                        f"{op} vers %{dst} : registre %{s1} inconnu")
+                types[dst] = "i64" if op == "ptrtoint" else "ptr"
+                continue
+            if op == "bitcast" and types.get(s1) == "ptr" and c1 is None:
+                if s1 not in regs:
+                    raise ValueError(
+                        f"conversion vers %{dst} : registre %{s1} inconnu")
+                parsed.append(("palias", dst, s1))
+                regs[dst] = None
+                types[dst] = "ptr"
+                continue
             conv = _ll_conv_types(line)
             # 0.4.1 — sémantique RÉELLE des conversions scalaires iN (N < 64) :
             # l'IR interne est 64 bits ; un alias pur faussait les blocs qui
@@ -580,19 +634,24 @@ def parse_ll(text):
                         const_reg(1 << (src_w - 1))
                 regs[dst] = regs[s1]
                 parsed.append(("conv", dst, op, s1, None, src_w))
-            dest_type = re.search(r"\bto\s+(i(?:8|16|32|64|128)|<[^>]+>)",
-                                  line)
+            dest_type = re.search(r"\bto\s+((?:i(?:8|16|32|64|128))|<[^>]+>|"
+                                  r"ptr)", line)
             types[dst] = dest_type.group(1) if dest_type else "i64"
             continue
         m = _LL_FREEZE_RE.match(line)
         if m:
             dst, s1, c1, token = m.groups()
+            if c1 is None and types.get(s1) == "ptr":
+                raise ValueError(
+                    f"freeze %{dst} sur un pointeur non supporté — "
+                    "utiliser ptrtoint d'abord")
             if token:
                 regs[dst] = const_reg(0)
             elif c1 is None:
                 if s1 not in regs:
                     raise ValueError(f"freeze %{dst} : registre %{s1} inconnu")
-                regs[dst] = regs[s1]
+                parsed.append(("falias", dst, s1))
+                regs[dst] = None
             else:
                 regs[dst] = const_reg(int(c1) & MASK)
             types[dst] = "i64"
@@ -600,6 +659,11 @@ def parse_ll(text):
         m = _LL_INST_RE.match(line)
         if m:
             dst, op, s1, c1, s2, c2 = m.groups()
+            if (c1 is None and types.get(s1) == "ptr") or \
+                    (c2 is None and types.get(s2) == "ptr"):
+                raise ValueError(
+                    f"%{dst} : arithmétique directe sur un pointeur non "
+                    "supportée — utiliser getelementptr, puis ptrtoint")
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
                 if c2 is None:
@@ -624,6 +688,7 @@ def parse_ll(text):
             if c2 is not None and ir_op not in SHIFTS:
                 const_reg(int(c2))
             types[dst] = "i64"
+            regs[dst] = None
             continue
         m = _LL_ICMP_RE.match(line)
         if m:
@@ -636,6 +701,7 @@ def parse_ll(text):
             if c2 is not None:
                 const_reg(int(c2))
             types[dst] = "i1"
+            regs[dst] = None
             continue
         m = _LL_SELECT_RE.match(line)
         if m:
@@ -651,6 +717,99 @@ def parse_ll(text):
             if c2 is not None:
                 const_reg(int(c2))
             types[dst] = "i64"
+            regs[dst] = None
+            continue
+        m = _LL_GEP_RE.match(line)
+        if m:
+            # 0.5.3 — getelementptr = ARITHMÉTIQUE D'ADRESSES PURE. Un
+            # pointeur est une BitVec 64 ; gep l'abaisse en mul/add linéaires
+            # (base + Σ idx_k · sizeof(ty_k)) — aucun accès mémoire n'est
+            # modélisé (load/store restent refusés). Choix DOCUMENTÉ pour
+            # `inbounds` : accepté comme arithmétique pure, car le pipeline
+            # ne produit que des réécritures d'équivalence — la précondition
+            # inbounds du programme original est préservée par toute
+            # réécriture équivalente, et Aegis n'ajoute JAMAIS d'hypothèse
+            # d'inbounds lui-même (pas d'UB inventé). Fail-closed : struct
+            # (layout cible/padding non modélisé), indice non-i64 (sext non
+            # modélisé) et profondeur de types au-delà des scalaires/vecteurs
+            # /tableaux sont REFUSÉS, jamais approximés.
+            dst, _flags, rest = m.groups()
+            from ll_ast import parse_type as _llty
+            from ll_ast import _split_top as _llsplit
+            from ll_ast import Ty as _llTy
+            parts = [q.strip() for q in _llsplit(rest) if q.strip()]
+            if len(parts) < 2:
+                raise ValueError(f"getelementptr mal formé : {line!r}")
+            ty_txt = parts[0]
+            # chaque opérande porte son type LLVM (<ty> <value>) : le
+            # préfixe de type est dépouillé, la valeur seule est analysée.
+            ops = []
+            for q in parts[1:]:
+                v = re.sub(r"^(?:i\d+|ptr|<[^>]*>|\[[^\]]*\]|"
+                           r"\{[^}]*\})\s+", "", q)
+                if v == q:
+                    raise ValueError(
+                        f"getelementptr %{dst} : opérande sans type "
+                        f"LLVM : {q!r}")
+                ops.append(v)
+            base_txt, idx_txts = ops[0], ops[1:]
+            mb = re.match(r"^%([\w.]+)$", base_txt)
+            if not mb:
+                raise ValueError(
+                    f"getelementptr %{dst} : base doit être un pointeur SSA "
+                    f"(ptr %reg), pas {base_txt!r}")
+            bname = mb.group(1)
+            if bname not in regs or types.get(bname) != "ptr":
+                raise ValueError(
+                    f"getelementptr %{dst} : la base %{bname} n'est pas un "
+                    "pointeur connu (paramètre ptr, gep, inttoptr ou "
+                    "bitcast ptr→ptr)")
+            ty = _llty(ty_txt)
+            scales = []
+            cur = ty
+            for _ in idx_txts:
+                s = _ll_ty_size(cur)
+                if s is None or s <= 0:
+                    raise ValueError(
+                        f"getelementptr %{dst} : taille de {ty_txt!r} non "
+                        "déterminable sans data-layout (struct, i1, "
+                        "type nommé) — refus fail-closed")
+                scales.append(s)
+                cur = cur.inner if cur.kind == "array" else None
+            off = 0
+            terms = []
+            for itxt, s in zip(idx_txts, scales):
+                mc = re.match(r"^(-?\d+)$", itxt)
+                if mc:
+                    off += int(mc.group(1)) * s
+                    continue
+                mr = re.match(r"^%([\w.]+)$", itxt)
+                if not mr:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice non compris : "
+                        f"{itxt!r}")
+                iname = mr.group(1)
+                if iname not in regs:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} non défini")
+                if types.get(iname) == "ptr":
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice pointeur (%{iname}) "
+                        "non supporté")
+                if types.get(iname, "i64") != "i64":
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} de type "
+                        f"{types.get(iname)} — seuls les indices i64 sont "
+                        "modélisés (sext non modélisé)")
+                terms.append((iname, s))
+            if off:
+                const_reg(off)
+            for _iname, s in terms:
+                if s != 1:
+                    const_reg(s)
+            types[dst] = "ptr"
+            regs[dst] = None
+            parsed.append(("gep", dst, bname, off, terms))
             continue
         raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
 
@@ -689,6 +848,46 @@ def parse_ll(text):
                 r_flipped = n_inputs + len(consts) + len(prog) - 1
                 prog.append(("sub", r_flipped, const_reg(sign_bit), 0, 0))
             regs[dst] = n_inputs + len(consts) + len(prog) - 1
+            continue
+        elif kind == "falias":
+            _, dst, s1 = entry
+            r1 = regs.get(s1)
+            if r1 is None:
+                raise ValueError(f"freeze %{dst} : registre %{s1} inconnu")
+            regs[dst] = r1
+            continue
+        elif kind == "palias":
+            _, dst, s1 = entry
+            r1 = regs.get(s1)
+            if r1 is None:
+                raise ValueError(
+                    f"conversion vers %{dst} : registre %{s1} inconnu")
+            regs[dst] = r1
+            continue
+        elif kind == "gep":
+            _, dst, bname, off, terms = entry
+            r = regs.get(bname)
+            if r is None:
+                raise ValueError(
+                    f"getelementptr %{dst} : base %{bname} non définie "
+                    "avant usage")
+            if off:
+                prog.append(("add", r, const_reg(off), 0, 0))
+                r = n_inputs + len(consts) + len(prog) - 1
+            for iname, s in terms:
+                ri = regs.get(iname)
+                if ri is None:
+                    raise ValueError(
+                        f"getelementptr %{dst} : indice %{iname} non défini "
+                        "avant usage")
+                if s != 1:
+                    prog.append(("mul", ri, const_reg(s), 0, 0))
+                    rt = n_inputs + len(consts) + len(prog) - 1
+                else:
+                    rt = ri
+                prog.append(("add", r, rt, 0, 0))
+                r = n_inputs + len(consts) + len(prog) - 1
+            regs[dst] = r
             continue
         else:
             _, _, cond, s1, c1, s2, c2 = entry

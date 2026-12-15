@@ -3,6 +3,35 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.3 — getelementptr en arithmétique d'adresses pure (étape 1 de phi/br/gep)
+
+- **`getelementptr` abaissé en arithmétique d'adresses** (`frontend.py`) :
+  un pointeur est une BitVec 64 ; gep est abaissé à la frontière en
+  mul/add linéaires (`base + Σ idx_k · sizeof(ty_k)`). Aucun oracle
+  (egraph, Rust, SMT, Lean) n'est modifié. Supporté : scalaires
+  (i8→1, i32→4, i64→8, i128→16), vecteurs `<N x iW>`, tableaux
+  `[K x T]` (descente récursive des scales), indices symboliques et
+  constants mélangés, gep chaînés, `icmp`/`select` sur pointeurs
+  (comparaisons d'adresses pures), `ptrtoint`/`inttoptr` en alias purs.
+- **Choix DOCUMENTÉ — `inbounds`** : accepté comme arithmétique pure,
+  car le pipeline ne produit que des réécritures d'équivalence — la
+  précondition inbounds du programme original est préservée par toute
+  réécriture équivalente, et Aegis n'ajoute jamais d'hypothèse
+  d'inbounds lui-même (pas d'UB inventé).
+- **Refus fail-closed** (jamais approximés) : structs (padding
+  data-layout non modélisé), indices non-i64 (sext non modélisé),
+  arithmétique directe sur un pointeur (utiliser gep puis ptrtoint),
+  `ret ptr`, `freeze ptr`, base non pointeur, use-before-def.
+- **Correctif frontend** : conv/freeze référençant le résultat d'une op
+  binaire étaient refusés à tort (« registre inconnu ») — résolution
+  différée en passe 2 via placeholders + garde anti use-before-def.
+- **Tests** (`tests/test_053_gep.py`, 15 tests) : différentiel gep
+  scalaire symbolique (y compris négatif wrap), repli d'indice constant,
+  gep chaînés + inbounds, tableaux deux indices, icmp/select sur ptr,
+  inttoptr→gep→ptrtoint, conv après bin, et les 7 refus fail-closed.
+- **Version** alignée en `0.5.3` (paquet, pyproject, app, READMEs,
+  CONTRIBUTING, ARCHITECTURE, template d'issue).
+
 ## 0.5.2 — rapidité du banc, couverture de tests dédiés, alignement
 
 - **Panel de benchmarks allégé** (`benchmarks/suite.py`) : les blocs
