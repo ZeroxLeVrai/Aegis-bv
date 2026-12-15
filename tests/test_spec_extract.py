@@ -17,7 +17,7 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
         sys.path.insert(0, _p)
 
 from benchmarks.spec_extract import (classify_function, extract_text,
-                                     report_md, summarize)  # noqa: E402
+                                     report_md, summarize, tracker)  # noqa: E402
 
 CORPUS = """\
 define i64 @clamp_ne(i64 %x, i64 %y) {
@@ -103,6 +103,42 @@ class TestSpecExtract(unittest.TestCase):
                        "read_arr", "caller", "kernel.ll:"):
             self.assertIn(needle, md)
         self.assertIn("Périmètre fail-closed", md)
+
+    def test_tracker_aggregates_refusals_by_reason(self):
+        t = tracker(self.funcs)
+        self.assertEqual(t["boucle"]["count"], 1)
+        self.assertEqual(t["boucle"]["functions"], ["sum_loop"])
+        self.assertEqual(t["mémoire"]["count"], 1)
+        self.assertEqual(t["mémoire"]["functions"], ["read_arr"])
+        self.assertEqual(t["appel"]["count"], 1)
+        self.assertEqual(t["appel"]["functions"], ["caller"])
+        self.assertNotIn("frontend", t)
+
+    def test_tracker_excludes_proven_candidates(self):
+        t = tracker(self.funcs)
+        for f in self.funcs:
+            if f["name"] == "clamp_ne":
+                self.assertNotIn("clamp_ne",
+                                 sum((e["functions"] for e in t.values()),
+                                     []))
+
+    def test_tracker_flags_candidate_without_pure_block(self):
+        corps = CORPUS + """\\
+define i64 @const_only() {
+entry:
+  ret i64 5
+}
+"""
+        funcs = extract_text(corps, "kernel.ll")
+        t = tracker(funcs)
+        self.assertIn("frontend", t)
+        self.assertEqual(t["frontend"]["functions"], ["const_only"])
+
+    def test_report_has_tracker_section(self):
+        md = report_md(self.funcs, "meta test")
+        self.assertIn("Traqueur de refus", md)
+        self.assertIn("| boucle | 1 | `sum_loop` |", md)
+        self.assertIn("non planifiée", md)
 
 
 if __name__ == "__main__":
