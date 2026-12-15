@@ -29,6 +29,27 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
 from benchmarks import suite  # noqa: E402
 
 
+def _clear_caches():
+    """0.5.4 — vide les caches AVANT le run (chronométrage à froid).
+
+    Deux caches seulement : le binaire du moteur Rust (.build, recompilé
+    au premier bench) et le cache de preuves content-addressé. Aucun
+    oracle n'est touché.
+    """
+    import shutil
+    import engine as engine_mod
+    import cache as cache_mod
+    removed = []
+    if os.path.isdir(engine_mod.BUILD_DIR):
+        shutil.rmtree(engine_mod.BUILD_DIR)
+        removed.append(engine_mod.BUILD_DIR)
+    cp = cache_mod._cache_path()
+    if os.path.exists(cp):
+        os.remove(cp)
+        removed.append(cp)
+    return removed
+
+
 def _resolve_plan(profile=None):
     """0.5.0 — plan de ressources du profil actif (jamais les oracles)."""
     from resources import resolve_resource_plan
@@ -62,6 +83,10 @@ def main(argv=None):
                     help="0.4.8 : écrit le rapport Markdown comparatif "
                          "(défaut : benchmarks/report.md si --report sans "
                          "valeur n'est pas requis — passer un chemin)")
+    ap.add_argument("--cold", action="store_true",
+                    help="0.5.4 : vide les caches (moteur Rust .build + "
+                         "cache de preuves) avant le run — mesure à froid ; "
+                         "le mode est noté dans le résumé et le rapport")
     ap.add_argument("--profile", default=None, metavar="PROFIL",
                     help="0.5.0 : profil de ressources (eco/balanced/max/"
                          "extreme, défaut : AEGIS_PROFILE ou balanced) — "
@@ -70,6 +95,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     plan = _resolve_plan(args.profile)
+    mode = "cold" if args.cold else "warm"
+    if args.cold:
+        removed = _clear_caches()
+        print(f"mode cold — caches vidés : {len(removed)} "
+              f"({', '.join(removed) if removed else 'rien à vider'})")
 
     rows = suite.run_suite(clang=args.clang, cpu=args.cpu,
                            limit=args.limit,
@@ -111,6 +141,7 @@ def main(argv=None):
             "version": aegis_bv.__version__,
             "cpu": args.cpu or "natif llvm-mca",
             "clang": args.clang,
+            "mode": mode,
         })
         d = os.path.dirname(os.path.abspath(args.report)) or "."
         os.makedirs(d, exist_ok=True)

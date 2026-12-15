@@ -73,7 +73,18 @@ ARCHES = ("x86_64_zen4", "x86_64_golden_cove", "arm64_neoverse_v2", "riscv64_u74
 DEFAULT_ARCH = "x86_64_zen4"
 # 0.4.6 : alias d'architectures — un P-core Alder Lake est micro-
 # architecturalement un Golden Cove (même table de ports/latences).
-ARCH_ALIASES = {"x86_64_alder_lake": "x86_64_golden_cove"}
+# 0.5.4 : alias ARM mobile — cortex-a720/a520 sont des cœurs ARMv9 de la
+# même génération que Neoverse V2 (série Cortex-A7xx/X4) ; la table
+# neoverse_v2 est la calibration la plus proche disponible. CHOIX
+# DOCUMENTÉ : approximation explicite (précédent Alder Lake), pas une
+# équivalence micro-architecturale exacte — une calibration dédiée
+# (ports/latences mesurés) reste le chantier correct pour une table
+# propre, et la sélection uarch reste une HEURISTIQUE de classement, pas
+# un oracle de preuve.
+ARCH_ALIASES = {"x86_64_alder_lake": "x86_64_golden_cove",
+                "arm64_cortex_a720": "arm64_neoverse_v2",
+                "arm64_cortex_a520": "arm64_neoverse_v2",
+                "arm64_cortex_x4": "arm64_neoverse_v2"}
 
 
 def resolve_arch(arch):
@@ -1384,9 +1395,52 @@ _UNAME_CPU = {
     "arm64": "generic",
 }
 
+
+def _arm64_cpu_from_proc():
+    """0.5.4 — cpu ARM64 concrète via /proc/cpuinfo (fail-soft).
+
+    `generic` donne des métriques llvm-mca peu précises sur ARM ; le CPU
+    réel (CPU part) est mappé vers la cible ARM la plus proche supportée
+    par llvm-mca. Retourne None hors aarch64 ou si le CPU part est
+    inconnu — jamais d'approximation silencieuse au-delà du mapping
+    documenté (Cortex-A7xx → neoverse-n2/v2 : same-order core family,
+    métriques de throughput proches ; repli générique intact sinon)."""
+    try:
+        if os.uname().machine.lower() not in ("aarch64", "arm64"):
+            return None
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+        m = re.search(r"CPU part\s*:\s*0x([0-9a-fA-F]+)", txt)
+        if not m:
+            return None
+        part = int(m.group(1), 16)
+        return {0xD4E: "neoverse-v2",   # Cortex-X4
+                0xD4D: "neoverse-v2",   # Cortex-A720
+                0xD80: "neoverse-v2",   # Cortex-A520
+                0xD49: "neoverse-n2",   # Cortex-N2
+                0xD4C: "neoverse-n2",   # Cortex-A710
+                0xD41: "neoverse-v1",   # Cortex-A78
+                0xD0C: "neoverse-n1",   # Cortex-A76AE/A76
+                0xD08: "neoverse-n1",   # Cortex-A76
+                0xD03: "neoverse-n1",   # Cortex-A73
+                0xD44: "generic"}.get(part)  # Cortex-X1 → pas de cible proche
+    except Exception:
+        return None
+
 # Cache processus : (llvm_ir, cpu) -> metrics. Les candidats répétés
 # (même programme re-classé) ne relancent pas llvm-mca.
 _memo = {}
+
+
+def _uname_cpu():
+    """cpu de repli déduite de uname -m ; sur ARM64, /proc/cpuinfo donne
+    la cible concrète quand elle est connue (sinon generic)."""
+    machine = os.uname().machine.lower()
+    if machine in ("aarch64", "arm64"):
+        mapped = _arm64_cpu_from_proc()
+        if mapped:
+            return mapped
+    return _UNAME_CPU.get(machine)
 
 
 def _resolve_cpu(cpu):
@@ -1422,10 +1476,10 @@ def _resolve_cpu(cpu):
             # du backend ; on retombe alors sur la cpu générique de uname
             # (le nom exact de la cpu hôte n'est pas imprimé par llc).
             if r.returncode == 0:
-                return _UNAME_CPU.get(os.uname().machine.lower())
+                return _uname_cpu()
         except Exception:
             pass
-    return _UNAME_CPU.get(os.uname().machine.lower())
+    return _uname_cpu()
 
 
 # IR op → (llvm opcode, type scalair ou vectoriel <4 x i32>)
@@ -1551,7 +1605,7 @@ def bench_before_after(spec_prog, spec_consts, cand_prog, cand_consts,
     ou None si llvm-mca est indisponible ou une des mesures échoue.
     Le gain est (avant − après) : positif = l'optimisation accélère.
     """
-    cpu = cpu or _UNAME_CPU.get(os.uname().machine.lower())
+    cpu = cpu or _uname_cpu()
     before = mca_metrics(spec_prog, spec_consts, n_inputs, width, cpu,
                          timeout=timeout)
     if before is None:

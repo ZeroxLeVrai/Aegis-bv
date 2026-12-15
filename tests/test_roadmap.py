@@ -405,15 +405,16 @@ class TestAutoPolymorphic(unittest.TestCase):
 class TestVersion044(unittest.TestCase):
     def test_version_alignment(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
 
 # ═════════════════ Tests 0.4.5 — ll_ast parser, poison refinement, mem_sym, lean_server, uarch pre-rank/NEON ═════════════════
 
 import os
+import platform
 import sys
 import shutil
 import unittest
@@ -459,10 +460,10 @@ J:
 
 class TestVersion045(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
 
 class TestLlAstParser(unittest.TestCase):
@@ -771,6 +772,9 @@ class TestUarchPreRankAndNeon(unittest.TestCase):
         self.assertIn("vqtbl1q_u8", rs)
         self.assertIn("_mm_shuffle_epi8", rs)
         self.assertIn('cfg(target_arch = "x86_64")', rs)
+        self.assertRegex(rs,
+                         r"vcombine_u32\(vcreate_u32\(0x[0-9a-f]{16}u64\), "
+                         r"vcreate_u32\(0x[0-9a-f]{16}u64\)\)")
 
     def test_cmpgtb_neon_emission(self):
         from emit_simd import emit_simd_rust
@@ -839,6 +843,7 @@ import uarch_twin  # noqa: E402
 HAVE_LEAN = shutil.which("lean") is not None
 HAVE_GCC = shutil.which("gcc") is not None
 HAVE_RUSTC = shutil.which("rustc") is not None
+HOST_X86 = platform.machine().lower() in ("x86_64", "amd64")
 
 M32 = (1 << 32) - 1
 
@@ -879,10 +884,10 @@ declare i64 @ext(i64)
 
 class TestVersion046(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
 
 class TestPureIslands(unittest.TestCase):
@@ -1330,13 +1335,16 @@ class TestEmitSimd046(unittest.TestCase):
             self.fail(f"compilation {lang} width={w} : "
                       f"{(r.stderr or r.stdout)[:500]}")
 
-    @unittest.skipUnless(HAVE_GCC, "gcc requis")
+    @unittest.skipUnless(HAVE_GCC and HOST_X86,
+                         "gcc requis — code AVX x86 (hôte non-x86 : skip)")
     def test_real_c_compilation_all_widths(self):
         from emit_simd import emit_simd_c
         for w in (128, 256, 512):
             self._compile(emit_simd_c(self._res(w), 2, "t046"), "c", w)
 
-    @unittest.skipUnless(HAVE_RUSTC, "rustc requis")
+    @unittest.skipUnless(HAVE_RUSTC and HOST_X86,
+                         "rustc requis — intrinsèques x86 (__m128i) non "
+                         "compilables nativement sur un hôte non-x86")
     def test_real_rust_compilation_all_widths(self):
         from emit_simd import emit_simd_rust
         for w in (128, 256, 512):
@@ -1408,9 +1416,9 @@ def _eval_ir(prog, consts, n_inputs, vals):
 
 class TestVersion047(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
 
 class TestPolymorphic(unittest.TestCase):
@@ -1764,7 +1772,7 @@ class TestPccBundle(unittest.TestCase):
         try:
             bundle = self._emit(p)
             self.assertEqual(bundle["format"], "aegis-pcc")
-            self.assertEqual(bundle["aegis_version"], "0.5.3")
+            self.assertEqual(bundle["aegis_version"], "0.5.4")
             payload = bundle["payload"]
             self.assertEqual(payload["theorem"]["names"], ["t047pcc_eq"])
             self.assertEqual(payload["ct"]["status"], "OK")
@@ -2338,7 +2346,7 @@ class TestReportMd(unittest.TestCase):
             with open(out, encoding="utf-8") as f:
                 md = f.read()
             self.assertIn("Aegis-bv", md)
-            self.assertIn("0.5.3", md)
+            self.assertIn("0.5.4", md)
             self.assertIn("0 benchmark(s)", md)
 
 
@@ -2346,12 +2354,12 @@ class TestVersions(unittest.TestCase):
     """Phase 4 — alignement des versions."""
 
     def test_version_package(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
 
     def test_pyproject(self):
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
     def test_no_stray_047(self):
         for path in ("aegis_bv/__init__.py", "pyproject.toml",
@@ -2384,9 +2392,9 @@ HAVE_LEAN = shutil.which("lean") is not None
 
 class TestVersion049(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
 
 
 class TestConstDivLean049(unittest.TestCase):
@@ -2731,9 +2739,9 @@ def eval_prog(prog, consts, n_inputs, x, width=64):
 
 class TestVersion050(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.3")
+        self.assertEqual(aegis_bv.__version__, "0.5.4")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.5.3"', f.read())
+            self.assertIn('version = "0.5.4"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.0", f.read())
         for md in ("README.md", "README.fr.md"):
