@@ -470,6 +470,318 @@ _LL_CLOSE_RE = re.compile(r"(?m)^\s*\}")
 _LL_FORBIDDEN = ("phi", "br ", "switch", "invoke", "call ",
                  "load ", "store ", "alloca")
 
+_LL_LABEL_LINE_RE = re.compile(r"^([\w.$-]+):\s*$")
+_LL_BR_COND_RE = re.compile(
+    r"^br\s+i1\s+%([\w.]+)\s*,\s*label\s*%([\w.$-]+)\s*,"
+    r"\s*label\s*%([\w.$-]+)$")
+_LL_BR_UNCOND_RE = re.compile(r"^br\s+label\s*%([\w.$-]+)$")
+_LL_PHI_RE = re.compile(
+    r"^%([\w.]+)\s*=\s*phi\s+(i(?:8|16|32|64|128)|ptr)\s+(.+)$")
+_LL_PHI_ARM_RE = re.compile(
+    r"\[\s*(?:%([\w.]+)|(-?\d+))\s*,\s*%([\w.$-]+)\s*\]")
+_LL_DIV_RE = re.compile(
+    r"=\s*(?:nuw\s+|nsw\s+|exact\s+)*(?:udiv|urem|sdiv|srem)\b")
+_LL_NAME_RE = re.compile(r"%([\w.]+)")
+
+
+def _ll_split_blocks(body):
+    """Corps de fonction → liste de blocs [(label|None, [lignes])] dans
+    l'ordre du fichier. Le bloc d'entrée (sans label) est premier."""
+    blocks = []
+    cur_label = None
+    cur = []
+    for raw in body.splitlines():
+        line = raw.split(";")[0].strip()
+        if not line:
+            continue
+        ml = _LL_LABEL_LINE_RE.match(line)
+        if ml:
+            if cur or cur_label is not None:
+                blocks.append((cur_label, cur))
+            cur_label = ml.group(1)
+            cur = []
+            continue
+        cur.append(line)
+    blocks.append((cur_label, cur))
+    return blocks
+
+
+def _lower_ll_cfg(body, params):
+    """0.5.3 — abaisse un CFG ACYCLIQUE borné aux DIAMANTS en SSA linéaire.
+
+    Formes supportées (sinon refus fail-closed explicite) :
+    • bloc linéaire unique (cfg=linear) ;
+    • enchaînement de diamants `entry → {T,F} → J` (cfg=diamond) : les
+      bras sont émis séquentiellement avec renommage SSA frais, chaque
+      `phi` de la jointure (plusieurs phi simultanés supportés, type iN ou
+      ptr) est abaissé en `select i1 %c, vT, vF` ;
+    • triangle (bras vide : un prédécesseur de la jointure est le bloc du
+      branchement lui-même, phi multi-edge de fait).
+
+    L'abaissement est SAIN parce que l'IR modélisé est PUR (aucune mémoire,
+    aucun effet de bord) : exécuter les deux bras puis sélectionner est
+    équivalent au branchement — SAUF pour les instructions poison
+    (udiv/urem/sdiv/srem à diviseur symbolique), REFUSÉES dans les bras
+    (exécution spéculative jamais prouvée ici).
+
+    REFUS explicites : back-edge/boucle (`loop/back-edge not modeled`),
+    diamant imbriqué dans un bras, bras avec `ret`, phi à plus de 2
+    prédécesseurs ou multi-edge (même label deux fois), phi dont les
+    prédécesseurs ne correspondent pas aux branches, valeur définie dans
+    un bras et utilisée hors phi, bras partagé par plusieurs
+    prédécesseurs, ordre de blocs non topologique, br inconditionnel non
+    linéaire. Rien n'est approximé.
+    """
+    blocks = _ll_split_blocks(body)
+    if not blocks:
+        raise ValueError("corps de fonction LLVM vide")
+    has_cfg = any(lbl is not None for lbl, _ in blocks) or len(blocks) > 1
+    if not has_cfg:
+        only = blocks[0][1]
+        if only and (_LL_BR_COND_RE.match(only[-1])
+                     or _LL_BR_UNCOND_RE.match(only[-1])):
+            raise ValueError(
+                "br en fin de fonction sans bloc cible — refus fail-closed")
+        return [l for l in only if not _LL_LABEL_LINE_RE.match(l)], "linear"
+
+    by_label = {}
+    for i, (lbl, lines) in enumerate(blocks):
+        if lbl is None:
+            if i != 0:
+                raise ValueError("bloc sans label en position non-entrée")
+            continue
+        if lbl in by_label:
+            raise ValueError(f"label LLVM dupliqué : %{lbl}")
+        by_label[lbl] = i
+    for i, (_lbl, lines) in enumerate(blocks):
+        if not lines:
+            raise ValueError(f"bloc LLVM vide (position {i})")
+
+    taken = set(params) | set(_LL_NAME_RE.findall(body))
+    defined = set(params)
+    out = []
+    skipped = set()
+    merge_done = set()
+    arm_defs = {}
+    shape = {"v": "linear"}
+
+    def fresh(name):
+        cand = name
+        while cand in taken:
+            cand += ".b"
+        taken.add(cand)
+        return cand
+
+    def rewrite(line, ren, reject, ctx):
+        def sub(m):
+            n = m.group(1)
+            if n in ren:
+                return "%" + ren[n]
+            if n in reject:
+                raise ValueError(
+                    f"{ctx} : %{n} est défini dans une branche du diamant "
+                    "et utilisé sans phi — refus fail-closed")
+            return m.group(0)
+        return _LL_NAME_RE.sub(sub, line)
+
+    def emit_fixed(fixed):
+        out.append(fixed)
+        md = re.match(r"^%([\w.]+)\s*=", fixed)
+        if md:
+            defined.add(md.group(1))
+
+    def label_refs(name):
+        n = 0
+        for _j, (_lbl, blines) in enumerate(blocks):
+            for line in blines:
+                if re.search(r"label\s*%" + re.escape(name) + r"\b", line):
+                    n += 1
+        return n
+
+    def handle_seq(i, ctx_lbl, lines, nxt_label, nxt_idx):
+        """Émet une séquence linéaire ; la DERNIÈRE ligne peut être un
+        terminateur (br conditionnel → diamant, br inconditionnel →
+        fallthrough, ret). nxt_label/nxt_idx = bloc suivant dans l'ordre
+        du fichier (pour valider le fallthrough)."""
+        last = lines[-1]
+        mbr = _LL_BR_COND_RE.match(last)
+        if mbr is None:
+            mu = _LL_BR_UNCOND_RE.match(last)
+            if mu is not None:
+                tgt = mu.group(1)
+                if tgt == nxt_label and by_label.get(tgt) == nxt_idx:
+                    for line in lines[:-1]:
+                        emit_fixed(rewrite(line, {}, arm_defs,
+                                           f"bloc %{ctx_lbl}"))
+                    return
+                if by_label.get(tgt, -1) <= i:
+                    raise ValueError(
+                        f"boucle/back-edge vers %{tgt} non modélisée "
+                        "(loop/back-edge not modeled — 0.5.3 : SSA "
+                        "acyclique seulement) — refus fail-closed")
+                raise ValueError(
+                    f"br inconditionnel non linéaire vers %{tgt} non "
+                    "supporté — refus fail-closed")
+            for line in lines:
+                emit_fixed(rewrite(line, {}, arm_defs, f"bloc %{ctx_lbl}"))
+            return
+
+        cond, l1, l2 = mbr.groups()
+        for line in lines[:-1]:
+            emit_fixed(rewrite(line, {}, arm_defs, f"bloc %{lbl}"))
+        if l1 == l2:
+            raise ValueError(
+                f"br conditionnel vers deux fois %{l1} non supporté")
+        i1, i2 = by_label.get(l1), by_label.get(l2)
+        if i1 is None or i2 is None:
+            raise ValueError(
+                f"br conditionnel vers un label inconnu (%{l1} / %{l2})")
+        if i1 <= i or i2 <= i:
+            raise ValueError(
+                "boucle/back-edge non modélisée (loop/back-edge not "
+                "modeled — 0.5.3 : SSA acyclique seulement) — refus "
+                "fail-closed")
+        shape["v"] = "diamond"
+        t1, t2 = blocks[i1][1][-1], blocks[i2][1][-1]
+        m1 = _LL_BR_UNCOND_RE.match(t1)
+        m2 = _LL_BR_UNCOND_RE.match(t2)
+        if m1 is not None and m1.group(1) == l2:
+            merge_i, preds = i2, ((l1, i1), (lbl, None))
+        elif m2 is not None and m2.group(1) == l1:
+            merge_i, preds = i1, ((lbl, None), (l2, i2))
+        elif m1 is not None and m2 is not None and m1.group(1) == m2.group(1) \
+                and by_label.get(m1.group(1), -1) > max(i1, i2):
+            merge_i, preds = by_label[m1.group(1)], ((l1, i1), (l2, i2))
+        else:
+            for mi, ai in ((m1, i1), (m2, i2)):
+                if mi is not None and by_label.get(mi.group(1), -1) <= ai:
+                    raise ValueError(
+                        "boucle/back-edge non modélisée (loop/back-edge "
+                        "not modeled — 0.5.3 : SSA acyclique seulement) — "
+                        "refus fail-closed")
+            raise ValueError(
+                "CFG non reconnu (diamant imbriqué dans un bras, bras avec "
+                "ret, ou pas un diamant simple entry → {T,F} → J) — refus "
+                "fail-closed")
+        merge_lbl = blocks[merge_i][0]
+        if merge_lbl in merge_done:
+            raise ValueError(
+                f"jointure %{merge_lbl} partagée par plusieurs diamants "
+                "— refus fail-closed")
+        merge_done.add(merge_lbl)
+        arm_is = [ai for _pl, ai in preds if ai is not None]
+        for ai in arm_is:
+            arm_lbl = blocks[ai][0]
+            if label_refs(arm_lbl) > 1:
+                raise ValueError(
+                    f"bras %{arm_lbl} partagé par plusieurs prédécesseurs "
+                    "— refus fail-closed")
+        if cond not in defined:
+            raise ValueError(
+                f"condition de branchement %{cond} non définie avant le "
+                "diamant — refus fail-closed")
+        for pl, ai in preds:
+            if ai is None:
+                continue
+            arm_lbl = blocks[ai][0]
+            for line in blocks[ai][1][:-1]:
+                if _LL_DIV_RE.search(line):
+                    raise ValueError(
+                        f"division (poison) dans le bras %{arm_lbl} : "
+                        "l'exécution spéculative des deux bras n'est pas "
+                        "prouvée pour les instructions poison — refus "
+                        "fail-closed")
+        ren_by_arm = {}
+        for _pl, ai in sorted(preds, key=lambda p: p[1] or 10 ** 9):
+            if ai is None:
+                continue
+            arm_lbl = blocks[ai][0]
+            body_lines = blocks[ai][1][:-1]
+            reject = {n: lb for n, lb in arm_defs.items() if lb != arm_lbl}
+            ren = {}
+            for line in body_lines:
+                md = re.match(r"^%([\w.]+)\s*=", line)
+                if md:
+                    ren[md.group(1)] = fresh(md.group(1))
+            for line in body_lines:
+                emit_fixed(rewrite(line, ren, reject, f"bras %{arm_lbl}"))
+            for orig in ren:
+                arm_defs[orig] = arm_lbl
+            ren_by_arm[arm_lbl] = ren
+        skipped.update(blocks[ai][0] for _pl, ai in preds if ai is not None)
+        skipped.add(merge_lbl)
+
+        mlines = blocks[merge_i][1]
+        j = 0
+        while j < len(mlines) and _LL_PHI_RE.match(mlines[j]):
+            j += 1
+        for k in range(j):
+            line = mlines[k]
+            mp = _LL_PHI_RE.match(line)
+            dst, ty, arms_txt = mp.groups()
+            arms = _LL_PHI_ARM_RE.findall(arms_txt)
+            if len(arms) != 2:
+                raise ValueError(
+                    f"phi %{dst} à {len(arms)} prédécesseurs non supporté "
+                    "(0.5.3 : diamants acycliques seulement) — refus "
+                    "fail-closed")
+            (v1, c1, p1), (v2, c2, p2) = arms
+            v1 = v1 or None
+            v2 = v2 or None
+            c1 = c1 or None
+            c2 = c2 or None
+            if p1 == p2:
+                raise ValueError(
+                    f"phi %{dst} multi-edge (%{p1} deux fois) non supporté "
+                    "— refus fail-closed")
+            arms_by_pred = {p1: (v1, c1), p2: (v2, c2)}
+            resolved = {}
+            unmatched = []
+            for pl, _ai in preds:
+                if pl in arms_by_pred:
+                    resolved[pl] = arms_by_pred.pop(pl)
+                else:
+                    unmatched.append(pl)
+            if len(unmatched) == 1 and len(arms_by_pred) == 1:
+                resolved[unmatched[0]] = arms_by_pred.popitem()[1]
+            elif unmatched or arms_by_pred:
+                raise ValueError(
+                    f"phi %{dst} : prédécesseurs {[p1, p2]} ne correspondent "
+                    "pas aux branches du diamant — refus fail-closed")
+            vals = []
+            for pl, ai in preds:
+                v, c = resolved[pl]
+                if ai is not None:
+                    ren = ren_by_arm[blocks[ai][0]]
+                    if v is not None and v in ren:
+                        vals.append("%" + ren[v])
+                        continue
+                if v is None:
+                    vals.append(c)
+                    continue
+                if v in defined and v not in arm_defs:
+                    vals.append("%" + v)
+                    continue
+                raise ValueError(
+                    f"phi %{dst} : valeur %{v} du prédécesseur %{pl} non "
+                    "résolue (définie dans une autre branche ?) — refus "
+                    "fail-closed")
+            emit_fixed(f"%{dst} = select i1 %{cond}, {ty} {vals[0]}, "
+                       f"{ty} {vals[1]}")
+        rest = mlines[j:]
+        if rest:
+            nxt = blocks[merge_i + 1][0] if merge_i + 1 < len(blocks) else None
+            handle_seq(merge_i, merge_lbl, rest, nxt, merge_i + 1)
+
+    for i in range(len(blocks)):
+        lbl, lines = blocks[i]
+        if lbl is not None and lbl in skipped:
+            continue
+        nxt = blocks[i + 1][0] if i + 1 < len(blocks) else None
+        handle_seq(i, lbl or "entry", lines, nxt, i + 1)
+    return out, shape["v"]
+
+
 
 def _ll_close_brace(text, open_brace):
     """Accolade fermante : regex multiligne (indentation tolérée), repli find."""
@@ -479,18 +791,26 @@ def _ll_close_brace(text, open_brace):
     return text.find("}", open_brace + 1)
 
 
-def parse_ll(text):
-    """UNE fonction, SSA linéaire mono-bloc → (prog, consts, n_inputs).
-    icmp (i1 typé) et select acceptés. 0.5.3 : getelementptr accepté comme
-    ARITHMÉTIQUE D'ADRESSES PURE (base + Σ idx_k·sizeof(ty_k) sur BitVec 64,
-    scalaires/vecteurs/tableaux) ; `inbounds` est accepté comme choix
-    documenté — le pipeline ne produit que des réécritures d'équivalence,
-    la précondition du programme original est préservée et aucune hypothèse
-    d'inbounds n'est ajoutée par Aegis. Les accès mémoire (load/store),
-    struct (padding dépendant du data-layout), indices non-i64 et ret d'un
-    pointeur restent REFUSÉS (fail-closed). Deux passes : TOUTES les
-    constantes (y compris les quantités de shift — correctif V17) collectées
-    AVANT toute allocation. Slicing arrière depuis `ret i64`."""
+def parse_ll(text, return_cfg=False):
+    """UNE fonction LLVM → (prog, consts, n_inputs[, cfg]).
+
+    0.5.3 : SSA linéaire OU CFG acyclique borné aux DIAMANTS (`br i1` +
+    `phi` abaissés en select par _lower_ll_cfg, plusieurs phi simultanés,
+    triangles à bras vide, enchaînement de diamants ; back-edges/boucles,
+    diamants imbriqués, phi à >2 prédécesseurs et valeurs de bras hors phi
+    REFUSÉS explicitement). `return_cfg=True` renvoie un 4-tuple dont le
+    dernier élément est cfg="linear"|"diamond" (champ [TCB] du pipeline).
+
+    getelementptr accepté comme ARITHMÉTIQUE D'ADRESSES PURE (base +
+    Σ idx_k·sizeof(ty_k) sur BitVec 64, scalaires/vecteurs/tableaux) ;
+    `inbounds` est accepté comme choix documenté — le pipeline ne produit
+    que des réécritures d'équivalence, la précondition du programme
+    original est préservée et aucune hypothèse d'inbounds n'est ajoutée
+    par Aegis. Les accès mémoire (load/store), struct (padding dépendant
+    du data-layout), indices non-i64 et ret d'un pointeur restent REFUSÉS
+    (fail-closed). Deux passes : TOUTES les constantes (y compris les
+    quantités de shift — correctif V17) collectées AVANT toute allocation.
+    Slicing arrière depuis `ret i64`."""
     import os as _osf
     if _osf.environ.get("AEGIS_LLVM_FLAGS") == "1":
         # V21.3 chantier 12 : diamants + nsw/nuw/exact retires AVANT le garde
@@ -511,10 +831,6 @@ def parse_ll(text):
         text = lower_llvm_intrinsics(text)
     except Exception:
         pass
-    for bad in _LL_FORBIDDEN:
-        if bad in text:
-            raise ValueError(f"construction LLVM non supportée : {bad!r} "
-                             "(sémantique non modélisée par l'IR BitVec)")
 
     mdef = _LL_DEFINE_RE.search(text)
     open_brace = text.index("{", mdef.start())
@@ -544,6 +860,28 @@ def parse_ll(text):
     if n_inputs > 6:
         raise ValueError("plus de six paramètres LLVM non supporté")
 
+    # 0.5.3 — CFG acyclique borné aux diamants abaissé en SSA linéaire
+    # (phi → select, bras séquentiels renommés) AVANT le garde
+    # _LL_FORBIDDEN : un diamant bien formé ne déclenche plus le refus
+    # phi/br ; toute forme non reconnue est refusée explicitement par
+    # _lower_ll_cfg (jamais approximée). Le garde conserve phi/br comme
+    # filet : rien ne doit subsister après abaissement.
+    body_lines, cfg = _lower_ll_cfg(body, set(names))
+    lowered_text = "\n".join(body_lines)
+    for bad in _LL_FORBIDDEN:
+        if bad in lowered_text:
+            raise ValueError(f"construction LLVM non supportée : {bad!r} "
+                             "(sémantique non modélisée par l'IR BitVec)")
+    if return_cfg:
+        return _parse_ll_linear(body_lines, names, types, n_inputs, cfg)
+    prog, consts, nn, _cfg = _parse_ll_linear(body_lines, names, types,
+                                              n_inputs, cfg)
+    return prog, consts, nn
+
+
+def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
+    """Passe 1 + passe 2 + DCE sur un corps DÉJÀ abaissé en SSA linéaire
+    (sortie de _lower_ll_cfg). Renvoie (prog, consts, n_inputs, cfg)."""
     consts = [0, 1]
     regs = dict(names)
     prog = []
@@ -571,7 +909,7 @@ def parse_ll(text):
             raise ValueError(f"{ctx} : %{name} n'a pas un type entier supporté")
 
     parsed = []
-    for raw in body.splitlines():
+    for raw in body_lines:
         line = raw.split(";")[0].strip()
         if not line:
             continue
@@ -716,7 +1054,11 @@ def parse_ll(text):
                 const_reg(int(c1))
             if c2 is not None:
                 const_reg(int(c2))
-            types[dst] = "i64"
+            if c1 is None and c2 is None and types.get(s1) == "ptr" \
+                    and types.get(s2) == "ptr":
+                types[dst] = "ptr"
+            else:
+                types[dst] = "i64"
             regs[dst] = None
             continue
         m = _LL_GEP_RE.match(line)
@@ -940,7 +1282,7 @@ def parse_ll(text):
     kept = [(inst[0], mapping.get(inst[1], inst[1]),
              mapping.get(inst[2], inst[2]), mapping.get(inst[3], inst[3]),
              inst[4]) for inst in kept]
-    return kept, consts, n_inputs
+    return kept, consts, n_inputs, cfg
 
 
 # ── Scanner multi-blocs (fichiers COMPLETS) ─────────────────────────────────
