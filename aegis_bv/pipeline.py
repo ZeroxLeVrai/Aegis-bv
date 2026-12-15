@@ -266,7 +266,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
              fast=False, mca_cpu=None, use_lean_db=False, seen_bits=None,
              proof_mode="auto", arch=None, constant_time=False,
              certify_ct=False, secret_inputs=None,
-             trust_cache=False, anytime_budget=None):
+             trust_cache=False, anytime_budget=None, cfg_label=None):
     """Retourne {status, cost, spec_cost, stage, prog, consts, lean, lean_s,
     seconds, width}.
 
@@ -381,6 +381,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         import sys as _sys
         _sys.stderr.write(
             f"[TCB] pipeline {name} | "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
             f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
             f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
             f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
@@ -467,7 +468,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             _trusted = bool(entry.get("trusted"))
             _sys.stderr.write(
                 f"[TCB] pipeline {name} | "
-                f"diff=CACHED rust=CACHED bz=CACHED "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
+                            f"diff=CACHED rust=CACHED bz=CACHED "
                 f"lean={'TRUSTED(cert_sha)' if _trusted else 'OK(cached,mode=' + str(entry_mode or 'unknown') + ')'} "
                 f"| audits={tcb_audits} "
                 f"| verdict={'CACHED_EXHAUSTIVE' if entry_mode == 'exhaustive' else 'CACHED'} "
@@ -1067,6 +1069,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         import sys as _sys
         _sys.stderr.write(
             f"[TCB] pipeline {name} | "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
             f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
             f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
             f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
@@ -1107,7 +1110,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     import sys as _sys
     _sys.stderr.write(
         f"[TCB] pipeline {name} | "
-        f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
+            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
+                    f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
         f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
         f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
         f"lean={stage_stats.get('lean_status') or 'OK'} "

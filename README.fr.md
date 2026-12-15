@@ -153,10 +153,14 @@ Démo Colab en une commande :
 - 0.5.3 (actuelle) : `getelementptr` abaissé en arithmétique d'adresses
   pure dans le frontend scalaire (pointeurs = BitVec 64 ; `inbounds`
   accepté comme choix documenté — les réécritures d'équivalence
-  n'ajoutent jamais d'hypothèse d'inbounds), correctif conv/freeze après
-  une op binaire (use-before-def), rapidité du banc (blocs SMT-hard
-  fmix64 en opt-in), tests dédiés ll_ast/mem_sym, documentation de la
-  matrice d'options, alignement de version.
+  n'ajoutent jamais d'hypothèse d'inbounds) et `br`/`phi` abaissés pour
+  les diamants acycliques (phi → select, plusieurs phi simultanés,
+  triangles à bras vide, chaînes de diamants ; boucles/back-edges
+  rejetées explicitement avec `loop/back-edge not modeled` ; champ
+  `cfg=linear|diamond` dans la ligne [TCB] du pipeline), correctif
+  conv/freeze après une op binaire (use-before-def), rapidité du banc
+  (blocs SMT-hard fmix64 en opt-in), tests dédiés ll_ast/mem_sym,
+  documentation de la matrice d'options, alignement de version.
 - 0.5.1 : inlining inter-procédural des fonctions pures, SROA
   pile pour les `alloca` non échappés, idiomes de boucles symboliques
   (accumulation linéaire, popcount Kernighan SWAR), SLP large

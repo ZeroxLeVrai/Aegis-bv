@@ -3,8 +3,30 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
-## 0.5.3 — getelementptr en arithmétique d'adresses pure (étape 1 de phi/br/gep)
+## 0.5.3 — getelementptr + br/phi en diamants acycliques (phi/br/gep terminé)
 
+- **`br`/`phi` abaissés pour les DIAMANTS ACYCLIQUES** (`frontend.py`,
+  `_lower_ll_cfg`) : le CFG est reconnu par blocs ; les bras d'un diamant
+  sont émis séquentiellement avec renommage SSA frais, chaque `phi` de la
+  jointure devient `select i1 %c, vT, vF`. Supporté : plusieurs phi
+  simultanés, types iN et ptr, triangles à bras vide (if sans else,
+  prédécesseur = bloc du branchement), enchaînement de diamants
+  (jointure = tête du suivant), bras vides, constantes dans les bras.
+  SAIN car l'IR modélisé est pur — SAUF les instructions poison
+  (udiv/urem/sdiv/srem dans un bras = exécution spéculative non prouvée)
+  qui sont REFUSÉES.
+- **Refus fail-closed explicites** : boucles/back-edges (`loop/back-edge
+  not modeled — 0.5.3 : SSA acyclique seulement`), diamant imbriqué dans
+  un bras, bras avec `ret`, phi à plus de 2 prédécesseurs, phi
+  multi-edge (même label deux fois), phi dont les prédécesseurs ne
+  correspondent pas aux branches, valeur définie dans un bras et
+  utilisée hors phi, bras partagé par plusieurs prédécesseurs,
+  jointure partagée par plusieurs diamants, condition de branchement non
+  définie, br inconditionnel non linéaire.
+- **Champ `cfg=linear|diamond` dans la ligne `[TCB] pipeline`**
+  (`pipeline.optimize(cfg=...)`) : savoir si un bench tournait sur un
+  diamant pendant les runs comparatifs. Le CLI (`--ll`) le renseigne
+  automatiquement via `parse_ll(..., return_cfg=True)`.
 - **`getelementptr` abaissé en arithmétique d'adresses** (`frontend.py`) :
   un pointeur est une BitVec 64 ; gep est abaissé à la frontière en
   mul/add linéaires (`base + Σ idx_k · sizeof(ty_k)`). Aucun oracle
@@ -29,6 +51,11 @@ Historique des versions. La version courante est documentée dans
   scalaire symbolique (y compris négatif wrap), repli d'indice constant,
   gep chaînés + inbounds, tableaux deux indices, icmp/select sur ptr,
   inttoptr→gep→ptrtoint, conv après bin, et les 7 refus fail-closed.
+- **Tests** (`tests/test_053_cfg.py`, 15 tests) : diamant simple,
+  multi-phi, triangle à bras vide, chaîne de deux diamants, constantes
+  dans les bras, bloc linéaire (cfg=linear), et les 7 refus fail-closed
+  (back-edge, diamant imbriqué, phi 3 prédécesseurs, multi-edge, valeur
+  de bras hors phi, division spéculative) + champ cfg= de la ligne [TCB].
 - **Version** alignée en `0.5.3` (paquet, pyproject, app, READMEs,
   CONTRIBUTING, ARCHITECTURE, template d'issue).
 

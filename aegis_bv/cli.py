@@ -950,6 +950,7 @@ def main(argv=None):
     mask = mask_for(args.width)
     consts = [int(c, 0) & mask for c in args.consts.split(",") if c.strip()]
     demanded = _parse_demanded(args.demanded)
+    cfg = None
     if args.expr:
         from frontend import parse_expr
         spec_prog, consts, n_inputs = parse_expr(args.expr, args.arity, extra_consts=consts, width=args.width)
@@ -963,7 +964,8 @@ def main(argv=None):
     else:
         from frontend import parse_ll
         with open(args.ll) as f:
-            spec_prog, consts, n_inputs = parse_ll(f.read())
+            spec_prog, consts, n_inputs, cfg = parse_ll(f.read(),
+                                                        return_cfg=True)
     if 0 not in consts:
         consts = [0] + consts
     if 1 not in consts:
@@ -983,6 +985,7 @@ def main(argv=None):
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
+                   cfg_label=cfg,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
                    # 0.4.3 : le DÉFAUT est le mode Anytime borné (fast=False)

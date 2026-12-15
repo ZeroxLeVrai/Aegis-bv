@@ -35,12 +35,13 @@ stdlib):
   (structs, `<N x i8>` vectors, multi-edge phis, `getelementptr`,
   metadata) — pure-DAG patterns that regex passes miss are now discovered
   and rewritten by `opt-aegis`. Scope note: 100 % is SYNTAX coverage for
-  AST recognition; EXECUTION semantics remain a strict linear-SSA subset
+  AST recognition; EXECUTION semantics remain an acyclic linear-SSA subset
   (`getelementptr` is lowered to pure address arithmetic since 0.5.3 —
   pointers are 64-bit BitVecs, `base + Σ idx·sizeof` mul/add, with structs,
   non-i64 indices and pointer arithmetic still rejected fail-closed;
-  `phi`/`br` are recognized but not modeled — rejected fail-closed by the
-  scalar frontend, proved only for pure islands).
+  `br`/`phi` are lowered for ACYCLIC diamonds since 0.5.3 — phi becomes a
+  select, arms are emitted sequentially with fresh SSA names, loops/
+  back-edges are rejected explicitly, proved only for pure islands).
 - **Alive2 semantics in Lean 4** (`llvm_flags.py`): every register is a
   pair `(val : BitVec w, poison : Bool)`; the poison refinement theorem
   (nsw/nuw/exact/disjoint) is proved by `bv_decide`, no Z3, no C++.
@@ -215,7 +216,11 @@ One-command Colab demo:
 - 0.5.3 (current): `getelementptr` lowered to pure address arithmetic
   in the scalar frontend (pointers as 64-bit BitVecs; `inbounds` accepted
   as a documented choice — equivalence-preserving rewrites never add an
-  inbounds hypothesis), fix for conv/freeze after a binary op
+  inbounds hypothesis) and `br`/`phi` lowered for acyclic diamonds
+  (phi → select, multiple simultaneous phis, empty-arm triangles, chains
+  of diamonds; loops/back-edges rejected explicitly with
+  `loop/back-edge not modeled`; `cfg=linear|diamond` field in the [TCB]
+  pipeline line), fix for conv/freeze after a binary op
   (use-before-def), benchmark-panel speed (SMT-hard fmix64 blocks
   opt-in), dedicated ll_ast/mem_sym test coverage, option-matrix
   documentation, version alignment.
