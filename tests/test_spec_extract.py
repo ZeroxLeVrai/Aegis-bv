@@ -1,0 +1,109 @@
+"""Tests 0.5.5 — extracteur SPEC acyclique (benchmarks/spec_extract.py).
+
+Garanties testées : classification fail-closed par fonction (boucle,
+mémoire, appel — rejets explicites jamais masqués), extraction de blocs
+purs sur le subset acyclique (icmp ne du 0.5.4, select), et rapport
+Markdown avec rejets inclus. Aucun oracle requis : classification
+frontend seule.
+"""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from benchmarks.spec_extract import (classify_function, extract_text,
+                                     report_md, summarize)  # noqa: E402
+
+CORPUS = """\
+define i64 @clamp_ne(i64 %x, i64 %y) {
+entry:
+  %c = icmp ne i64 %x, %y
+  %t = add i64 %x, 5
+  %r = select i1 %c, i64 %t, i64 %y
+  ret i64 %r
+}
+
+define i64 @sum_loop(i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [0, %entry], [%i2, %loop]
+  %i2 = add i64 %i, 1
+  %c = icmp ult i64 %i2, %n
+  br i1 %c, label %loop, label %exit
+exit:
+  ret i64 %i2
+}
+
+define i64 @read_arr(ptr %p) {
+entry:
+  %v = load i64, ptr %p
+  %r = add i64 %v, 1
+  ret i64 %r
+}
+
+define i64 @caller(i64 %x) {
+entry:
+  %r = call i64 @clamp_ne(i64 %x, i64 3)
+  ret i64 %r
+}
+"""
+
+
+class TestSpecExtract(unittest.TestCase):
+    def setUp(self):
+        self.funcs = extract_text(CORPUS, "kernel.ll")
+        self.by = {f["name"]: f for f in self.funcs}
+
+    def test_acyclic_diamond_extracted(self):
+        f = self.by["clamp_ne"]
+        self.assertIsNone(f["reason"])
+        self.assertEqual(len(f["blocks"]), 1)
+        self.assertEqual(f["blocks"][0]["n_inputs"], 2)
+        self.assertEqual(f["file"], "kernel.ll")
+        self.assertGreater(f["line"], 0)
+
+    def test_loop_rejected_explicitly(self):
+        self.assertEqual(self.by["sum_loop"]["reason"], "boucle")
+        self.assertEqual(self.by["sum_loop"]["blocks"], [])
+
+    def test_memory_rejected_explicitly(self):
+        self.assertEqual(self.by["read_arr"]["reason"], "mémoire")
+
+    def test_call_rejected_explicitly(self):
+        self.assertEqual(self.by["caller"]["reason"], "appel")
+
+    def test_classify_priority_and_scope(self):
+        self.assertEqual(classify_function("%v = load i64, ptr %p\n"),
+                         "mémoire")
+        self.assertEqual(classify_function("x:\nbr label %x\n"), "boucle")
+        self.assertEqual(
+            classify_function("%v = call i64 @f(i64 1)\n"), "appel")
+        self.assertIsNone(
+            classify_function("%r = icmp ne i64 %a, %b\n"))
+
+    def test_summary_counts_rejections(self):
+        s = summarize(self.funcs)
+        self.assertEqual(s["total_functions"], 4)
+        self.assertEqual(s["frontend_ok"], 1)
+        self.assertEqual(s["rejected"], 3)
+        self.assertEqual(s["blocks"], 1)
+        self.assertIn("boucle", s["reject_reasons"])
+        self.assertIn("mémoire", s["reject_reasons"])
+        self.assertIn("appel", s["reject_reasons"])
+
+    def test_report_includes_rejections_not_masked(self):
+        md = report_md(self.funcs, "meta test")
+        for needle in ("boucle", "mémoire", "appel", "sum_loop",
+                       "read_arr", "caller", "kernel.ll:"):
+            self.assertIn(needle, md)
+        self.assertIn("Périmètre fail-closed", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

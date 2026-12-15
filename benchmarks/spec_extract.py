@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""0.5.5 — Extracteur SPEC acyclique : mesurer HONNÊTEMENT la couverture
+du frontend Aegis-bv sur un corpus LLVM réel (ex. SPEC CPU 2017 compilé
+`clang -S -emit-llvm`, ou tout arbre de .ll).
+
+Périmètre fail-closed (inchangé, refus explicites) :
+  * subset ACYCLIQUE seulement — toute boucle (back-edge) est rejetée ;
+  * `load`/`store`/`alloca`/atomiques restent rejetés (mémoire non
+    modélisée) — une fonction SPEC qui lit un tableau échoue, et le
+    rapport le dit ;
+  * `gep` (0.5.3) et `br`/`phi` en diamants acycliques (0.5.3) passent ;
+  * `icmp` complet (10 prédicats, 0.5.4) — les `!=` passent ;
+  * les rejets sont AFFICHÉS avec leur raison, jamais masqués.
+
+Usage :
+    python3 benchmarks/spec_extract.py RÉP_LL
+            [--json benchmarks/spec_acyclic.json]
+            [--md docs/spec_acyclic.md]
+            [--prove]          # lance le pipeline complet (oracles + Lean)
+            [--profile P]      # profil de ressources (défaut balanced)
+            [--limit N]
+
+Sans `--prove` : classification frontend seule (rapide, aucun oracle,
+aucune preuve — statuts honnêtes, pas de « PROVED »). Avec `--prove` :
+chaque bloc pur passe par `pipeline.optimize` (egraph → Rust → SMT →
+Lean selon disponibilité) et le tableau porte cost spec → cost.
+
+Sorties : JSON machine + Markdown lisible. Le script refait tout
+from scratch à chaque exécution (aucun cache).
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+REASON_ORDER = ("boucle", "mémoire", "appel", "frontend")
+
+
+def _line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def _back_edge(body):
+    """True si le corps contient un back-edge (boucle) : un `br` vers un
+    label DÉFINI avant ou à la ligne du branchement."""
+    label_lines = {}
+    for i, ln in enumerate(body.splitlines()):
+        m = re.match(r"\s*([\w.$-]+):", ln)
+        if m:
+            label_lines.setdefault(m.group(1), i)
+    for i, ln in enumerate(body.splitlines()):
+        for tgt in re.findall(r"label\s+%([\w.$-]+)", ln):
+            if tgt in label_lines and label_lines[tgt] <= i:
+                return True
+    return False
+
+
+def classify_function(body):
+    """Raison de rejet au niveau fonction (priorité décroissante), ou None
+    si la fonction est candidate au subset acyclique. Les raisons sont
+    explicites : c'est la colonne « rejets » du rapport — jamais masquée."""
+    low = body
+    if re.search(r"\b(call|callbr|invoke)\b", low):
+        return "appel"
+    if _back_edge(low):
+        return "boucle"
+    if re.search(r"\b(load|store|alloca|atomicrmw|cmpxchg)\b", low):
+        return "mémoire"
+    return None
+
+
+def extract_text(text, rel):
+    """Classification par fonction d'un texte LLVM. Retourne la liste de
+    dicts : name, line, reason (None = candidate), blocks, skips."""
+    from frontend import _ll_func_bodies, scan_ll_blocks
+    out = []
+    for fname, _params, body, ob in _ll_func_bodies(text):
+        reason = classify_function(body)
+        out.append({"name": fname, "file": rel,
+                    "line": _line_of(text, ob), "reason": reason,
+                    "blocks": [], "skips": []})
+    blocks, skipped = scan_ll_blocks(text)
+    by_name = {f["name"]: f for f in out}
+    for b in blocks:
+        e = by_name.get(b["func"])
+        if e is not None:
+            e["blocks"].append({"index": b.get("index"),
+                                "prog": b["prog"], "consts": b["consts"],
+                                "n_inputs": b["n_inputs"]})
+    for s in skipped:
+        e = by_name.get(s.get("func"))
+        if e is not None:
+            e["skips"].append({"reason": s["reason"]})
+    return out
+
+
+def run_prove(entry_blocks, name, plan):
+    """Pipeline complet sur les blocs d'une fonction — retourne par bloc
+    (status, cost, spec_cost). Sans oracle dispo, optimize le reporte
+    honnêtement (FAILED/NO_LEAN) : jamais de PROVED sans preuve."""
+    from pipeline import optimize
+    results = []
+    for b in entry_blocks:
+        nm = "spec_" + re.sub(r"[^\w]", "_", name)[:40]
+        try:
+            res = optimize(b["prog"], b["consts"], b["n_inputs"],
+                           name=f"{nm}_{b['index']}",
+                           smt_time_budget=plan["smt_budget"],
+                           node_budget=plan["node_budget"],
+                           engine_threads=plan["threads"],
+                           use_cache=False, verbose=False, lean="inline",
+                           width=64)
+            results.append({"index": b["index"],
+                            "status": res.get("status"),
+                            "cost": res.get("cost"),
+                            "spec_cost": res.get("spec_cost")})
+        except Exception as exc:
+            results.append({"index": b["index"], "status": "EXCEPTION",
+                            "cost": None, "spec_cost": None,
+                            "error": type(exc).__name__})
+    return results
+
+
+def summarize(funcs):
+    total = len(funcs)
+    rejected = [f for f in funcs if f["reason"] is not None]
+    candidates = [f for f in funcs if f["reason"] is None]
+    frontend_ok = [f for f in candidates if f["blocks"]]
+    n_blocks = sum(len(f["blocks"]) for f in funcs)
+    return {"total_functions": total, "rejected": len(rejected),
+            "candidates": len(candidates), "frontend_ok": len(frontend_ok),
+            "blocks": n_blocks,
+            "reject_reasons": sorted(
+                {f["reason"] for f in rejected})}
+
+
+def report_md(funcs, meta):
+    s = summarize(funcs)
+    lines = ["# Subset acyclique SPEC — rapport d'extraction",
+             "", f"- {meta}", ""]
+    lines += [
+        "Périmètre fail-closed : acyclique uniquement (boucles rejetées),"
+        " `load`/`store` rejetés, `gep`/`br`/`phi` acycliques acceptés"
+        " (0.5.3), `icmp` complet (0.5.4). Les rejets sont listés, pas"
+        " masqués.", ""]
+    lines.append(f"**Résumé : {s['total_functions']} fonction(s) — "
+                 f"{s['frontend_ok']} avec ≥ 1 bloc pur — "
+                 f"{s['rejected']} rejet(s) — {s['blocks']} bloc(s) pur(s)**")
+    if s["reject_reasons"]:
+        lines.append("")
+        lines.append("Raisons de rejet : " + ", ".join(s["reject_reasons"]))
+    lines += ["",
+              "| fonction | fichier:ligne | rejet | blocs purs | "
+              "blocs prouvés | coût (spec → coût) |",
+              "|---|---|---|---|---|---|"]
+    for f in funcs:
+        proven = [b for b in f.get("results", [])
+                  if b.get("status") in ("PROVED", "CACHED",
+                                         "CACHED_EXHAUSTIVE")]
+        costs = [f"{b['spec_cost']} → {b['cost']}" for b in proven
+                 if b.get("cost") is not None]
+        lines.append(
+            f"| `{f['name']}` | {f['file']}:{f['line']} "
+            f"| {f['reason'] or '—'} | {len(f['blocks'])} "
+            f"| {len(proven)} | {'; '.join(costs) or '—'} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("dir_ll", help="répertoire de fichiers .ll (ou fichier)")
+    ap.add_argument("--json", default=None, metavar="CHEMIN")
+    ap.add_argument("--md", default=None, metavar="CHEMIN")
+    ap.add_argument("--prove", action="store_true",
+                    help="lance le pipeline complet (egraph/Rust/SMT/Lean) "
+                         "sur chaque bloc pur — sinon classification "
+                         "frontend seule")
+    ap.add_argument("--profile", default=None, metavar="PROFIL")
+    ap.add_argument("--limit", type=int, default=None,
+                    help="limite le nombre de fonctions prouvées")
+    args = ap.parse_args(argv)
+
+    src = args.dir_ll
+    files = []
+    if os.path.isfile(src):
+        files.append(src)
+    else:
+        for dirpath, _dirs, names in os.walk(src):
+            files += [os.path.join(dirpath, n) for n in sorted(names)
+                      if n.lower().endswith(".ll")]
+    if not files:
+        print(f"aucun .ll trouvé sous {src}", file=sys.stderr)
+        return 2
+
+    plan = None
+    if args.prove:
+        from resources import resolve_resource_plan
+        plan = resolve_resource_plan(
+            profile=args.profile or os.environ.get("AEGIS_PROFILE")
+            or "balanced")
+
+    funcs, n_done = [], 0
+    for path in files:
+        rel = os.path.relpath(path, src if os.path.isdir(src)
+                              else os.path.dirname(src))
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        for entry in extract_text(text, rel):
+            if args.prove and entry["blocks"] and entry["reason"] is None \
+                    and (args.limit is None or n_done < args.limit):
+                n_done += len(entry["blocks"])
+                entry["results"] = run_prove(entry["blocks"],
+                                             entry["name"], plan)
+            funcs.append(entry)
+
+    s = summarize(funcs)
+    print(f"fonctions : {s['total_functions']} | ≥1 bloc pur : "
+          f"{s['frontend_ok']} | rejets : {s['rejected']} "
+          f"({', '.join(s['reject_reasons']) or '—'}) | "
+          f"blocs purs : {s['blocks']}")
+    if args.prove:
+        proven = sum(1 for f in funcs for b in f.get("results", [])
+                     if b.get("status") in ("PROVED", "CACHED",
+                                            "CACHED_EXHAUSTIVE"))
+        print(f"blocs prouvés : {proven}")
+
+    out = {"meta": {"source": src, "prove": bool(args.prove),
+                    "profile": args.profile},
+           "summary": s, "functions": funcs}
+    if args.json:
+        d = os.path.dirname(os.path.abspath(args.json)) or "."
+        os.makedirs(d, exist_ok=True)
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=1, default=str)
+        print(f"JSON → {args.json}")
+    if args.md:
+        import aegis_bv
+        md = report_md(funcs, f"source : {src} ; version : "
+                              f"{aegis_bv.__version__} ; prove : "
+                              f"{bool(args.prove)}")
+        d = os.path.dirname(os.path.abspath(args.md)) or "."
+        os.makedirs(d, exist_ok=True)
+        with open(args.md, "w", encoding="utf-8") as f:
+            f.write(md)
+        print(f"Markdown → {args.md}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
