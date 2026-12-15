@@ -367,10 +367,20 @@ class TestLoopIdioms051(unittest.TestCase):
                              bin(x).count("1"), hex(x))
 
     def test_certify_true_without_lean_is_noop(self):
-        new, rep = ll_ast.loop_idiom_pass(_LINEAR_ACC, certify=True)
-        if not HAVE_LEAN:
-            self.assertEqual(rep["linear_acc"], 0)
-            self.assertEqual(new, _LINEAR_ACC)
+        # Absence de Lean FORCÉE (pas déduite du snapshot module-level
+        # HAVE_LEAN) : cli.py injecte ~/.elan/bin dans os.environ["PATH"]
+        # à l'import — un HAVE_LEAN calculé avant peut être faux pendant
+        # que run_lean trouve un lean réel plus tard dans la suite
+        # (bug constaté Colab : linear_acc == 1 avec HAVE_LEAN False).
+        from lean_server import ServerUnavailable
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("lean_server.run_via_server",
+                           side_effect=ServerUnavailable("sans lean")), \
+                mock.patch("subprocess.run",
+                           side_effect=FileNotFoundError(2, "lean")):
+            new, rep = ll_ast.loop_idiom_pass(_LINEAR_ACC, certify=True)
+        self.assertEqual(rep["linear_acc"], 0)
+        self.assertEqual(new, _LINEAR_ACC)
 
     @unittest.skipUnless(HAVE_LEAN, "Lean 4 absent — preuve en CI")
     def test_linear_acc_lean_certificate(self):
@@ -427,11 +437,19 @@ class TestSlpWide051(unittest.TestCase):
         self.assertIn("load <4 x i32>, ptr %p, align 16", new)
 
     def test_certify_true_without_lean_is_noop(self):
+        # Absence de Lean FORCÉE (voir TestLoopIdioms051 : le snapshot
+        # HAVE_LEAN peut diverger du PATH runtime après l'auto-injection
+        # de cli.py).
+        from lean_server import ServerUnavailable
         sample = _slp_sample("i32", 8, align="32")
-        new, fused = mem_vec.vectorize_mem(sample, certify=True)
-        if not HAVE_LEAN:
-            self.assertEqual(fused, [])
-            self.assertEqual(new, sample)
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("lean_server.run_via_server",
+                           side_effect=ServerUnavailable("sans lean")), \
+                mock.patch("subprocess.run",
+                           side_effect=FileNotFoundError(2, "lean")):
+            new, fused = mem_vec.vectorize_mem(sample, certify=True)
+        self.assertEqual(fused, [])
+        self.assertEqual(new, sample)
 
     def test_lean_kernels_well_formed(self):
         for (eb, ln) in ((32, 4), (32, 8), (8, 16)):
