@@ -47,7 +47,7 @@
 - `resources.py` : profils eco/balanced/max/extreme (RAM/CPU/budgets).
 - `emitcode.py` : émission C99/Rust (refus sans PROVED).
 - `mca_cost.py` : coût matériel llvm-mca (+ `--bench-vs-llvm` avant/après).
-- `cli.py` / `menu.py` / `i18n.py` + `locales/{en,fr}` : interface bilingue.
+- `cli.py` / `menu.py` / `i18n.py` + `aegis_bv/locales/{en,fr}` : interface bilingue.
 - `diagnose.py` : diagnostic d'échec actionnable (n'affaiblit jamais).
 - `cargo_aegis.py` (`cargo-aegis`), `action.yml`, `app.py`
   (`aegis-playground`) : écosystème 1-clic.

@@ -257,26 +257,30 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
             if mode == "simple":
                 if op == "udiv":
                     continue
-                # 0.4.9 — urem simple : S1 + S2 réécrits sur le but, puis
-                # fermeture EUCLIDIENNE sans omega lourd : x = d*q + r fait
-                # de `x + q*(W-d)` un terme `r + q*W`, dont le mod W tombe
-                # par `Nat.add_mul_mod_self_left/right` (rfl). Le pont
-                # hin/hcl (dont l'omega échouait en CI sur d ≥ 5) disparaît.
+                # 0.5.1 — schéma calé sur le but post-simp RÉEL (diag CI
+                # trace_state) : le candidat urem donne
+                # `(x + (f % W / 2^s * (W-d)) % W) % W = x % d` où
+                # f = x*M/W — le produit est ENVELOPPÉ d'un `% W` (congruence
+                # toNat_mul), les ponts hsp/add_mul_mod de 0.4.9 ne matchaient
+                # JAMAIS et l'omega final sur le but entier produisait un
+                # terme trop profond pour le kernel. Fermeture : hst0 (strip
+                # auto, f % W → f), rw hQ (f / 2^s → x/d), puis omega sur le
+                # résiduel linéaire petit avec hdm (x = d*q + r).
                 euc = (f"{d} * ({var}.toNat / {d}) + {var}.toNat % {d}"
                        f" = {var}.toNat")
-                hsplit = (f"{var}.toNat + ({var}.toNat / {d})"
-                          f" * {W - d} = {var}.toNat % {d}"
-                          f" + ({var}.toNat / {d}) * {W}")
+                # 0.5.1 — PAS de `try omega` en queue de bloc : inline, il
+                # tournait avec le contexte gras (hst0 + hQ = atomes x*M/W
+                # imbriqués) et son terme de preuve tuait le KERNEL
+                # (« deep recursion », run 49413889011 — `try` n'attrape
+                # pas une erreur kernel). La fermeture est faite par le
+                # omega final du juge, APRÈS purge des faits (cf.
+                # _fat_fact_names dans lean_judge) : contexte {hlt, hdm},
+                # forme exacte de la sonde T1 (validée CI).
                 line = "\n".join([
                     f"have hQ{d} : {c} / {2 ** s} = {var}.toNat / {d}"
                     f" := by omega",
                     f"try rw [hQ{d}]",
                     f"have hdm{d} : {euc} := Nat.div_add_mod {var}.toNat {d}",
-                    f"have hsp{d} : {hsplit} := by omega",
-                    f"try rw [hsp{d}]",
-                    "try rw [Nat.add_mul_mod_self_left]",
-                    "try rw [Nat.add_mul_mod_self_right]",
-                    "try omega",
                 ])
             else:
                 mp = m - W
@@ -297,7 +301,6 @@ def lean_nat_facts(spec_prog, consts, n_inputs, width, var="x"):
                     f"try rw [hst3{d}]",
                     f"have hQ{d} : {core} = {var}.toNat / {d} := by omega",
                     f"try rw [hQ{d}]",
-                    "try omega",
                 ])
         if line not in seen:
             seen.add(line)

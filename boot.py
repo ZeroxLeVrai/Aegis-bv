@@ -93,17 +93,19 @@ def _mini_select():
 
 
 def _mini_load(lang):
-    """Télécharge UNIQUEMENT `locales/<lang>/strings.json` vers le cache."""
+    """Télécharge UNIQUEMENT `aegis_bv/locales/<lang>/strings.json` (cache)."""
     root = os.path.dirname(os.path.abspath(__file__))
-    local = os.path.join(root, "locales", lang, "strings.json")
-    if os.path.isfile(local):
-        return local
+    for base in (os.path.join(root, "aegis_bv"),
+                 root):
+        local = os.path.join(base, "locales", lang, "strings.json")
+        if os.path.isfile(local):
+            return local
     cache = os.path.join(os.path.expanduser("~"), ".cache", "aegis-bv",
                          "locales", lang, "strings.json")
     if os.path.isfile(cache):
         return cache
     url = ("https://raw.githubusercontent.com/ZeroxLeVrai/Aegis-bv/main/"
-           f"locales/{lang}/strings.json")
+           f"aegis_bv/locales/{lang}/strings.json")
     try:
         with urllib.request.urlopen(url, timeout=30) as resp:
             data = resp.read()

@@ -69,7 +69,8 @@ class TestConstMulCache(unittest.TestCase):
         self.assertTrue(os.path.exists(path))
         self.assertEqual(os.path.basename(path), "const_mul_cache.json")
         import json
-        data = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
         self.assertIn("64:45", data)
         # 2e appel : même résultat SANS relancer la recherche (BFS patché).
         with unittest.mock.patch.object(

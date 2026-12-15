@@ -75,6 +75,7 @@ import Std.Tactic.BVDecide
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 4096
 set_option linter.unusedVariables false
+set_option linter.unusedSimpArgs false
 """
 
 # V24 : config bv_decide RENFORCÉE (escalade uniquement). Preuve standard
@@ -113,11 +114,13 @@ def _tactic(boost):
 # Fail-closed : ce chemin ne se déclenche QUE sur une spec contenant udiv/urem
 # (ou un candidat mulhu) ; toute autre spec garde le code bv_decide octet par
 # octet (compatibilité lean_sha des caches V13-V24).
-_NAT_SIMP = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
-             "BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or, "
-             "BitVec.toNat_and, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, "
-             "Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, "
-             "Nat.or_self")
+_NAT_SIMP_BV = ("BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_mul, "
+                "BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_or, "
+                "BitVec.toNat_and, BitVec.toNat_ushiftRight, "
+                "BitVec.toNat_ofNat")
+_NAT_SIMP_NAT = ("Nat.shiftRight_eq_div_pow, Nat.reducePow, "
+                 "Nat.reduceMod, Nat.or_self")
+_NAT_SIMP = _NAT_SIMP_BV + ", " + _NAT_SIMP_NAT
 
 # 0.4.1 — chemin « ring » (const_mul) : les chaînes de multiplication par
 # constante (x*315 → shl/add/sub) sont des identités LINÉAIRES sur Z/2^w.
@@ -237,6 +240,85 @@ def _aux_thms(name, sig, width, arity, cand_nat):
     return "\n".join(out)
 
 
+def _zeta_expand(body):
+    """Réduit les `let tN := (e); …` d'un corps Lean (zeta).
+
+    La forme expandie est DÉFEQ au `let` (zeta est définitionnel) : `show`
+    la consomme sans terme de preuve. Nécessaire au transfert par `rw` :
+    les lemmes toNat_* ne voient pas à travers une référence `tN` liée par
+    let, et les faits constdiv sont énoncés sur la forme expandie."""
+    s = (body or "").strip()
+    while s.startswith("let "):
+        m = re.match(r"^let (\w+) := \((.*?)\); (?=\S)", s, re.S)
+        if not m:
+            break
+        s = re.sub(rf"\b{m.group(1)}\b", f"({m.group(2)})",
+                   s[m.end():]).strip()
+    return s
+
+
+def _rw_endgame_lines(cand_nat, targ_nat, width):
+    """Transfert toNat par `rw` ciblés (0.5.1, P0 constdiv).
+
+    Diag CI (sondes pa/pd5/pd7, run 49418899828) : la chaîne
+    `simp only [toNat_*]` sur le terme mulhu imbriqué produit un terme de
+    preuve trop profond pour le KERNEL (« deep recursion », reproduit
+    standalone par pa) — `try` n'attrape pas une erreur kernel. Le
+    transfert par `rw` lemma-par-lemma produit des Eq.mpr peu profonds ;
+    les `let` du candidat sont consommés par `show` (zeta définitionnel)
+    et les littéraux `v % 2^w` / `2^s` par des `have … := by rfl`.
+    Chaque rw est `try`-protégé : absent du but → sans effet ; 3 passages
+    pour les expositions successives (add → mul → ushiftRight → ofNat)."""
+    lines = []
+    cycle = (["BitVec.toNat_udiv", "BitVec.toNat_ushiftRight",
+              "BitVec.toNat_add", "BitVec.toNat_sub", "BitVec.toNat_mul",
+              "BitVec.toNat_umod", "BitVec.toNat_and", "BitVec.toNat_or"]
+             + ["BitVec.toNat_ofNat"] * 4
+             + ["Nat.shiftRight_eq_div_pow"] * 2)
+    for lemma in cycle * 3:
+        lines.append(f"try rw [{lemma}]")
+    text = f"{cand_nat} {targ_nat}"
+    shifts = sorted({int(m) for m in re.findall(r">>> (\d+)", text)})
+    lits = sorted({int(m) for m in re.findall(r"(\d+) : BitVec", text)}
+                  | {int(m) for m in
+                     re.findall(r"BitVec\.ofNat \d+ (\d+)", text)})
+    W = 1 << width
+    for s in shifts:
+        if not 0 < s <= width:
+            continue
+        lines.append(f"have hp{2 ** s} : (2 : Nat) ^ {s} = {2 ** s}"
+                     f" := by rfl")
+        lines.append(f"try rw [hp{2 ** s}]")
+    for v in lits:
+        if v >= W:
+            continue
+        lines.append(f"have hk{v} : ({v} : Nat) % 2 ^ {width} = {v}"
+                     f" := by rfl")
+        lines.append(f"try rw [hk{v}]")
+    lines.append(f"have hw{width} : (2 : Nat) ^ {width} = {W} := by rfl")
+    lines.append(f"try rw [hw{width}]")
+    return lines
+
+
+def _fat_fact_names(nat_facts):
+    """Noms des haves constdiv à PURGER avant le omega final (0.5.1).
+
+    Diag CI 49413889011 : le « kernel deep recursion » du théorème
+    principal vient du omega qui traîne en contexte les faits à gros
+    atomes (hQ/hT/hst2… : divisions imbriquées sur x*M/W avec littéraux
+    2^64) — la sonde T1 prouve que le MÊME but résiduel passe avec le
+    contexte minimal {hlt, hdm}. Les have sont consommés par les `try rw`
+    AVANT la purge ; hdm (terme) et hmask (pow2) restent, le résiduel en
+    a besoin (T1). Le nom n'existe pas (bloc déjà clos) → `try`."""
+    names = []
+    for fact in (nat_facts or []):
+        for ln in fact.splitlines():
+            m = re.match(r"\s*have (\w+) :", ln)
+            if m and not m.group(1).startswith(("hdm", "hmask")):
+                names.append(m.group(1))
+    return names
+
+
 def _fact_aux_thms(name, sig, width, arity, nat_facts):
     """0.5.0 — externalisation des faits omega du chemin constdiv (banc
     réel : bench_div_1/2/3/5/7 s'auto-référençaient via des `have …
@@ -274,8 +356,45 @@ def _fact_aux_thms(name, sig, width, arity, nat_facts):
 
 
 def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
-             mode="nat"):
+             mode="nat", targ_nat=None):
     names = input_names(arity)
+    if nat_facts and mode in ("nat", "split") and targ_nat is not None:
+        # 0.5.1 P0 constdiv — endgame par `rw` ciblés (cf.
+        # _rw_endgame_lines) : la chaîne simp de transfert sur le terme
+        # mulhu imbriqué produit un terme trop profond pour le kernel
+        # (sonde pa, run 49418899828). `show` consomme defs + zeta
+        # (définitionnels), la lessive rw fait le transfert, puis strips,
+        # faits, purge et omega final (contexte {hlt, hdm} = sonde T1).
+        # Les bancs sans nat_facts (div_0/4/6, const_mul) gardent le
+        # chemin simp inchangé.
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  show ({_zeta_expand(cand_nat)}).toNat ="
+                 f" ({_zeta_expand(targ_nat)}).toNat"]
+        block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width}"
+                 f" := {n}.isLt" for k, n in enumerate(names)]
+        block.extend("  " + ln for ln in
+                     _rw_endgame_lines(cand_nat, targ_nat, width))
+        for i, (var, _mul, _div) in enumerate(_auto_strip_terms(cand_nat)):
+            k = names.index(var) if var in names else 0
+            if mode == "split":
+                block.append(f"  have hst{i} := {name}_hst{i}_aux "
+                             f"{names[k]} {_bound_name(k)}")
+            else:
+                t = f"({var}.toNat * {_mul} / {_div})"
+                block.append(f"  have hst{i} : {t} % {_div} = {t}"
+                             f" := by omega")
+            block.append(f"  try rw [hst{i}]")
+        _aux_txt, fact_lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+        block.extend(fact_lines)
+        fat = _fat_fact_names(nat_facts)
+        strips = [f"hst{i}"
+                  for i in range(len(_auto_strip_terms(cand_nat)))]
+        block.append("  try clear " + " ".join(fat + strips))
+        block.append("  try omega")
+        lines.extend(block)
+        return "\n".join(lines) + "\n"
     block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width} := {n}.isLt"
              for k, n in enumerate(names)]
     if mode == "split":
@@ -292,16 +411,48 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
         block.extend(fact_lines)
     else:
         block.extend(_auto_strips(cand_nat))
-        block.extend("  " + ln for fact in (nat_facts or [])
-                     for ln in fact.splitlines())
+        # 0.5.1 — externalisation des faits dans les DEUX modes : le
+        # `have … := by omega` inline (mode nat) voyait le strip hst0 en
+        # contexte (atome x*M/W supplémentaire) et le trailing `try omega`
+        # du bloc voyait TOUT le contexte gras — deux sources de « kernel
+        # deep recursion » que `try` ne peut pas attraper (erreur kernel,
+        # pas erreur de tactique). Les auxiliaires sont prouvés hors
+        # contexte (sondes T1/aux CI 49413889011 : OK dans les deux cas).
+        _aux_txt, fact_lines = _fact_aux_thms(name, sig, width, arity,
+                                              nat_facts)
+        block.extend(fact_lines)
+    fat = _fat_fact_names(nat_facts)
+    if fat:
+        # Purge des faits consommés par les rw : le omega final hérite du
+        # contexte minimal {hlt, hdm} — la forme exacte de la sonde T1
+        # (validée CI, kernel OK) au lieu du contexte à atomes imbriqués.
+        # Les strips hst{i} sont purgés AUSSI quand des faits constdiv
+        # existent (après rw, le but ne contient plus x*M/W) — uniquement
+        # dans ce cas : les bancs sans nat_facts (div_0/4/6, const_mul)
+        # gardent leur comportement actuel.
+        strips = [f"hst{i}" for i in range(len(_auto_strip_terms(cand_nat)))]
+        block.append("  try clear " + " ".join(fat + strips))
     block.append("  try omega")
-    simp_set = _RING_SIMP if mode == "ring" else _NAT_SIMP
-    lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
-             "  apply BitVec.eq_of_toNat_eq",
-             f"  simp only [{name}_cand, {name}_targ, {simp_set}]",
-             # all_goals : simp peut clore le but seul (x/8 → x >>> 3) — un
-             # `have` hors but leverait « No goals » (diag passe 11, div8).
-             "  all_goals"]
+    if mode == "ring":
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  simp only [{name}_cand, {name}_targ, {_RING_SIMP}]",
+                 "  all_goals"]
+    else:
+        # V25.4 — simp SCINDÉ en 3 appels try-protégés : un unique
+        # `simp only [defs + toNat_* + reduce*]` construisait un terme de
+        # preuve trop profond pour le KERNEL sur les candidats urem/div à
+        # magic 64 bits (« deep recursion detected », banc div_1/2/3/5/7 ;
+        # div_0 passait — structure sans add/mul imbriqués). Chaque appel
+        # produit des congruences moins imbriquées ; `try` tolère un appel
+        # sans progrès ou un but déjà clos (x/8 → x >>> 3 : simp peut
+        # clore seul — un `have` hors but lèverait « No goals »).
+        lines = [f"theorem {name} {sig} : {call_c} = {call_t} := by",
+                 "  apply BitVec.eq_of_toNat_eq",
+                 f"  simp only [{name}_cand, {name}_targ]",
+                 f"  try simp only [{_NAT_SIMP_BV}]",
+                 f"  try simp only [{_NAT_SIMP_NAT}]",
+                 "  all_goals"]
     lines.extend("  " + ln if i == 0 else "  " + ln
                  for i, ln in enumerate(block))
     return "\n".join(lines) + "\n"
@@ -335,12 +486,15 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
         aux = _aux_thms(name, sig, width, arity, cand_n) if mode == "split" \
             else ""
-        if mode == "split":
-            fact_aux, _lines = _fact_aux_thms(name, sig, width, arity,
-                                              nat_facts)
-            aux = (aux + "\n" + fact_aux) if fact_aux else aux
+        # 0.5.1 : fact_aux émis dans les DEUX modes (cf. _nat_thm — les
+        # `have … := by omega` inline du mode nat sont une source de
+        # « kernel deep recursion » ; en aux, contexte = {hlt} seul).
+        fact_aux, _lines = _fact_aux_thms(name, sig, width, arity,
+                                          nat_facts)
+        if fact_aux:
+            aux = (aux + "\n" + fact_aux) if aux else fact_aux
         thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                       nat_facts, mode=mode)
+                       nat_facts, mode=mode, targ_nat=targ_n)
         return (LEAN_HEADER_NAT + "\n" + d_targ + "\n" + d_cand + "\n" + aux
                 + thm + f"\n#print axioms {name}\n")
     else:
@@ -470,7 +624,7 @@ def build_suite(entries, width=64, boost=False, nat_mode=None):
             aux = _aux_thms(name, sig, width, arity, cand_n) \
                 if mode == "split" else ""
             thm = _nat_thm(name, sig, call_c, call_t, width, arity, cand_n,
-                           facts, mode=mode)
+                           facts, mode=mode, targ_nat=targ_n)
             out.append(f"\n-- {name}  [{comment}]\n"
                        f"def {name}_targ {sig} : BitVec {width} := {targ_n}\n"
                        f"def {name}_cand {sig} : BitVec {width} := {cand_n}\n"

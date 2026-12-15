@@ -139,7 +139,7 @@ class TestMenuText(unittest.TestCase):
             return f.read()
 
     def _fr_locale(self):
-        with open(os.path.join(ROOT, "locales", "fr", "strings.json"),
+        with open(os.path.join(ROOT, "aegis_bv", "locales", "fr", "strings.json"),
                   encoding="utf-8") as f:
             return json.load(f)
 

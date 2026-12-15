@@ -46,4 +46,5 @@ py-modules = ["menu", "colab_setup", "boot", "app"]
 
 [tool.setuptools.package-data]
 aegis_bv = ["engine.rs", "README.md", "tcb_guard_kernel.rs",
-            "uarch_twin_kernel.rs"]
+            "uarch_twin_kernel.rs", "locales/en/strings.json",
+            "locales/fr/strings.json"]

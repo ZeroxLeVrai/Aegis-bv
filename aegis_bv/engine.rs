@@ -702,8 +702,14 @@ impl GlobalBudget {
 fn dfs(depth: usize, cur_cost: usize, max_cost: usize, last_hash: u64, cfg: &Cfg,
        regs: &mut [Vec64; MAX_REG], kz: &mut [u64; MAX_REG], ko: &mut [u64; MAX_REG],
        rh: &mut [u64; MAX_REG], prog: &mut [Inst; MAX_DEPTH], target: &Vec64,
-       consts: &[u64], seen: &AtomicSeenTable, budget: &GlobalBudget, ops: &[Op])
+       consts: &[u64], seen: &AtomicSeenTable, budget: &GlobalBudget, ops: &[Op],
+       stop: &AtomicBool)
        -> Option<(usize, usize)> {
+    // 0.5.1 : un autre thread a trouvé → on déplie immédiatement. Sans ce
+    // poll, le dfs d'UNE tâche peut dérouler tout le budget global restant
+    // pendant que les autres threads attendent à la barrière (stall CI
+    // mul:0,1 : 0,1 s × N puis >60 s / >12 min selon l'ordonnancement).
+    if stop.load(Ordering::Relaxed) { return None; }
     if depth > 0 && accepts(depth, last_hash, cfg, regs, kz, prog, target) {
         return Some((cur_cost, depth));
     }
@@ -730,7 +736,7 @@ fn dfs(depth: usize, cur_cost: usize, max_cost: usize, last_hash: u64, cfg: &Cfg
                         }
                         if let Some(r) = dfs(depth + 1, new_cost, max_cost, h, cfg,
                                              regs, kz, ko, rh, prog, target, consts,
-                                             seen, budget, ops) { return Some(r); }
+                                             seen, budget, ops, stop) { return Some(r); }
                     }
                 }
                 continue;
@@ -750,7 +756,7 @@ fn dfs(depth: usize, cur_cost: usize, max_cost: usize, last_hash: u64, cfg: &Cfg
                         }
                         if let Some(r) = dfs(depth + 1, new_cost, max_cost, h, cfg,
                                              regs, kz, ko, rh, prog, target, consts,
-                                             seen, budget, ops) { return Some(r); }
+                                             seen, budget, ops, stop) { return Some(r); }
                     }
                 }
             }
@@ -966,11 +972,20 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
             // découverts par une paire (coût(b) ≥ 1) : sans ce filet, le chemin
             // granulaire rate tout programme singleton de coût m (ex. mul:0,1
             // à coût 5, protocole V17). On ajoute les singletons concernés.
+            // 0.5.1 : en TÊTE de batch — un singleton est un test O(1) sans
+            // dfs ; placés après les paires, une tâche paire au dfs gourmand
+            // pouvait épuiser le budget global AVANT que le compteur n'atteigne
+            // les singletons (stall non déterministe constaté en CI sur
+            // mul:0,1 coût 5 : 0,1 s × N puis >60 s — ordonnancement des
+            // threads). En tête, le gagnant singleton est testé avant tout
+            // dfs de paire : trouvé → found=true → tous les dfs s'arrêtent.
+            let mut singles = Vec::new();
             for &a in t1.iter() {
                 if a.op.cost() == m {
-                    v.push(Task { a, b: Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }, two: false });
+                    singles.push(Task { a, b: Inst { op: Op::Add, r1: 0, r2: 0, r3: 0 }, two: false });
                 }
             }
+            if !singles.is_empty() { singles.extend(v); v = singles; }
             batches.push(v);
         } else {
             batches.push(t1.iter().map(|&a| Task {
@@ -1053,7 +1068,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                             }
                             if let Some((c, l)) = dfs(1, ca, m, h0, &cfg, &mut regs, &mut kz,
                                                       &mut ko, &mut rh, &mut prog, &target,
-                                                      &consts, &seen, &gb, &ops_v) {
+                                                      &consts, &seen, &gb, &ops_v, &found) {
                                 found.store(true, Ordering::Relaxed);
                                 emit_found(&tx, &prog, l, c, &cfg, &consts);
                                 break;
@@ -1078,7 +1093,7 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                         }
                         if let Some((c, l)) = dfs(2, cab, m, h1, &cfg, &mut regs, &mut kz,
                                                   &mut ko, &mut rh, &mut prog, &target,
-                                                  &consts, &seen, &gb, &ops_v) {
+                                                  &consts, &seen, &gb, &ops_v, &found) {
                             found.store(true, Ordering::Relaxed);
                             emit_found(&tx, &prog, l, c, &cfg, &consts);
                             break;
@@ -1086,7 +1101,15 @@ fn run_levels(max_cost: usize, cfg: &Cfg, base_regs: &[Vec64; MAX_REG],
                     }
                 }
                 barrier.wait();
-                if found.load(Ordering::Relaxed) { break; }
+                // 0.5.1 — PAS de `break` sur found ici : le thread qui trouve
+                // pendant la phase de tâches du niveau li+1 attend à la
+                // barrière de CE niveau, alors que les autres — réveillés par
+                // la barrière du niveau li — verraient found=true et sortiraient
+                // de la boucle : barrière en quantité insuffisante → deadlock
+                // (stall CI mul:0,1, ~1 run/10 en multi-thread). La garde
+                // `if !found.load()` en tête de niveau saute déjà le travail :
+                // tous les threads traversent TOUTES les barrières, en
+                // lockstep, et la boucle se termine naturellement.
             }
         }));
         }
