@@ -830,11 +830,6 @@ def _solve_length(ctx, m, n_base, n_inputs, consts, reg_vals, target_vals,
                     ctx.or_b(ctx.not_(r1_sels[i][j]),
                              ctx.not_(r1_sels[i + 1][l]))))
 
-    if os.environ.get("AEGIS_SMT_LOC") == "1":
-        from smt_loc import add_location_constraints
-        add_location_constraints(ctx, m, n_base, K, op_sels, r1_sels,
-                                 r2_sels, r3_sels, ops)
-
     if cost_cap is not None:
         cost_terms = []
         for i in range(m):
