@@ -219,7 +219,11 @@ One-command Colab demo:
   (opt-in ProcessPoolExecutor pre-computation of the pipeline stage with
   engine_threads=1 per worker — N benches in parallel beat N/2 sequential
   at 2 threads on small hosts; default 1 = sequential, unchanged),
-  benchmark `--cold` mode (0.5.4 follow-up documented), version alignment.
+  benchmark `--cold` mode (0.5.4 follow-up documented), SPEC acyclic
+  extractor (`benchmarks/spec_extract.py`: per-function fail-closed
+  classification — loops/memory/calls rejected explicitly with
+  file:line — pure-block extraction, optional `--prove` full pipeline,
+  reproducible JSON + Markdown outputs), version alignment.
 - 0.5.4: fail-closed reporting fix in the [TCB] pipeline line
   (a rejected candidate's Lean FAIL status no longer leaks into a PROVED
   line; the proved candidate's own audited status is always shown),
