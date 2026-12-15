@@ -985,7 +985,7 @@ def main(argv=None):
     print("═" * 70)
     res = optimize(spec_prog, consts, n_inputs, name=name, max_cost=args.max_cost,
                    smt_instrs=args.smt_instrs, use_cache=not args.no_cache, width=args.width,
-                   cfg=cfg,
+                   cfg_label=cfg,
                    free_consts=args.free_consts, demanded=demanded, engine_threads=args.engine_threads,
                    race=not args.no_race, use_sketch=args.sketch,
                    # 0.4.3 : le DÉFAUT est le mode Anytime borné (fast=False)

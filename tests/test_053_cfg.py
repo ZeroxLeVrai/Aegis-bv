@@ -318,7 +318,7 @@ class TestTcbCfgField(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stderr(buf):
             pipeline.optimize([("add", 0, 1, 0, 0)], [0, 1], 1,
-                              name="cfgprobe", width=999, cfg="diamond", verbose=False)
+                              name="cfgprobe", width=999, cfg_label="diamond", verbose=False)
         line = [l for l in buf.getvalue().splitlines()
                 if l.startswith("[TCB] pipeline cfgprobe")]
         self.assertTrue(line)
