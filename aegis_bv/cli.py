@@ -508,10 +508,21 @@ def _compile_c_mode(args):
     except Exception:
         pass
     ll, n_lut = fold_constant_luts(ll)
+    from ll_ast import inline_pure_callees, loop_idiom_pass
+    try:
+        ll, n_inl = inline_pure_callees(ll)
+    except Exception:
+        n_inl = 0
+    try:
+        ll, rep = loop_idiom_pass(ll, certify=True, verbose=False)
+        n_loop = rep.get("linear_acc", 0) + rep.get("kernighan", 0)
+    except Exception:
+        n_loop = 0
     from frontend import scan_ll_blocks
     blocks, skipped = scan_ll_blocks(ll)
     print(f"--compile-c : {len(blocks)} îlot(s) pur(s) "
-          f"({len(skipped)} ignoré(s), {n_lut} table(s) de constantes pliée(s))")
+          f"({len(skipped)} ignoré(s), {n_lut} table(s) pliée(s), "
+          f"{n_inl} appel(s) inliné(s), {n_loop} boucle(s) réduite(s))")
     if not blocks:
         return 4
     from pipeline import optimize
