@@ -15,6 +15,16 @@ Historique des versions. La version courante est documentée dans
   est conservé sans l'encodage (le bug historique
   `value '2' does not fit into a bit-vector of size '1'` ne peut plus
   survenir).
+- **Extracteur SPEC acyclique** (`benchmarks/spec_extract.py`) :
+  mesure HONNÊTE de la couverture frontend sur un corpus LLVM réel
+  (SPEC CPU 2017 compilé `clang -S -emit-llvm`, ou tout arbre de .ll).
+  Classification fail-closed par fonction (boucle/back-edge, mémoire
+  `load`/`store`, appel — rejets explicites avec fichier:ligne, jamais
+  masqués), extraction des blocs purs (chemin `scan_ll_blocks` testé),
+  option `--prove` (pipeline complet par bloc, statuts honnêtes).
+  Sorties reproductibles from scratch : JSON + Markdown
+  (`benchmarks/spec_acyclic.json`, `docs/spec_acyclic.md` générés au
+  run). 7 tests dédiés (classification, priorités, résumé, rapport).
 - **Banc `--jobs N`** (`benchmarks/run.py`, opt-in) : pré-calcul des
   optimisations en parallèle via `ProcessPoolExecutor`, un worker par
   banc avec `engine_threads=1` — sur une petite machine, N bancs en

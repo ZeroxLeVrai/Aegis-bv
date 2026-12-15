@@ -157,7 +157,11 @@ Démo Colab en une commande :
   ProcessPoolExecutor, engine_threads=1 par worker — N bancs en
   parallèle battent N/2 séquentiels à 2 threads sur petites machines ;
   défaut 1 = séquentiel, inchangé), mode `--cold` du banc (suivi 0.5.4
-  documenté), alignement de version.
+  documenté), extracteur SPEC acyclique (`benchmarks/spec_extract.py` :
+  classification fail-closed par fonction — boucles/mémoire/appels
+  rejetés explicitement avec fichier:ligne — extraction des blocs
+  purs, option `--prove` pipeline complet, sorties JSON + Markdown
+  reproductibles), alignement de version.
 - 0.5.4 : correctif fail-closed du reporting [TCB] (le statut
   Lean FAIL d'un candidat refusé ne fuit plus dans une ligne PROVED ;
   le statut audité du candidat prouvé est toujours affiché), décomposition
