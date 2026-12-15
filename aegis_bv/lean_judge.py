@@ -18,6 +18,29 @@ import time
 
 from ir import LeanConfig, input_names  # noqa: F401  (ré-export : source de vérité unique)
 
+
+def _repo_lean_env():
+    """0.5.5 — épingle le toolchain Lean du dépôt pour chaque invocation.
+
+    Les preuves sont calibrées pour la version de `lean-toolchain` (racine
+    du dépôt). elan résout ELAN_TOOLCHAIN AVANT le default local : en
+    passant cette variable à chaque subprocess `lean` (et au serveur de
+    lean_server), la version est garantie même si le process appelant
+    tourne hors du dépôt avec un default elan plus récent (bug constaté :
+    Lean 4.37 par défaut cassait 13 preuves — `unsolved goals` — par
+    changement de comportement des tactics entre versions). Ne surcharge
+    JAMAIS un ELAN_TOOLCHAIN déjà posé par l'utilisateur."""
+    if os.environ.get("ELAN_TOOLCHAIN"):
+        return {}
+    tc = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      os.pardir, "lean-toolchain")
+    try:
+        with open(tc, encoding="utf-8") as f:
+            v = f.read().strip()
+        return {"ELAN_TOOLCHAIN": v} if v else {}
+    except OSError:
+        return {}
+
 LEAN_VERSION = "leanprover/lean4:v4.28.0"
 PROOF_WIDTHS = (8, 16, 32, 64, 128)
 
@@ -715,7 +738,8 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         with open(path, "w") as f:
             f.write(lean_code)
         r = subprocess.run(["lean", path], capture_output=True, text=True,
-                           timeout=timeout)
+                           timeout=timeout,
+                           env={**os.environ, **_repo_lean_env()})
     except FileNotFoundError:
         return ("NO_LEAN", "lean introuvable (PATH ?)", 0.0)
     except subprocess.TimeoutExpired:

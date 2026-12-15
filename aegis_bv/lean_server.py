@@ -61,9 +61,11 @@ class LeanServer:
         lean = shutil.which("lean")
         if not lean:
             raise ServerUnavailable("lean introuvable (PATH ?)")
+        from lean_judge import _repo_lean_env
         self.proc = subprocess.Popen(
             [lean, "--server"], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={**os.environ, **_repo_lean_env()})
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
         self._initialize()
