@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.2`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.3`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.2
+## Aegis-bv 0.5.3
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.2** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.3** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -36,8 +36,11 @@ stdlib):
   metadata) — pure-DAG patterns that regex passes miss are now discovered
   and rewritten by `opt-aegis`. Scope note: 100 % is SYNTAX coverage for
   AST recognition; EXECUTION semantics remain a strict linear-SSA subset
-  (`phi`/`br`/`getelementptr` are recognized but not modeled — rejected
-  fail-closed by the scalar frontend, proved only for pure islands).
+  (`getelementptr` is lowered to pure address arithmetic since 0.5.3 —
+  pointers are 64-bit BitVecs, `base + Σ idx·sizeof` mul/add, with structs,
+  non-i64 indices and pointer arithmetic still rejected fail-closed;
+  `phi`/`br` are recognized but not modeled — rejected fail-closed by the
+  scalar frontend, proved only for pure islands).
 - **Alive2 semantics in Lean 4** (`llvm_flags.py`): every register is a
   pair `(val : BitVec w, poison : Bool)`; the poison refinement theorem
   (nsw/nuw/exact/disjoint) is proved by `bv_decide`, no Z3, no C++.
@@ -209,7 +212,11 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.2 (current): benchmark-panel speed (SMT-hard fmix64 blocks
+- 0.5.3 (current): `getelementptr` lowered to pure address arithmetic
+  in the scalar frontend (pointers as 64-bit BitVecs; `inbounds` accepted
+  as a documented choice — equivalence-preserving rewrites never add an
+  inbounds hypothesis), fix for conv/freeze after a binary op
+  (use-before-def), benchmark-panel speed (SMT-hard fmix64 blocks
   opt-in), dedicated ll_ast/mem_sym test coverage, option-matrix
   documentation, version alignment.
 - 0.5.1: inter-procedural inlining of pure callees, stack SROA
