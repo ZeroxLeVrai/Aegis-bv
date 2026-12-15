@@ -89,10 +89,10 @@ declare i64 @ext(i64)
 
 class TestVersion046(unittest.TestCase):
     def test_version_bumped(self):
-        self.assertEqual(aegis_bv.__version__, "0.5.1")
+        self.assertEqual(aegis_bv.__version__, "0.5.2")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.1"', f.read())
+            self.assertIn('version = "0.5.2"', f.read())
 
 
 class TestPureIslands(unittest.TestCase):

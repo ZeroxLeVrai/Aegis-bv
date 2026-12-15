@@ -93,6 +93,12 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: V19 smoke — découverte from scratch + preuve Lean 4
         run: python aegis_bv/ci_smoke.py
+      # Non bloquant PAR DÉCISION (0.5.2) : les timings sur runners partagés
+      # ne sont pas reproductibles — un seuil bloquant (ex. mean_gain ≥ 0.1)
+      # produirait des échecs de CI aléatoires. Les régressions de perf se
+      # surveillent sur l'artifact bench.json (uploadé ci-dessous), pas sur
+      # un seuil CI. Ne PAS passer ce step en blocking sans re-mesurer la
+      # variance sur plusieurs runs.
       - name: Benchmark V19 (non bloquant, mesures réelles du runner)
         continue-on-error: true
         run: python aegis_bv/bench.py --quick --threads 2 --json bench.json

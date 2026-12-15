@@ -5,7 +5,7 @@ Usage :
     python3 benchmarks/run.py [--limit N] [--json CHEMIN] [--cpu CPU]
                               [--profile PROFIL]
 
-Pour chacun des 50 benchmarks : clang -O3 -S -emit-llvm → llvm-mca
+Pour chacun des 46 benchmarks du panel : clang -O3 -S -emit-llvm → llvm-mca
 (mesure clang), puis pipeline Aegis-bv complet → llvm-mca sur l'IR
 AVANT et APRÈS optimisation. Le pipeline respecte le plan de ressources
 du profil actif (resolve_resource_plan : timeout SMT 15 s en balanced,
