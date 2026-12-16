@@ -154,8 +154,19 @@ class TestLLVMRejected(unittest.TestCase):
                 + ll("  %b = add i64 %x, 2\n  ret i64 %b").replace("@f", "@g"))
         self.reject(text)
 
-    def test_i32_param_rejected(self):
-        self.reject(ll("  ret i64 %x", params="i32 %x"))
+    def test_bare_param_ret_rejected(self):
+        self.reject(ll("  ret i64 %x"))
+
+    def test_i32_param_masked_faithful(self):
+        # 0.5.6 — abaissage fidèle : un paramètre i32 est masqué à
+        # l'entrée (valeur = zero-extend 64 bits), le ret suit.
+        prog, consts, n = parse_ll(
+            ll("  ret i64 %x", params="i32 %x"))
+        from ir import prog_on_tests
+        tests = [(0,), (2 ** 32 - 1,), (2 ** 32 + 5,), (7,)]
+        got = prog_on_tests(prog, consts, n, tests)
+        for (x,), g in zip(tests, got):
+            self.assertEqual(g, x & 0xFFFFFFFF)
 
     def test_three_params_rejected(self):
         self.reject(ll("  ret i64 %x",

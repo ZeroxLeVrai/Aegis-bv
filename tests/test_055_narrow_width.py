@@ -1,10 +1,13 @@
-"""Tests 0.5.5 — garde fail-closed largeur : les opérations scalaires
-iN ≠ i64 sont refusées, jamais abaissées silencieusement en 64 bits.
+"""Tests 0.5.6 — abaissage FIDÈLE des largeurs i8/i16/i32.
 
-L'IR interne est 64 bits ; seules les conversions scalaires (zext/trunc/
-sext) sont masquées fidèlement (0.4.1). Un `mul i32` abaissé sans masque
-produirait un programme interne DIFFÉRENT du programme LLVM source — la
-preuve Lean porterait sur autre chose. Refus explicite obligatoire.
+Convention de représentation : valeur iN = zero-extend 64 bits (dans
+[0, 2^w)). Fidélité : masquage d'ENTRÉE des paramètres iN, constantes
+masquées à la largeur (invariant V17 : collectées en passe 1), masque de
+SORTIE des ops non fermées sur [0, 2^w) (add/sub/mul/shl). Les opérations
+non modélisées restent REFUSÉES explicitement : i128 (ne tient pas dans
+l'IR interne 64 bits), `ashr iN` (extension de signe arithmétique) et
+`icmp signé iN`. Un refus n'est jamais masqué ; un abaissage n'est jamais
+infidèle.
 """
 import os
 import sys
@@ -16,7 +19,8 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from frontend import ll_narrow_reason, ll_narrow_types, scan_ll_blocks  # noqa: E402
+from frontend import ll_narrow_types, ll_unfaithful_reason, scan_ll_blocks  # noqa: E402
+from ir import prog_on_tests  # noqa: E402
 from benchmarks.spec_extract import classify_function, tracker  # noqa: E402
 
 M32_LL = """\\
@@ -33,19 +37,147 @@ define dso_local i64 @m64(i64 noundef %0) {
 }
 """
 
+ASHR32_LL = """\\
+define dso_local i32 @s32(i32 noundef %0) {
+  %3 = ashr i32 %0, 3
+  ret i32 %3
+}
+"""
 
-class TestNarrowWidthGuard(unittest.TestCase):
-    def test_i32_mul_lowered_is_not_faithful(self):
+ICMP_SLT32_LL = """\\
+define dso_local i32 @c32(i32 noundef %0, i32 noundef %1) {
+  %3 = icmp slt i32 %0, %1
+  %4 = select i1 %3, i32 1, i32 0
+  ret i32 %4
+}
+"""
+
+ICMP_ULT32_LL = """\\
+define dso_local i32 @c32u(i32 noundef %0, i32 noundef %1) {
+  %3 = icmp ult i32 %0, 10
+  %4 = select i1 %3, i32 1, i32 0
+  ret i32 %4
+}
+"""
+
+I128_LL = """\\
+define dso_local i128 @h128(i128 noundef %0) {
+  %3 = mul i128 %0, 3
+  ret i128 %3
+}
+"""
+
+TRUNC128_LL = """\\
+define dso_local i64 @t128(i64 noundef %0) {
+  %3 = zext i64 %0 to i128
+  %4 = trunc i128 %3 to i64
+  ret i64 %4
+}
+"""
+
+
+class TestNarrowWidthFaithfulLowering(unittest.TestCase):
+    def test_i32_mul_extracted_with_masks(self):
+        blocks, skipped = scan_ll_blocks(M32_LL)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 1)
+        prog = blocks[0]["prog"]
+        ands = [i for i in prog if i[0] == "and"]
+        self.assertGreaterEqual(len(ands), 2,
+                                "masque d'entrée + masque de sortie attendus")
+
+    def test_i32_mul_semantics_exact(self):
         blocks, _ = scan_ll_blocks(M32_LL)
+        b = blocks[0]
+        prog, consts, n = b["prog"], b["consts"], b["n_inputs"]
+        tests = [(0,), (1,), (2 ** 31,), (2 ** 32 - 1,), (123456789,)]
+        got = prog_on_tests(prog, consts, n, tests)
+        for (x,), g in zip(tests, got):
+            want = (x * (-2057702213 & 0xFFFFFFFF)) & 0xFFFFFFFF
+            self.assertEqual(g, want, f"mul i32 infidèle pour x={x}")
+
+    def test_i32_sub_wraps_like_llvm(self):
+        src = ("define dso_local i32 @s(i32 noundef %0) {\n"
+               "  %3 = sub i32 %0, 7\n"
+               "  ret i32 %3\n"
+               "}\n")
+        blocks, _ = scan_ll_blocks(src)
+        b = blocks[0]
+        tests = [(0,), (5,), (2 ** 32 - 1,)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x,), g in zip(tests, got):
+            self.assertEqual(g, (x - 7) & 0xFFFFFFFF)
+
+    def test_i32_and_or_closed_no_result_mask_needed(self):
+        src = ("define dso_local i32 @a(i32 noundef %0, i32 noundef %1) {\n"
+               "  %3 = and i32 %0, 255\n"
+               "  %4 = or i32 %3, %1\n"
+               "  ret i32 %4\n"
+               "}\n")
+        blocks, _ = scan_ll_blocks(src)
+        b = blocks[0]
+        tests = [(0, 2 ** 32 - 1), (2 ** 31, 2 ** 31), (4095, 1)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x, y), g in zip(tests, got):
+            self.assertEqual(g, ((x & 255) | y) & 0xFFFFFFFF)
+
+    def test_i32_shl_result_masked(self):
+        src = ("define dso_local i32 @s(i32 noundef %0) {\n"
+               "  %3 = shl i32 %0, 3\n"
+               "  ret i32 %3\n"
+               "}\n")
+        blocks, _ = scan_ll_blocks(src)
+        b = blocks[0]
+        tests = [(1,), (2 ** 30,), (2 ** 32 - 1,)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x,), g in zip(tests, got):
+            self.assertEqual(g, (x << 3) & 0xFFFFFFFF)
+
+    def test_i32_shl_amount_out_of_range_refused(self):
+        src = ("define dso_local i32 @s(i32 noundef %0) {\n"
+               "  %3 = shl i32 %0, 32\n"
+               "  ret i32 %3\n"
+               "}\n")
+        blocks, skipped = scan_ll_blocks(src)
         self.assertEqual(blocks, [])
-
-    def test_i32_mul_skipped_with_explicit_reason(self):
-        _, skipped = scan_ll_blocks(M32_LL)
         self.assertEqual(len(skipped), 1)
-        self.assertIn("i32", skipped[0]["reason"])
-        self.assertIn("fidèlement", skipped[0]["reason"])
+        self.assertIn("poison", skipped[0]["reason"])
 
-    def test_i64_mul_still_extracts(self):
+    def test_ashr_i32_refused(self):
+        blocks, skipped = scan_ll_blocks(ASHR32_LL)
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("ashr", skipped[0]["reason"])
+
+    def test_icmp_slt_i32_refused(self):
+        blocks, skipped = scan_ll_blocks(ICMP_SLT32_LL)
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("signé", skipped[0]["reason"])
+
+    def test_icmp_ult_i32_extracted_and_faithful(self):
+        blocks, skipped = scan_ll_blocks(ICMP_ULT32_LL)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 1)
+        b = blocks[0]
+        tests = [(0,), (9,), (10,), (2 ** 32 - 1,)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x,), g in zip(tests, got):
+            self.assertEqual(g, 1 if x < 10 else 0)
+
+    def test_i128_refused(self):
+        blocks, skipped = scan_ll_blocks(I128_LL)
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("i128", skipped[0]["reason"])
+
+    def test_i128_conversion_refused(self):
+        blocks, skipped = scan_ll_blocks(TRUNC128_LL)
+        self.assertEqual(blocks, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("i128", skipped[0]["reason"])
+
+    def test_i64_unchanged(self):
         blocks, skipped = scan_ll_blocks(M64_LL)
         self.assertEqual(len(blocks), 1)
         self.assertEqual(skipped, [])
@@ -72,22 +204,32 @@ class TestNarrowWidthGuard(unittest.TestCase):
             ["i32", "i32"])
         self.assertEqual(ll_narrow_types("ret i64 %x"), [])
 
-    def test_narrow_reason_message(self):
-        self.assertIn("i32", ll_narrow_reason("  %a = add i32 %x, %y\\n"))
-        self.assertIsNone(ll_narrow_reason("  %a = add i64 %x, %y\\n"))
-        self.assertIsNone(ll_narrow_reason("  %x = load i32, ptr %p\\n"))
+    def test_unfaithful_reason_scope(self):
+        self.assertIsNone(ll_unfaithful_reason("  %a = add i32 %x, %y\n"))
+        self.assertIsNone(ll_unfaithful_reason("  %a = add i64 %x, %y\n"))
+        self.assertIsNone(ll_unfaithful_reason("  %x = load i32, ptr %p\n"))
+        self.assertIn("ashr", ll_unfaithful_reason("  %a = ashr i32 %x, 3\n"))
+        self.assertIn("signé", ll_unfaithful_reason(
+            "  %c = icmp slt i32 %x, %y\n"))
+        self.assertIn("i128", ll_unfaithful_reason("  %a = mul i128 %x, 3\n"))
+        self.assertIsNone(ll_unfaithful_reason("  %a = ashr i64 %x, 3\n"))
 
     def test_classify_function_reports_largeur(self):
-        body = M32_LL.split("{", 1)[1]
+        body = ASHR32_LL.split("{", 1)[1]
         self.assertEqual(classify_function(body), "largeur")
+        body_m32 = M32_LL.split("{", 1)[1]
+        self.assertIsNone(classify_function(body_m32),
+                          "mul i32 est abaissé fidèlement : plus un rejet")
+        body128 = I128_LL.split("{", 1)[1]
+        self.assertEqual(classify_function(body128), "largeur")
         body64 = M64_LL.split("{", 1)[1]
         self.assertIsNone(classify_function(body64))
 
     def test_tracker_includes_largeur(self):
-        funcs = [{"name": "m32", "file": "t.ll", "line": 1,
+        funcs = [{"name": "s32", "file": "t.ll", "line": 1,
                   "reason": "largeur", "blocks": [], "skips": []}]
         t = tracker(funcs)
-        self.assertEqual(t["largeur"]["functions"], ["m32"])
+        self.assertEqual(t["largeur"]["functions"], ["s32"])
 
 
 if __name__ == "__main__":
