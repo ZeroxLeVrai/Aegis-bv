@@ -1,0 +1,74 @@
+{
+ "prove": false,
+ "sources": {
+  "clang_idioms.ll": "define i64 @fmix64(i64 noundef %k) {\nentry:\n  %shr1 = lshr i64 %k, 33\n  %xor1 = xor i64 %k, %shr1\n  %mul1 = mul i64 %xor1, -4132994306676758123\n  %shr2 = lshr i64 %mul1, 33\n  %xor2 = xor i64 %mul1, %shr2\n  %mul2 = mul i64 %xor2, -4306751008994232306\n  %shr3 = lshr i64 %mul2, 33\n  %res = xor i64 %mul2, %shr3\n  ret i64 %res\n}\n\ndefine i64 @speck_round(i64 noundef %x, i64 noundef %y, i64 noundef %k) {\nentry:\n  %x.rot = shl i64 %x, 8\n  %x.rot2 = lshr i64 %x, 56\n  %x.r = or i64 %x.rot, %x.rot2\n  %x.add = add i64 %x.r, %y\n  %x.x = xor i64 %x.add, %k\n  %y.rot = shl i64 %y, 3\n  %y.rot2 = lshr i64 %y, 61\n  %y.r = or i64 %y.rot, %y.rot2\n  %y.x = xor i64 %y.r, %x.x\n  %lo = and i64 %y.x, 4294967295\n  %x.hi = shl i64 %x.x, 32\n  %res = or i64 %x.hi, %lo\n  ret i64 %res\n}\n\ndefine i32 @clamp32(i32 noundef %x, i32 noundef %lim) {\nentry:\n  %c = icmp ult i32 %x, %lim\n  %r = select i1 %c, i32 %x, i32 %lim\n  ret i32 %r\n}\n\ndefine i32 @mul32_const(i32 noundef %x) {\nentry:\n  %r = mul i32 %x, -2057702213\n  ret i32 %r\n}\n\ndefine i32 @sar32(i32 noundef %x) {\nentry:\n  %r = ashr i32 %x, 3\n  ret i32 %r\n}\n\ndefine i32 @cmp_slt32(i32 noundef %x, i32 noundef %y) {\nentry:\n  %c = icmp slt i32 %x, %y\n  %r = select i1 %c, i32 1, i32 0\n  ret i32 %r\n}\n\ndefine i128 @hash128(i128 noundef %x) {\nentry:\n  %r = mul i128 %x, 3\n  ret i128 %r\n}\n\ndefine i64 @sum_loop(i64 noundef %n) {\nentry:\n  br label %loop\nloop:\n  %i = phi i64 [ 0, %entry ], [ %i.next, %loop ]\n  %i.next = add i64 %i, 1\n  %c = icmp ult i64 %i.next, %n\n  br i1 %c, label %loop, label %exit\nexit:\n  %s = mul i64 %i.next, %i.next\n  ret i64 %s\n}\n\ndefine i64 @load_add(ptr noundef %p) {\nentry:\n  %v = load i64, ptr %p, align 8\n  %r = add i64 %v, 1\n  ret i64 %r\n}\n\ndefine i64 @call_helper(i64 noundef %x) {\nentry:\n  %r = call i64 @fmix64(i64 noundef %x)\n  ret i64 %r\n}\n",
+  "spec_like.ll": "define i64 @xxh64_avalanche(i64 noundef %h) {\nentry:\n  %shr1 = lshr i64 %h, 33\n  %x1 = xor i64 %h, %shr1\n  %m1 = mul i64 %x1, -4132994306676758123\n  %shr2 = lshr i64 %m1, 33\n  %x2 = xor i64 %m1, %shr2\n  %m2 = mul i64 %x2, -4306751008994232306\n  %shr3 = lshr i64 %m2, 33\n  %res = xor i64 %m2, %shr3\n  ret i64 %res\n}\n\ndefine i64 @feistel1(i64 noundef %v) {\nentry:\n  %l = trunc i64 %v to i32\n  %l.z = zext i32 %l to i64\n  %r = lshr i64 %v, 32\n  %f = mul i64 %r, 2654435761\n  %f.m = and i64 %f, 4294967295\n  %nr = xor i64 %l.z, %f.m\n  %nr.hi = shl i64 %nr, 32\n  %res = or i64 %nr.hi, %r\n  ret i64 %res\n}\n\ndefine i64 @crc_table_step(ptr noundef %tab, i64 noundef %crc) {\nentry:\n  %idx = and i64 %crc, 255\n  %slot = getelementptr inbounds [256 x i64], ptr %tab, i64 0, i64 %idx\n  %e = load i64, ptr %slot, align 8\n  %shr = lshr i64 %crc, 8\n  %res = xor i64 %e, %shr\n  ret i64 %res\n}\n\ndefine i64 @crc_loop(i64 noundef %n) {\nentry:\n  br label %loop\nloop:\n  %i = phi i64 [ 0, %entry ], [ %i.next, %loop ]\n  %acc = phi i64 [ 4294967295, %entry ], [ %acc.next, %loop ]\n  %acc.shl = shl i64 %acc, 1\n  %i.next = add i64 %i, 1\n  %c = icmp ult i64 %i.next, %n\n  br i1 %c, label %loop, label %exit\nexit:\n  ret i64 %acc\n}\n"
+ },
+ "verdicts": {
+  "clang_idioms.ll": {
+   "functions": {
+    "call_helper": {
+     "blocks": 0,
+     "reason": "appel"
+    },
+    "clamp32": {
+     "blocks": 1,
+     "reason": null
+    },
+    "cmp_slt32": {
+     "blocks": 0,
+     "reason": "largeur"
+    },
+    "fmix64": {
+     "blocks": 1,
+     "reason": null
+    },
+    "hash128": {
+     "blocks": 0,
+     "reason": "largeur"
+    },
+    "load_add": {
+     "blocks": 0,
+     "reason": "mémoire"
+    },
+    "mul32_const": {
+     "blocks": 1,
+     "reason": null
+    },
+    "sar32": {
+     "blocks": 0,
+     "reason": "largeur"
+    },
+    "speck_round": {
+     "blocks": 1,
+     "reason": null
+    },
+    "sum_loop": {
+     "blocks": 1,
+     "reason": "boucle"
+    }
+   }
+  },
+  "spec_like.ll": {
+   "functions": {
+    "crc_loop": {
+     "blocks": 0,
+     "reason": "boucle"
+    },
+    "crc_table_step": {
+     "blocks": 1,
+     "reason": "mémoire"
+    },
+    "feistel1": {
+     "blocks": 1,
+     "reason": null
+    },
+    "xxh64_avalanche": {
+     "blocks": 1,
+     "reason": null
+    }
+   }
+  }
+ },
+ "version": 1
+}
