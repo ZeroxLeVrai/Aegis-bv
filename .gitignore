@@ -17,3 +17,6 @@ scan_report.json
 bench_results.json
 *.json.tmp
 learned_rules.json
+
+# Aegis-bench (Rust)
+benchmarks/aegis_bench/target/
