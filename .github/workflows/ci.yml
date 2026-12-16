@@ -155,3 +155,44 @@ jobs:
       - name: Suite de tests (noyau sans Lean/Bitwuzla, skips automatiques)
         run: python -m unittest discover -s tests -v
 
+  # 0.5.6 — différenciation matérielle : le cœur Aegis est IR-level, le
+  # modèle de coût uarch est optionnel. RISC-V via qemu-user : le noyau
+  # Python (parse → IR → e-graph → diagnostics) doit être identique sur
+  # toute archi. Non bloquant en v0 (qemu-user est lent et parfois
+  # capricieux) : un échec se voit, il ne gate pas la CI principale.
+  riscv64-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross-compil metadata des kernels Rust (riscv64gc, typecheck)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup target add riscv64gc-unknown-linux-gnu
+          mkdir -p /tmp/aegis_rs_rv
+          for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
+                   aegis_bv/uarch_twin_kernel.rs; do
+            rustc --edition 2021 --crate-type lib --emit=metadata \
+              --target riscv64gc-unknown-linux-gnu \
+              -o /tmp/aegis_rs_rv/$(basename "$f" .rs).rmeta "$f"
+            echo "OK $f (riscv64gc)"
+          done
+      - name: Suite de tests cœur sous qemu-riscv64 (skips oracles automatiques)
+        uses: uraimo/run-on-arch-action@v3
+        with:
+          arch: riscv64
+          distro: ubuntu22.04
+          githubToken: ${{ github.token }}
+          install: |
+            apt-get update -q
+            apt-get install -y -q python3 python3-pip file
+          run: |
+            python3 --version
+            python3 -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
+            python3 -m unittest discover -s tests
+
