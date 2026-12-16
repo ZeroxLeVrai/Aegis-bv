@@ -24,9 +24,13 @@ Sans `--prove` : classification frontend seule (rapide, aucun oracle,
 aucune preuve — statuts honnêtes, pas de « PROVED »). Avec `--prove` :
 chaque bloc pur passe par `pipeline.optimize` (egraph → Rust → SMT →
 Lean selon disponibilité) et le tableau porte cost spec → cost.
+`--jobs N` parallélise les preuves sur N processus (ordre préservé) ;
+`--cache` opt-in réutilise le cache — le lookup rejoue TOUJOURS la
+preuve Lean, jamais de livrable cru.
 
-Sorties : JSON machine + Markdown lisible. Le script refait tout
-from scratch à chaque exécution (aucun cache).
+Sorties : JSON machine + Markdown lisible. Par défaut, classification
+et preuves repartent de zéro à chaque exécution ; `--cache` opt-in
+réutilise les preuves (replay Lean au lookup).
 """
 import argparse
 import json
@@ -104,10 +108,12 @@ def extract_text(text, rel):
     return out
 
 
-def run_prove(entry_blocks, name, plan):
+def run_prove(entry_blocks, name, plan, use_cache=False):
     """Pipeline complet sur les blocs d'une fonction — retourne par bloc
     (status, cost, spec_cost). Sans oracle dispo, optimize le reporte
-    honnêtement (FAILED/NO_LEAN) : jamais de PROVED sans preuve."""
+    honnêtement (FAILED/NO_LEAN) : jamais de PROVED sans preuve.
+    use_cache : opt-in — le lookup rejoue TOUJOURS la preuve Lean (jamais
+    de livrable cru), le statut reste fail-closed."""
     from pipeline import optimize
     results = []
     for b in entry_blocks:
@@ -118,7 +124,7 @@ def run_prove(entry_blocks, name, plan):
                            smt_time_budget=plan["smt_budget"],
                            node_budget=plan["node_budget"],
                            engine_threads=plan["threads"],
-                           use_cache=False, verbose=False, lean="inline",
+                           use_cache=use_cache, verbose=False, lean="inline",
                            width=64)
             results.append({"index": b["index"],
                             "status": res.get("status"),
@@ -234,6 +240,26 @@ def report_md(funcs, meta):
     return "\n".join(lines)
 
 
+def _prove_entry(entry, plan, use_cache):
+    """Worker --jobs : prouve les blocs d'une fonction. Processus séparé
+    (ProcessPoolExecutor) : le moteur Rust et Bitwuzla sont des
+    subprocess/imports natifs — l'isolation par processus évite toute
+    question de thread-safety."""
+    return run_prove(entry["blocks"], entry["name"], plan, use_cache)
+
+
+def _run_proofs(queue, plan, jobs, use_cache):
+    """Prouve la file d'attente, séquentiel ou N processus. L'ordre
+    d'entrée est préservé (ex.map) — le rapport reste déterministe."""
+    if jobs > 1 and len(queue) > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=jobs) as ex:
+            return list(ex.map(_prove_entry, queue,
+                               [plan] * len(queue),
+                               [use_cache] * len(queue)))
+    return [_prove_entry(e, plan, use_cache) for e in queue]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir_ll", help="répertoire de fichiers .ll (ou fichier)")
@@ -243,10 +269,18 @@ def main(argv=None):
                     help="lance le pipeline complet (egraph/Rust/SMT/Lean) "
                          "sur chaque bloc pur — sinon classification "
                          "frontend seule")
+    ap.add_argument("--jobs", type=int, default=1, metavar="N",
+                    help="parallélise les preuves sur N processus "
+                         "(défaut : 1) ; l'ordre du rapport est préservé")
+    ap.add_argument("--cache", action="store_true",
+                    help="réutilise le cache de preuves — le lookup rejoue "
+                         "TOUJOURS la preuve Lean, jamais de livrable cru")
     ap.add_argument("--profile", default=None, metavar="PROFIL")
     ap.add_argument("--limit", type=int, default=None,
                     help="limite le nombre de fonctions prouvées")
     args = ap.parse_args(argv)
+    if args.jobs < 1:
+        ap.error("--jobs doit être ≥ 1")
 
     src = args.dir_ll
     files = []
@@ -267,7 +301,8 @@ def main(argv=None):
             profile=args.profile or os.environ.get("AEGIS_PROFILE")
             or "balanced")
 
-    funcs, n_done = [], 0
+    funcs, prove_queue = [], []
+    n_done = 0
     for path in files:
         rel = os.path.relpath(path, src if os.path.isdir(src)
                               else os.path.dirname(src))
@@ -277,9 +312,13 @@ def main(argv=None):
             if args.prove and entry["blocks"] and entry["reason"] is None \
                     and (args.limit is None or n_done < args.limit):
                 n_done += len(entry["blocks"])
-                entry["results"] = run_prove(entry["blocks"],
-                                             entry["name"], plan)
+                prove_queue.append(entry)
             funcs.append(entry)
+
+    if prove_queue:
+        results = _run_proofs(prove_queue, plan, args.jobs, args.cache)
+        for entry, res in zip(prove_queue, results):
+            entry["results"] = res
 
     s = summarize(funcs)
     print(f"fonctions : {s['total_functions']} | ≥1 bloc pur : "
