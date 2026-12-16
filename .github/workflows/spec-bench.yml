@@ -90,7 +90,7 @@ jobs:
           export PATH="$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
           PROVE=""
           if [ "${{ inputs.prove }}" = "true" ]; then PROVE="--prove"; fi
-          python3 benchmarks/spec_extract.py spec_out/ll $PROVE \
+          python3 benchmarks/spec_extract.py spec_out/ll $PROVE --jobs 2 \
             --json spec_out/spec_acyclic.json \
             --md spec_out/spec_acyclic.md 2>&1 | tee spec_out/spec_extract.log
       - name: Rapport dans le résumé du run
