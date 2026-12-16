@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: aegis-ci-${{ github.ref }}
@@ -190,9 +191,12 @@ jobs:
           githubToken: ${{ github.token }}
           install: |
             apt-get update -q
-            apt-get install -y -q python3 python3-pip file
+            apt-get install -y -q python3 python3-pip file rustc cargo
+          env: |
+            AEGIS_EMULATED=1
           run: |
             python3 --version
+            rustc --version
             python3 -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
             python3 -m unittest discover -s tests
 
