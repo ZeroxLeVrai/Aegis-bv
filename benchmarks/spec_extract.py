@@ -167,7 +167,13 @@ def tracker(funcs):
     agrégée par raison — rejets de classification (boucle, mémoire,
     appel) ET fonctions candidates dont aucun bloc n'est pur (frontend).
     Rien n'est masqué : c'est la colonne « à débloquer » de la roadmap.
-    Retourne {raison: {count, functions, skip_reasons}}."""
+    Retourne {raison: {count, functions, skip_reasons}}.
+
+    Filtre du bruit (0.5.6) : les causes de skip du frontend ne sont
+    rapportées QUE pour les fonctions candidates — pour une fonction
+    déjà rejetée à la classification, les skips en sont une conséquence
+    (ex. `load` → « instruction hors sous-ensemble ») et n'apportent
+    rien : la cause racine est la raison de classification, déjà là."""
     out = {}
     for f in funcs:
         r = f["reason"]
@@ -175,8 +181,10 @@ def tracker(funcs):
             continue
         if r is None:
             r = "frontend"
-        reasons = {s.get("reason") for s in f.get("skips", [])
-                   if s.get("reason")}
+        reasons = set()
+        if f["reason"] is None:
+            reasons = {s.get("reason") for s in f.get("skips", [])
+                       if s.get("reason")}
         e = out.setdefault(r, {"count": 0, "functions": [],
                                "skip_reasons": []})
         e["count"] += 1

@@ -134,6 +134,37 @@ entry:
         self.assertIn("frontend", t)
         self.assertEqual(t["frontend"]["functions"], ["const_only"])
 
+    def test_tracker_filters_skip_noise_for_rejected_functions(self):
+        # 0.5.6 — les causes de skip du frontend d'une fonction DÉJÀ
+        # rejetée à la classification sont du bruit (conséquence du
+        # rejet, ex. load → « instruction hors sous-ensemble ») : la
+        # cause racine est la raison de classification, déjà affichée.
+        funcs = extract_text(CORPUS, "kernel.ll")
+        for f in funcs:
+            if f["reason"] is not None:
+                f["skips"].append({"reason": "instruction LLVM hors "
+                                             "sous-ensemble"})
+        t = tracker(funcs)
+        for r in ("boucle", "mémoire", "appel"):
+            self.assertEqual(t[r]["skip_reasons"], [],
+                             f"bruit de skip filtré pour {r}")
+        # En revanche, les skips d'une candidate restent la cause
+        # affichée (raison « frontend »).
+        corps = CORPUS + """\\
+define i64 @const_only() {
+entry:
+  ret i64 5
+}
+"""
+        funcs2 = extract_text(corps, "kernel.ll")
+        for f in funcs2:
+            if f["reason"] is None and not f["blocks"]:
+                f["skips"].append({"reason": "instruction LLVM hors "
+                                             "sous-ensemble"})
+        t2 = tracker(funcs2)
+        self.assertEqual(t2["frontend"]["skip_reasons"],
+                         ["instruction LLVM hors sous-ensemble"])
+
     def test_report_has_tracker_section(self):
         md = report_md(self.funcs, "meta test")
         self.assertIn("Traqueur de refus", md)
