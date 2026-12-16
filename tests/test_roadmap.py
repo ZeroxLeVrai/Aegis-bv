@@ -507,7 +507,15 @@ class TestLlAstParser(unittest.TestCase):
         self.assertIsNotNone(mf)
         mini, free, target = mf
         prog, consts, n = parse_ll(mini)
-        self.assertEqual(len(prog), 3)
+        # 0.5.6 — abaissage fidèle i32 : ops + masques d'entrée (params)
+        # et masque de sortie du mul — le programme interne reste une
+        # image exacte de la sémantique i32 source.
+        self.assertGreaterEqual(len(prog), 3)
+        from ir import prog_on_tests
+        out = prog_on_tests(prog, consts, n, [(3, 5), (0, 0), (300, 7)])
+        for (x, y), g in zip([(3, 5), (0, 0), (300, 7)], out):
+            want = (((x & 255) * (y | 1))) & 0xFFFFFFFF
+            self.assertEqual(g, want)
 
     def test_ast_scan_blocks_with_metadata(self):
         src = ("define i64 @f(i64 %a, i64 %b) #0 {\n"

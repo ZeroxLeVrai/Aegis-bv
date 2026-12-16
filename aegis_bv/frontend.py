@@ -954,6 +954,12 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                 types[dst] = "ptr"
                 continue
             conv = _ll_conv_types(line)
+            # 0.5.6 — i128 : refus permanent (ne tient pas dans l'IR
+            # interne 64 bits, source ou destination).
+            if conv and "i128" in (conv[1], conv[2]):
+                raise ValueError(
+                    "i128 : ne tient pas dans l'IR interne 64 bits — "
+                    "refus fail-closed")
             # 0.4.1 — sémantique RÉELLE des conversions scalaires iN (N < 64) :
             # l'IR interne est 64 bits ; un alias pur faussait les blocs qui
             # mélangent i32 et i64. zext/trunc → masque sur la largeur source ;
@@ -1012,13 +1018,31 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                 raise ValueError(
                     f"%{dst} : arithmétique directe sur un pointeur non "
                     "supportée — utiliser getelementptr, puis ptrtoint")
+            # 0.5.6 — abaissage FIDÈLE des largeurs i8/i16/i32 : valeur iN
+            # représentée zero-extend sur 64 bits (dans [0, 2^w)) ; les
+            # constantes sont masquées à la largeur ICI (invariant V17) et
+            # les résultats des ops non fermées sont masqués en passe 2.
+            # i128 ne tient pas dans l'IR interne 64 bits : refus permanent.
+            mt = _LL_BIN_TYPE_RE.match(line)
+            w = int(mt.group(1)[1:]) if mt else 64
+            if w == 128:
+                raise ValueError(
+                    "i128 : ne tient pas dans l'IR interne 64 bits — "
+                    "refus fail-closed")
+            if w < 64 and op == "ashr":
+                raise ValueError(
+                    f"ashr i{w} : extension de signe arithmétique non "
+                    "encore modélisée — refus fail-closed")
+            mw = (1 << w) - 1 if w < 64 else None
+            if mw is not None:
+                const_reg(mw)
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
                 if c2 is None:
                     raise ValueError(f"shift LLVM dynamique non supporté pour %{dst} : "
                                      "l'IR exige une quantité constante")
                 amt = int(c2)
-                if amt < 0 or amt >= 64:
+                if amt < 0 or amt >= 64 or (mw is not None and amt >= w):
                     raise ValueError(f"shift LLVM hors plage ({amt}) : "
                                      "sémantique poison, refus")
                 # CORRECTIF V17 : la quantité de shift est une constante du
@@ -1030,12 +1054,20 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             require_i64(s1, c1, f"%{dst}")
             if ir_op not in SHIFTS:
                 require_i64(s2, c2, f"%{dst}")
-            parsed.append(("bin", dst, op, s1, c1, s2, c2))
-            if c1 is not None:
-                const_reg(int(c1))
-            if c2 is not None and ir_op not in SHIFTS:
-                const_reg(int(c2))
-            types[dst] = "i64"
+            if mw is not None:
+                if c1 is not None:
+                    c1 = int(c1) & mw
+                    const_reg(c1)
+                if c2 is not None:
+                    c2 = int(c2) & mw
+                    const_reg(c2)
+            else:
+                if c1 is not None:
+                    const_reg(int(c1))
+                if c2 is not None and ir_op not in SHIFTS:
+                    const_reg(int(c2))
+            parsed.append(("bin", dst, op, s1, c1, s2, c2, w))
+            types[dst] = f"i{w}" if w < 64 else "i64"
             regs[dst] = None
             continue
         m = _LL_ICMP_RE.match(line)
@@ -1043,6 +1075,28 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             dst, pred, s1, c1, s2, c2 = m.groups()
             require_i64(s1, c1, f"icmp %{dst}")
             require_i64(s2, c2, f"icmp %{dst}")
+            mit = _LL_ICMP_TYPE_RE.match(line)
+            iw = int(mit.group(1)[1:]) if mit else 64
+            if iw == 128:
+                raise ValueError(
+                    "i128 : ne tient pas dans l'IR interne 64 bits — "
+                    "refus fail-closed")
+            if iw < 64 and pred in ("slt", "sle", "sgt", "sge"):
+                raise ValueError(
+                    f"icmp signé i{iw} : non encore modélisé fidèlement — "
+                    "refus fail-closed")
+            if iw < 64:
+                # icmp non signé : fidèle si les opérandes sont dans
+                # [0, 2^w) (induction depuis les masques d'entrée/sortie) ;
+                # les constantes sont masquées à la largeur.
+                mw = (1 << iw) - 1
+                const_reg(mw)
+                if c1 is not None:
+                    c1 = int(c1) & mw
+                    const_reg(c1)
+                if c2 is not None:
+                    c2 = int(c2) & mw
+                    const_reg(c2)
             parsed.append(("icmp", dst, pred, s1, c1, s2, c2))
             if c1 is not None:
                 const_reg(int(c1))
@@ -1059,6 +1113,23 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                                  "un i1 issu d'un icmp du même bloc")
             require_i64(s1, c1, f"select %{dst}")
             require_i64(s2, c2, f"select %{dst}")
+            msv = _LL_SELECT_VALS_RE.match(line)
+            iw1 = int(msv.group(1)[1:]) if msv else 64
+            iw2 = int(msv.group(2)[1:]) if msv else 64
+            if 128 in (iw1, iw2):
+                raise ValueError(
+                    "i128 : ne tient pas dans l'IR interne 64 bits — "
+                    "refus fail-closed")
+            for iw, sc, cc in ((iw1, s1, c1), (iw2, s2, c2)):
+                if iw < 64:
+                    mw = (1 << iw) - 1
+                    const_reg(mw)
+                    if cc is not None:
+                        const_reg(int(cc) & mw)
+            if iw1 < 64 and c1 is not None:
+                c1 = int(c1) & ((1 << iw1) - 1)
+            if iw2 < 64 and c2 is not None:
+                c2 = int(c2) & ((1 << iw2) - 1)
             parsed.append(("select", dst, cond, s1, c1, s2, c2))
             if c1 is not None:
                 const_reg(int(c1))
@@ -1067,6 +1138,8 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             if c1 is None and c2 is None and types.get(s1) == "ptr" \
                     and types.get(s2) == "ptr":
                 types[dst] = "ptr"
+            elif iw1 < 64 or iw2 < 64:
+                types[dst] = f"i{min(iw1, iw2)}"
             else:
                 types[dst] = "i64"
             regs[dst] = None
@@ -1165,10 +1238,23 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             continue
         raise ValueError(f"instruction LLVM hors sous-ensemble : {line!r}")
 
+    # 0.5.6 — masquage d'ENTRÉE des paramètres i8/i16/i32 : la convention
+    # de représentation est « valeur iN = zero-extend 64 bits » ; un
+    # paramètre LLVM iN peut sortir de [0, 2^w) (le langage hôte ne garantit
+    # rien sur les bits au-delà), donc il est masqué avant tout usage. La
+    # preuve Lean 64 bits + ces masques ⟹ équivalence exacte des fonctions
+    # iN sources (x mod 2^64 mod 2^w = x mod 2^w car 2^w divise 2^64).
+    for pname, pidx in names.items():
+        pt = types.get(pname)
+        if pt in ("i8", "i16", "i32"):
+            pmw = (1 << int(pt[1:])) - 1
+            prog.append(("and", pidx, const_reg(pmw), 0, 0))
+            regs[pname] = n_inputs + len(consts) + len(prog) - 1
+
     for entry in parsed:
         kind, dst = entry[0], entry[1]
         if kind == "bin":
-            _, _, op, s1, c1, s2, c2 = entry
+            _, _, op, s1, c1, s2, c2, w = entry
             r1 = reg_or_const(s1, c1)
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
@@ -1177,6 +1263,12 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             else:
                 r2 = reg_or_const(s2, c2)
                 prog.append((ir_op, r1, r2, 0, 0))
+            if w < 64 and ir_op in ("add", "sub", "mul", "shl"):
+                # Résultat hors [0, 2^w) : masque de SORTIE fidèle. Les
+                # autres ops (and/or/xor, lshr, udiv/urem) sont fermées
+                # sur [0, 2^w) dès lors que les opérandes le sont.
+                r_last = n_inputs + len(consts) + len(prog) - 1
+                prog.append(("and", r_last, const_reg((1 << w) - 1), 0, 0))
         elif kind == "icmp":
             _, _, pred, s1, c1, s2, c2 = entry
             r1 = reg_or_const(s1, c1)
@@ -1277,7 +1369,11 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                          "au moins une instruction)")
     if rname not in regs:
         raise ValueError(f"ret vers un registre inconnu : %{rname}")
-    if types.get(rname) not in ("i8", "i16", "i32", "i64", "i128") \
+    if types.get(rname) == "i128":
+        raise ValueError(
+            "ret i128 : ne tient pas dans l'IR interne 64 bits — "
+            "refus fail-closed")
+    if types.get(rname) not in ("i8", "i16", "i32", "i64") \
             and not (isinstance(types.get(rname), str)
                      and types[rname].startswith("<")):
         raise ValueError(f"ret vers %{rname} de type {types.get(rname)} : refus")
@@ -1369,19 +1465,34 @@ def ll_narrow_types(line):
     return []
 
 
-def ll_narrow_reason(text):
+_LL_ASHR_NARROW_RE = re.compile(
+    r"^\s*%[\w.]+\s*=\s*ashr\s+(i(?:8|16|32))\s")
+_LL_ICMP_SIGNED_NARROW_RE = re.compile(
+    r"^\s*%[\w.]+\s*=\s*icmp\s+s(?:lt|le|gt|ge)\s+(i(?:8|16|32))\s")
+
+
+def ll_unfaithful_reason(text):
     """Raison de refus fail-closed si le corps contient une opération
-    scalaire iN ≠ i64 : l'IR interne est 64 bits et seules les
-    conversions scalaires sont masquées (0.4.1) — une opération
-    arithmétique/logique iN serait prouvée sur un programme DIFFÉRENT du
-    programme LLVM source (ex. `mul i32` abaissé en mul 64 bits sans
-    masque). None si tout est i64 ou sans opération scalaire."""
+    scalaire iN qui n'est PAS abaissée fidèlement : i128 (ne tient pas
+    dans l'IR interne 64 bits), `ashr iN` (extension de signe
+    arithmétique) et `icmp signé iN`. Les autres opérations i8/i16/i32
+    sont fidèlement abaissées depuis 0.5.6 (masquage d'entrée des
+    paramètres, constantes à la largeur, masque de sortie des ops non
+    fermées). None si tout est modélisé."""
     for ln in text.splitlines():
         ln = ln.split(";")[0].strip()
         for t in ll_narrow_types(ln):
-            if t != "i64":
-                return (f"{t} : opération scalaire non modélisée fidèlement "
-                        "(seul i64 l'est) — refus fail-closed")
+            if t == "i128":
+                return ("i128 : ne tient pas dans l'IR interne 64 bits — "
+                        "refus fail-closed")
+        m = _LL_ASHR_NARROW_RE.match(ln)
+        if m:
+            return (f"ashr {m.group(1)} : extension de signe arithmétique "
+                    "non encore modélisée — refus fail-closed")
+        m = _LL_ICMP_SIGNED_NARROW_RE.match(ln)
+        if m:
+            return (f"icmp signé {m.group(1)} : non encore modélisé "
+                    "fidèlement — refus fail-closed")
     return None
 
 
@@ -1419,14 +1530,8 @@ def scan_ll_blocks(text):
             seg, seg_defs = [], {}
             if not lines:
                 return
-            narrow = None
-            for ln, _s, _e in lines:
-                for t in ll_narrow_types(ln.split(";")[0].strip()):
-                    if t != "i64":
-                        narrow = ll_narrow_reason(ln)
-                        break
-                if narrow:
-                    break
+            narrow = ll_unfaithful_reason(
+                "\n".join(ln for ln, _s, _e in lines))
             if narrow:
                 skipped.append({"func": fname, "reason": narrow})
                 return

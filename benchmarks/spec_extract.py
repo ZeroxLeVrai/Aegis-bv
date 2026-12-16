@@ -73,8 +73,8 @@ def classify_function(body):
         return "boucle"
     if re.search(r"\b(load|store|alloca|atomicrmw|cmpxchg)\b", low):
         return "mémoire"
-    from frontend import ll_narrow_reason
-    if ll_narrow_reason(low):
+    from frontend import ll_unfaithful_reason
+    if ll_unfaithful_reason(low):
         return "largeur"
     return None
 
@@ -149,8 +149,8 @@ _TRACKER_SCOPE = {
     "mémoire": "load/store/alloca non modélisés — modélisation mémoire "
                "non planifiée",
     "appel": "analyse inter-procédurale non planifiée",
-    "largeur": "opérations scalaires iN ≠ 64 bits non fidèles — masquage "
-               "à implémenter (seules les conversions le sont, 0.4.1)",
+    "largeur": "ashr/icmp signé iN et i128 non fidèles — abaissage fidèle "
+               "i8/i16/i32 fait (0.5.6), reste à modéliser",
     "frontend": "aucun bloc pur extrait — instructions non supportées "
                 "ou fonction sans valeur entière",
 }
