@@ -235,3 +235,41 @@ jobs:
               assert k["median_ns"] > 0 and k["mad_ns"] >= 0, k
           print("bench OK :", ", ".join(k["name"] for k in d["kernels"]))
           PY
+
+  # 0.5.8 — corpus clang réel : les sources C du dépôt sont compilées par
+  # le VRAI clang du runner, puis extraction + pipeline complet (Lean
+  # 4.28.0 + Bitwuzla) et invariants fail-closed vérifiés (aucun statut
+  # inventé, aucune EXCEPTION, rejets explicites, couverture ≥ seuils).
+  clang-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Cache elan / Lean 4.28.0
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean4-v4.28.0-${{ runner.os }}
+      - name: Installation Bitwuzla (QF_BV, version épinglée)
+        run: pip install bitwuzla==0.11.1
+      - name: Installation Lean 4.28.0 (elan, sautée si cache hit)
+        run: |
+          if ! "$HOME/.elan/bin/lean" --version 2>/dev/null | grep -q "4.28.0"; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+      - name: Installation du package (pip install -e .)
+        run: pip install -e .
+      - name: Corpus clang réel → extraction + preuves + invariants
+        run: python3 benchmarks/ci_corpus_check.py --profile eco
+      - name: Publication du rapport
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clang-corpus-results
+          path: /tmp/aegis_corpus/report.md
+          if-no-files-found: ignore

@@ -213,7 +213,17 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.7 (current): complete faithful narrow-width lowering — `i8`/`i16`/`i32`
+- 0.5.8 (current): speed and targeted use — identical-block dedup in
+  `spec_extract` (same prog/consts/arity ⇒ same theorem: one pipeline
+  pass per unique content, result replicated with explicit `dedup`
+  flags — the replicated status is the real proof's status, never
+  invented; `--no-dedup` to disable), `--jobs auto` (CPU count, capped
+  at 8), `--functions f1,f2` targeted extraction, JSON schema
+  `aegis_spec/2` (`meta.jobs/dedup/functions`, `summary.blocks_unique/
+  dedup_saved`), and a real-clang CI job (`clang-corpus`): the repo's C
+  corpus is compiled by the runner's clang, proved with Lean 4.28.0 +
+  Bitwuzla, and the fail-closed invariants are re-checked end to end.
+- 0.5.7: complete faithful narrow-width lowering — `i8`/`i16`/`i32`
   operations are zero-extended into the 64-bit IR and masked at their width
   (binops, shifts, unsigned icmp, select; parameters masked at block entry,
   constants masked at their width), so `mul i32`-style clang output is
