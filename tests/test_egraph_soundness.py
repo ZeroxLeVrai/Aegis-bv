@@ -219,6 +219,11 @@ class TestExtractDagExactCompose(unittest.TestCase):
         _prog, _csts, cost = r
         self.assertLess(cost, 11)
         self.assertEqual(cost, 10)
+        # Budget temporel mesuré sur matériel natif : sous qemu-user
+        # (job CI riscv64), l'émulation coûte ×5-10 — le budget ne juge
+        # alors que la vitesse de l'émulateur, pas le moteur.
+        if os.environ.get("AEGIS_EMULATED") == "1":
+            self.skipTest("budget temporel natif non applicable sous émulation")
         self.assertLess(time.time() - t0, 5.0,
                         "extract_dag_exact ne doit plus épuiser max_states")
 
