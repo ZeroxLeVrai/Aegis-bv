@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-bv"
-version = "0.5.8"
+version = "0.5.9"
 description = "Lean 4-certified bitvector & LLVM IR superoptimizer — discovery from scratch, proof-carrying output, zero dependencies (x86-64 / ARM64 / RISC-V)"
 readme = "README.md"
 requires-python = ">=3.10"

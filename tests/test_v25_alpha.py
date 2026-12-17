@@ -832,10 +832,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_package_version_043(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.5.8")
+        self.assertEqual(aegis_bv.__version__, "0.5.9")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.8"', f.read())
+            self.assertIn('version = "0.5.9"', f.read())
 
     def test_new_locale_keys_present(self):
         with open(os.path.join(ROOT, "aegis_bv", "locales/en/strings.json"),
@@ -1165,7 +1165,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 0.5.8", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.5.9", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):
