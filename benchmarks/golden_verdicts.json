@@ -16,8 +16,8 @@
      "reason": null
     },
     "cmp_slt32": {
-     "blocks": 0,
-     "reason": "largeur"
+     "blocks": 1,
+     "reason": null
     },
     "fmix64": {
      "blocks": 1,
@@ -36,8 +36,8 @@
      "reason": null
     },
     "sar32": {
-     "blocks": 0,
-     "reason": "largeur"
+     "blocks": 1,
+     "reason": null
     },
     "speck_round": {
      "blocks": 1,

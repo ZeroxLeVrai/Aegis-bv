@@ -13,7 +13,7 @@
 //! std pur, un seul binaire, cross-platform.
 //!
 //! Le coût statique Aegis (IR) est un autre fichier : le temps réel ne
-//! prédit pas la performance (leçon Minotaur/llvm-mca) — les deux
+//! prédit pas la performance (leçon llvm-mca) — les deux
 //! mesures sont complémentaires, jamais confondues.
 
 use std::env;

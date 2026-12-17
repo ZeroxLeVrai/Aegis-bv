@@ -59,12 +59,12 @@ class TestGoldenVerdicts(unittest.TestCase):
             path = os.path.join(tmp, "g.json")
             with open(FIXTURE, encoding="utf-8") as fh:
                 fix = json.load(fh)
-            fix["verdicts"]["clang_idioms.ll"]["functions"]["sar32"][
+            fix["verdicts"]["clang_idioms.ll"]["functions"]["hash128"][
                 "reason"] = None
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(fix, fh)
             diffs = golden.check(path)
-            self.assertTrue(any("sar32" in d and "largeur" in d
+            self.assertTrue(any("hash128" in d and "largeur" in d
                                 for d in diffs))
 
     def test_block_count_change_detected(self):

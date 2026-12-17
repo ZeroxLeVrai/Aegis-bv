@@ -5,6 +5,7 @@ on:
     branches: ["**"]
     paths:
       - "aegis_bv/**"
+      - "benchmarks/**"
       - "menu.py"
       - "colab_setup.py"
       - "boot.py"
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - "aegis_bv/**"
+      - "benchmarks/**"
       - "menu.py"
       - "colab_setup.py"
       - "boot.py"
@@ -199,3 +201,37 @@ jobs:
             python3 -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
             python3 -m unittest discover -s tests
 
+
+
+  # 0.5.7 — le banc ouvert compile et tourne en CI (fumée : protocole
+  # court) ; les mesures complètes (--samples 200) restent un artefact
+  # de run manuel, pas un critère de merge.
+  bench-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rustc présent ? (sinon installation minimale)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustc --version
+      - name: Build release (std pur, zéro dépendance crates.io)
+        working-directory: benchmarks/aegis_bench
+        run: cargo build --release --locked || cargo build --release
+      - name: Smoke bench (20 échantillons, médiane±MAD)
+        working-directory: benchmarks/aegis_bench
+        run: |
+          ./target/release/aegis-bench --samples 20 --json /tmp/bench.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/bench.json"))
+          assert d["schema"] == "aegis_bench/1", d["schema"]
+          assert len(d["kernels"]) == 8, len(d["kernels"])
+          for k in d["kernels"]:
+              assert k["median_ns"] > 0 and k["mad_ns"] >= 0, k
+          print("bench OK :", ", ".join(k["name"] for k in d["kernels"]))
+          PY

@@ -1102,8 +1102,8 @@ def main(argv=None):
         def _c_for(w):
             return prog_to_lean(res["prog"], res["consts"], n_inputs, None, w)
         # 0.4.1 — d'abord la preuve PARAMÉTRIQUE ∀ (w : Nat) (toNat + omega,
-        # puis bv_decide) : une seule preuve vaut pour toute largeur là où
-        # Minotaur/Alive2 re-prouvent largeur par largeur. Fail-closed :
+        # puis bv_decide) : une seule preuve vaut pour toute largeur, là où les
+        # translate-validators re-prouvent largeur par largeur. Fail-closed :
         # seules les preuves réellement acceptées par Lean sont enregistrées ;
         # sans OK polymorphe, repli sur la preuve largeur par largeur (B5).
         poly_status, _poly_info, poly_mode = certify_polymorphic_ex(

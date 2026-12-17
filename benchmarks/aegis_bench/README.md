@@ -48,7 +48,7 @@ d'Aegis (`spec_extract --md`).
 ## Ce que ce banc n'est PAS
 
 - Ce n'est **pas** une mesure du coût statique Aegis (IR) : le temps
-  réel ne prédit pas la performance (leçon Minotaur/llvm-mca). Les deux
+  réel ne prédit pas la performance (leçon llvm-mca). Les deux
   mesures sont complémentaires — le banc Aegis mesure la longueur du
   programme optimisé, Aegis-bench mesure le temps machine réel des
   kernels réels.

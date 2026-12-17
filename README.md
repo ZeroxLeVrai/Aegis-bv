@@ -11,12 +11,12 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.5`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.7`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.5
+## Aegis-bv 0.5.7
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -28,7 +28,7 @@ everything fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.5** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.7** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -213,7 +213,20 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.5 (current): performance and hygiene — dead code measured and
+- 0.5.7 (current): complete faithful narrow-width lowering — `i8`/`i16`/`i32`
+  operations are zero-extended into the 64-bit IR and masked at their width
+  (binops, shifts, unsigned icmp, select; parameters masked at block entry,
+  constants masked at their width), so `mul i32`-style clang output is
+  extracted and proved instead of refused; `ashr iN` is lowered through an
+  exact sign-extension and signed `icmp` through per-operand sign-extension;
+  `i128` scalars remain the single width refusal (documented debt), now
+  classified `largeur`. Extended IR fuzzing (ashr + signed icmp against an
+  independent LLVM-semantics reference) and regenerated golden verdicts;
+  the open Rust benchmark harness compiles and smoke-runs in CI.
+- 0.5.6: unified resource knobs across every entry point, `spec_extract
+  --jobs N` + opt-in `--cache`, roadmap document
+  ([docs/ROADMAP-0.5.6.md](docs/ROADMAP-0.5.6.md)).
+- 0.5.5: performance and hygiene — dead code measured and
   removed (the opt-in SMT location encoding: +2.4 % Bitwuzla time, no
   synthesis gain, deleted with its hook and tests), benchmark `--jobs N`
   (opt-in ProcessPoolExecutor pre-computation of the pipeline stage with
@@ -424,8 +437,6 @@ actually proved OK (fail-closed — no universality claim).
 
 - [google/souper](https://github.com/google/souper) — superoptimizer for
   LLVM IR.
-- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
-  e-graph based superoptimizer.
 - [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — automatic
   translation validation for LLVM.
 - [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — SMT solver for

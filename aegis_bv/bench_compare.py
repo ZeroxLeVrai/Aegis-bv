@@ -11,7 +11,7 @@ Par défaut lean="defer" : on mesure la DÉCOUVERTE, pas la certification, et le
 statut rapporté est CANDIDATE (jamais présenté comme prouvé). Avec --lean, le
 pipeline certifie et le statut peut devenir PROVED.
 
-Aucune comparaison à LLVM/Souper/Minotaur n'est faite ici : aucun benchmark
+Aucune comparaison à LLVM/Souper n'est faite ici : aucun benchmark
 comparatif équitable n'a été exécuté, donc aucune supériorité n'est revendiquée.
 La minimalité n'est pas établie.
 """
@@ -194,7 +194,7 @@ def to_markdown(rows, meta, use_lean):
     lines += [
         "",
         "**Minimalité NON établie** : recherche bornée par budgets et timeouts.",
-        "Aucune comparaison à LLVM/Souper/Minotaur n'a été exécutée : "
+        "Aucune comparaison à LLVM/Souper n'a été exécutée : "
         "aucune supériorité n'est revendiquée.",
         "Les temps mesurent la découverte"
         + (" et la certification Lean." if use_lean else " seule (lean=defer)."),

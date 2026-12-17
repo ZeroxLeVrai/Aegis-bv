@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.5`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.7`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.5 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.7 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -150,7 +150,21 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.5 (actuelle) : performance et hygiène — code mort mesuré puis
+- 0.5.7 (actuelle) : abaissage fidèle complet des largeurs étroites — les
+  opérations `i8`/`i16`/`i32` sont zero-extendues dans l'IR 64 bits puis
+  masquées à leur largeur (binops, shifts, icmp non signés, select ;
+  paramètres masqués à l'entrée du bloc, constantes masquées à leur
+  largeur) : le genre `mul i32` de clang est désormais extrait et prouvé
+  au lieu d'être refusé ; `ashr iN` passe par une extension de signe
+  exacte et `icmp` signé par une extension de signe de chaque opérande ;
+  `i128` reste le seul refus de largeur (dette documentée), classé
+  `largeur`. Fuzz IR étendu (ashr + icmp signé contre une référence
+  LLVM indépendante), verdicts dorés régénérés ; le banc Rust ouvert
+  compile et tourne en fumée dans la CI.
+- 0.5.6 : boutons de ressources unifiés sur tous les points d'entrée,
+  `spec_extract --jobs N` + `--cache` opt-in, document de feuille de route
+  ([docs/ROADMAP-0.5.6.md](docs/ROADMAP-0.5.6.md)).
+- 0.5.5 : performance et hygiène — code mort mesuré puis
   retiré (l'encodage SMT de localisation opt-in : +2,4 % de temps
   Bitwuzla, aucun gain de synthèse, supprimé avec son hook et ses
   tests), banc `--jobs N` (pré-calcul pipeline en parallèle via
@@ -358,8 +372,6 @@ d'universalité).
 
 - [google/souper](https://github.com/google/souper) — superoptimiseur pour
   LLVM IR.
-- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
-  superoptimiseur à e-graphes.
 - [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — validation
   automatique de traduction pour LLVM.
 - [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — solveur SMT

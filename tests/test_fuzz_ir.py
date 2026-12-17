@@ -28,7 +28,7 @@ from ir import prog_on_tests, prog_on_tests_generic, validate_regs  # noqa: E402
 M64 = (1 << 64) - 1
 M32 = (1 << 32) - 1
 
-BIN64 = ("add", "sub", "mul", "xor", "and", "or", "lshr", "shl")
+BIN64 = ("add", "sub", "mul", "xor", "and", "or", "lshr", "shl", "ashr")
 PREDS = ("eq", "ne", "ult", "ule", "ugt", "uge")
 
 
@@ -66,7 +66,7 @@ def _gen_ir_prog(rnd):
     for _ in range(rnd.randrange(3, 9)):
         op = rnd.choice(BIN64)
         r1 = rnd.randrange(0, n_base + len(prog))
-        if op in ("shl", "lshr"):
+        if op in ("shl", "lshr", "ashr"):
             amt = rnd.randrange(0, 64)
             consts.append(amt)
             r2 = n_inputs + len(consts) - 1
@@ -82,11 +82,15 @@ def _ref_eval_ir(prog, consts, n_inputs, tests):
     out = []
     for t in tests:
         regs = [t[i] for i in range(n_inputs)] + list(consts)
-        for op, r1, r2, _r3, _imm in prog:
+        for op, r1, r2, _r3, imm in prog:
             if op == "shl":
                 regs.append((regs[r1] << (regs[r2] & 63)) & M64)
             elif op == "lshr":
                 regs.append(regs[r1] >> (regs[r2] & 63))
+            elif op == "ashr":
+                v = regs[r1] - (1 << 64) if regs[r1] >= (1 << 63) \
+                    else regs[r1]
+                regs.append((v >> (imm & 63)) & M64)
             else:
                 regs.append(_ref_bin(op, regs[r1], regs[r2], 64))
         out.append(regs[-1])
@@ -118,10 +122,11 @@ class TestFuzzEvaluators(unittest.TestCase):
 
 
 def _gen_ll(rnd, width):
-    """Bloc .ll SSA linéaire bien formé — retourne (texte, trace).
+    """Bloc .ll SSA linéaire bien formé — retourne (texte, trace, params).
 
     trace : liste d'ops structurés du même programme, pour l'évaluateur
-    de référence LLVM indépendant."""
+    de référence LLVM indépendant. Couvre bin ops (dont ashr — signé)
+    et, avec probabilité, un icmp SIGNÉ + select (0.5.7)."""
     n_params = rnd.choice((1, 2))
     params = [f"p{i}" for i in range(n_params)]
     lines = []
@@ -138,15 +143,9 @@ def _gen_ll(rnd, width):
                 srcs.append(("reg", rnd.choice(names)))
             else:
                 srcs.append(("const", rnd.randrange(0, m + 1)))
-        amt = None
-        if op in ("shl", "lshr"):
-            hi = w - 1 if w == 64 else w - 1
-            amt = rnd.randrange(0, hi + 1)
+        if op in ("shl", "lshr", "ashr"):
+            amt = rnd.randrange(0, w)
             srcs[1] = ("const", amt)
-        if op == "shl" and w == 32:
-            # débordement volontaire : le masque de sortie doit rendre
-            # l'abaissage fidèle — la référence LLVM tronque à w bits.
-            pass
         dst = f"t{i}"
         s1, s2 = srcs
         lines.append(f"  %{dst} = {op} i{w} "
@@ -155,11 +154,27 @@ def _gen_ll(rnd, width):
         trace.append(("bin", op, w, dst, s1, s2))
         names.append(dst)
     last = names[-1]
+    if rnd.random() < 0.4:
+        pred = rnd.choice(("slt", "sle", "sgt", "sge"))
+        a, b = rnd.choice(names), rnd.choice(names)
+        w = width
+        dst_c = f"c{n_ops}"
+        lines.append(f"  %{dst_c} = icmp {pred} i{w} %{a}, %{b}")
+        trace.append(("icmp", pred, w, dst_c, ("reg", a), ("reg", b)))
+        dst_s = f"s{n_ops}"
+        lines.append(f"  %{dst_s} = select i1 %{dst_c}, i{w} 1, i{w} 0")
+        trace.append(("select", dst_s, dst_c))
+        last = dst_s
     lines.append(f"  ret i{width} %{last}")
     params_decl = ", ".join(f"i{width} noundef %{p}" for p in params)
     text = (f"define i{width} @fuzz({params_decl}) {{\n"
             + "\n".join(lines) + "\n}\n")
     return text, trace, params
+
+
+def _signed(v, w):
+    v &= (1 << w) - 1
+    return v - (1 << w) if v >= (1 << (w - 1)) else v
 
 
 def _ref_eval_ll(trace, params, tests, width):
@@ -171,19 +186,33 @@ def _ref_eval_ll(trace, params, tests, width):
         for p, v in zip(params, t):
             env[p] = v & m
         for entry in trace:
-            kind, op, w, dst, s1, s2 = entry
-            ww = (1 << w) - 1
+            kind = entry[0]
+            if kind == "bin":
+                _, op, w, dst, s1, s2 = entry
+                ww = (1 << w) - 1
 
-            def val(s):
-                return env[s[1]] if s[0] == "reg" else s[1] & ww
-            a, b = val(s1), val(s2)
-            if op == "shl":
-                env[dst] = (a << b) & ww
-            elif op == "lshr":
-                env[dst] = a >> b
-            else:
-                env[dst] = _ref_bin(op, a, b, w)
-        out.append(env[trace[-1][3]] & m)
+                def val(s):
+                    return env[s[1]] if s[0] == "reg" else s[1] & ww
+                a, b = val(s1), val(s2)
+                if op == "shl":
+                    env[dst] = (a << b) & ww
+                elif op == "lshr":
+                    env[dst] = a >> b
+                elif op == "ashr":
+                    env[dst] = (_signed(a, w) >> b) & ww
+                else:
+                    env[dst] = _ref_bin(op, a, b, w)
+            elif kind == "icmp":
+                _, pred, w, dst, s1, s2 = entry
+                a, b = _signed(env[s1[1]], w), _signed(env[s2[1]], w)
+                res = {"slt": a < b, "sle": a <= b,
+                       "sgt": a > b, "sge": a >= b}[pred]
+                env[dst] = 1 if res else 0
+            else:  # select
+                _, dst, cond = entry
+                env[dst] = 1 if env[cond] else 0
+        last = trace[-1]
+        out.append(env[last[3] if last[0] == "bin" else last[1]] & m)
     return out
 
 

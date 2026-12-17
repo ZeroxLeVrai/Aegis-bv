@@ -551,8 +551,8 @@ def build_polymorphic_lean(name, target_lean, cand_lean, arity, mode="bv"):
     symbolique (attendu, rapporté honnêtement par certify_polymorphic).
     mode="ring" (0.4.1) : transfert toNat + tactiques ALGÉBRIQUES (omega /
     simp) pour les identités indépendantes de la largeur (add/sub/shl/mul
-    par constante) — là où Minotaur/Alive2-Z3 re-prouvent largeur par
-    largeur. omega ne tranche pas `x % 2 ^ w` symbolique : simp peut
+    par constante) — là où les translate-validators (Alive2-Z3) re-prouvent
+    largeur par largeur. omega ne tranche pas `x % 2 ^ w` symbolique : simp peut
     clore seul, sinon le mode échoue honnêtement (jamais converti en OK).
     mode="bitwise" (0.4.7) : algèbre bit-à-bit universelle via simp à
     réécriture ordonnée — jeux de lemmes étagés :

@@ -143,17 +143,38 @@ class TestNarrowWidthFaithfulLowering(unittest.TestCase):
         self.assertEqual(len(skipped), 1)
         self.assertIn("poison", skipped[0]["reason"])
 
-    def test_ashr_i32_refused(self):
-        blocks, skipped = scan_ll_blocks(ASHR32_LL)
-        self.assertEqual(blocks, [])
-        self.assertEqual(len(skipped), 1)
-        self.assertIn("ashr", skipped[0]["reason"])
+    def _s32(self, x):
+        x &= 0xFFFFFFFF
+        return x - (1 << 32) if x >= (1 << 31) else x
 
-    def test_icmp_slt_i32_refused(self):
+    def test_ashr_i32_extracted_and_faithful(self):
+        # 0.5.7 — ashr i32 abaissé fidèlement (sext trick + ashr 64 +
+        # masque) : le motif w bits est exactement ashr signé 32 bits.
+        blocks, skipped = scan_ll_blocks(ASHR32_LL)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 1)
+        b = blocks[0]
+        tests = [(0,), (7,), (8,), (1 << 31,), ((1 << 31) + 7,),
+                 (2 ** 32 - 1,), (2 ** 32 - 8,)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x,), g in zip(tests, got):
+            self.assertEqual(g, (self._s32(x) >> 3) & 0xFFFFFFFF,
+                             f"x={x:#x}")
+
+    def test_icmp_slt_i32_extracted_and_faithful(self):
+        # 0.5.7 — icmp slt i32 abaissé fidèlement (sext des deux
+        # opérandes + icmpslt 64 bits) : comparaison SIGNÉE exacte.
         blocks, skipped = scan_ll_blocks(ICMP_SLT32_LL)
-        self.assertEqual(blocks, [])
-        self.assertEqual(len(skipped), 1)
-        self.assertIn("signé", skipped[0]["reason"])
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 1)
+        b = blocks[0]
+        tests = [(5, 9), (9, 5), (2 ** 32 - 1, 5), (5, 2 ** 32 - 1),
+                 ((1 << 31) - 1, 1 << 31), (1 << 31, (1 << 31) - 1),
+                 (0, 0), (2 ** 31, 2 ** 31)]
+        got = prog_on_tests(b["prog"], b["consts"], b["n_inputs"], tests)
+        for (x, y), g in zip(tests, got):
+            self.assertEqual(g, 1 if self._s32(x) < self._s32(y) else 0,
+                             f"x={x:#x} y={y:#x}")
 
     def test_icmp_ult_i32_extracted_and_faithful(self):
         blocks, skipped = scan_ll_blocks(ICMP_ULT32_LL)
@@ -208,15 +229,18 @@ class TestNarrowWidthFaithfulLowering(unittest.TestCase):
         self.assertIsNone(ll_unfaithful_reason("  %a = add i32 %x, %y\n"))
         self.assertIsNone(ll_unfaithful_reason("  %a = add i64 %x, %y\n"))
         self.assertIsNone(ll_unfaithful_reason("  %x = load i32, ptr %p\n"))
-        self.assertIn("ashr", ll_unfaithful_reason("  %a = ashr i32 %x, 3\n"))
-        self.assertIn("signé", ll_unfaithful_reason(
-            "  %c = icmp slt i32 %x, %y\n"))
+        self.assertIsNone(ll_unfaithful_reason("  %a = ashr i32 %x, 3\n"),
+                          "ashr i32 abaissé fidèlement depuis 0.5.7")
+        self.assertIsNone(ll_unfaithful_reason(
+            "  %c = icmp slt i32 %x, %y\n"),
+            "icmp signé i32 abaissé fidèlement depuis 0.5.7")
         self.assertIn("i128", ll_unfaithful_reason("  %a = mul i128 %x, 3\n"))
         self.assertIsNone(ll_unfaithful_reason("  %a = ashr i64 %x, 3\n"))
 
     def test_classify_function_reports_largeur(self):
         body = ASHR32_LL.split("{", 1)[1]
-        self.assertEqual(classify_function(body), "largeur")
+        self.assertIsNone(classify_function(body),
+                          "ashr i32 abaissé fidèlement : plus un rejet")
         body_m32 = M32_LL.split("{", 1)[1]
         self.assertIsNone(classify_function(body_m32),
                           "mul i32 est abaissé fidèlement : plus un rejet")

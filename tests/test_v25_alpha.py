@@ -163,7 +163,7 @@ class TestV25Wiring(unittest.TestCase):
         for pid, tests, want in (
             ("souper", [(x,) for x in xs],
              [x * 315 & mask for x in xs]),
-            ("minotaur", [(x, y) for x, y in zip(xs, ys)],
+            ("egraph", [(x, y) for x, y in zip(xs, ys)],
              [x & mask for x in xs]),
             ("granlund", [(x,) for x in xs],
              [x // 3 & mask for x in xs]),
@@ -778,7 +778,7 @@ class TestPlaygroundApi(unittest.TestCase):
                 f"http://127.0.0.1:{self.port}/", timeout=10) as r:
             html = r.read().decode()
         self.assertEqual(r.status, 200)
-        for needle in ("Granlund", "Souper", "Minotaur", "api/optimize"):
+        for needle in ("Granlund", "Souper", "E-graph", "api/optimize"):
             self.assertIn(needle, html)
 
     def test_api_optimize_schema(self):
@@ -832,10 +832,10 @@ class TestPlaygroundApi(unittest.TestCase):
 class TestVersionAndLocales(unittest.TestCase):
     def test_package_version_043(self):
         import aegis_bv
-        self.assertEqual(aegis_bv.__version__, "0.5.5")
+        self.assertEqual(aegis_bv.__version__, "0.5.7")
         with open(os.path.join(ROOT, "pyproject.toml"),
                   encoding="utf-8") as f:
-            self.assertIn('version = "0.5.5"', f.read())
+            self.assertIn('version = "0.5.7"', f.read())
 
     def test_new_locale_keys_present(self):
         with open(os.path.join(ROOT, "aegis_bv", "locales/en/strings.json"),
@@ -1165,7 +1165,7 @@ class TestConstMulWarmup(unittest.TestCase):
              redirect_stdout(buf_out), redirect_stderr(buf_err):
             cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("Aegis-bv 0.5.5", buf_out.getvalue()
+        self.assertIn("Aegis-bv 0.5.7", buf_out.getvalue()
                       + buf_err.getvalue())
 
     def test_miss_memo_no_quality_loss_no_repeat_bfs(self):

@@ -1,7 +1,7 @@
 """V25 — aegis-playground : démo web interactive temps réel, 100 % stdlib.
 
 Serveur http.server (uniquement sur 127.0.0.1) + interface sombre embarquée
-(zéro dépendance externe) : presets en 1 clic (Souper InstCombine, Minotaur
+(zéro dépendance externe) : presets en 1 clic (Souper InstCombine, e-graph
 vpternlog, division magique Granlund-Montgomery, expression composée),
 largeur 8..512 bits, profil eco/balanced/max/extreme, --lean-db opt-in, et
 affichage côte à côte du code optimisé (C99 / Rust) et du certificat Lean 4.
@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 PRESETS = [
     {"id": "souper", "label": "Souper InstCombine — x * 315",
      "spec": "mul:0,3", "consts": "315", "n_inputs": 1, "width": 64},
-    {"id": "minotaur", "label": "Minotaur — (x ^ y) ^ y ≡ x",
+    {"id": "egraph", "label": "E-graph — (x ^ y) ^ y ≡ x",
      "spec": "xor:0,1;xor:4,1", "consts": "", "n_inputs": 2, "width": 64},
     {"id": "granlund", "label": "Granlund-Montgomery — x / 3",
      "spec": "udiv:0,3", "consts": "3", "n_inputs": 1, "width": 64},

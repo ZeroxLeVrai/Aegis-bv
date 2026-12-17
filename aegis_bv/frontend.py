@@ -23,7 +23,7 @@ Autres nouveautés :
     du fichier entier n'est PAS revendiquée.
 
 Références : wasmtime (sémantique WASM), alive2 (LLVM wrapping/poison),
-google/souper (extraction de coupes pures), regehr/minotaur (slices).
+google/souper (extraction de coupes pures), egg/e-graphs (slices).
 """
 
 import re
@@ -1029,13 +1029,15 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                 raise ValueError(
                     "i128 : ne tient pas dans l'IR interne 64 bits — "
                     "refus fail-closed")
-            if w < 64 and op == "ashr":
-                raise ValueError(
-                    f"ashr i{w} : extension de signe arithmétique non "
-                    "encore modélisée — refus fail-closed")
             mw = (1 << w) - 1 if w < 64 else None
             if mw is not None:
                 const_reg(mw)
+                if op == "ashr":
+                    # 0.5.7 — le trick sext de la passe 2 a besoin du bit
+                    # de signe : constante collectée ICI (invariant V17 —
+                    # aucune croissance du pool en passe 2, elle décalerait
+                    # la numérotation des registres déjà émis).
+                    const_reg(1 << (w - 1))
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
                 if c2 is None:
@@ -1081,23 +1083,23 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
                 raise ValueError(
                     "i128 : ne tient pas dans l'IR interne 64 bits — "
                     "refus fail-closed")
-            if iw < 64 and pred in ("slt", "sle", "sgt", "sge"):
-                raise ValueError(
-                    f"icmp signé i{iw} : non encore modélisé fidèlement — "
-                    "refus fail-closed")
             if iw < 64:
                 # icmp non signé : fidèle si les opérandes sont dans
                 # [0, 2^w) (induction depuis les masques d'entrée/sortie) ;
-                # les constantes sont masquées à la largeur.
+                # les constantes sont masquées à la largeur. Pour un
+                # prédicat signé, le trick sext de la passe 2 a besoin du
+                # bit de signe : collecté ICI (invariant V17).
                 mw = (1 << iw) - 1
                 const_reg(mw)
+                if pred in ("slt", "sle", "sgt", "sge"):
+                    const_reg(1 << (iw - 1))
                 if c1 is not None:
                     c1 = int(c1) & mw
                     const_reg(c1)
                 if c2 is not None:
                     c2 = int(c2) & mw
                     const_reg(c2)
-            parsed.append(("icmp", dst, pred, s1, c1, s2, c2))
+            parsed.append(("icmp", dst, pred, s1, c1, s2, c2, iw))
             if c1 is not None:
                 const_reg(int(c1))
             if c2 is not None:
@@ -1259,20 +1261,56 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             ir_op = _LL_MAP[op]
             if ir_op in SHIFTS:
                 amt = int(c2)
-                prog.append((ir_op, r1, const_reg(amt), 0, amt))
+                if w < 64 and op == "ashr":
+                    # 0.5.7 — ashr iN fidèle : ashr interprète la valeur
+                    # w bits comme SIGNÉE. Extension de signe d'abord
+                    # (trick sext : and masque ; xor bit de signe ; sub
+                    # bit de signe), ashr 64 bits ensuite, puis masque de
+                    # sortie — le motif w bits du résultat est exactement
+                    # ashr_w(x, amt), et la valeur reste dans [0, 2^w).
+                    mw = (1 << w) - 1
+                    sign_bit = 1 << (w - 1)
+                    prog.append(("and", r1, const_reg(mw), 0, 0))
+                    r_m = n_inputs + len(consts) + len(prog) - 1
+                    prog.append(("xor", r_m, const_reg(sign_bit), 0, 0))
+                    r_f = n_inputs + len(consts) + len(prog) - 1
+                    prog.append(("sub", r_f, const_reg(sign_bit), 0, 0))
+                    r_sx = n_inputs + len(consts) + len(prog) - 1
+                    prog.append(("ashr", r_sx, const_reg(amt), 0, amt))
+                else:
+                    prog.append((ir_op, r1, const_reg(amt), 0, amt))
             else:
                 r2 = reg_or_const(s2, c2)
                 prog.append((ir_op, r1, r2, 0, 0))
-            if w < 64 and ir_op in ("add", "sub", "mul", "shl"):
+            if w < 64 and ir_op in ("add", "sub", "mul", "shl", "ashr"):
                 # Résultat hors [0, 2^w) : masque de SORTIE fidèle. Les
                 # autres ops (and/or/xor, lshr, udiv/urem) sont fermées
                 # sur [0, 2^w) dès lors que les opérandes le sont.
                 r_last = n_inputs + len(consts) + len(prog) - 1
                 prog.append(("and", r_last, const_reg((1 << w) - 1), 0, 0))
         elif kind == "icmp":
-            _, _, pred, s1, c1, s2, c2 = entry
+            _, _, pred, s1, c1, s2, c2, iw = entry
             r1 = reg_or_const(s1, c1)
             r2 = reg_or_const(s2, c2)
+            if iw < 64 and pred in ("slt", "sle", "sgt", "sge"):
+                # 0.5.7 — icmp signé iN fidèle : la comparaison signée
+                # w bits ≡ comparaison signée 64 bits des EXTENSIONS de
+                # signe (sext préserve l'ordre signed). Trick sext sur
+                # chaque opérande — les valeurs restent dans l'invariant
+                # « iN = zero-extend » après le masque inclus dans le
+                # trick, et icmpslt lit des 64 bits signés exacts.
+                sext_regs = []
+                for r_op in (r1, r2):
+                    mw = (1 << iw) - 1
+                    sign_bit = 1 << (iw - 1)
+                    prog.append(("and", r_op, const_reg(mw), 0, 0))
+                    r_m = n_inputs + len(consts) + len(prog) - 1
+                    prog.append(("xor", r_m, const_reg(sign_bit), 0, 0))
+                    r_f = n_inputs + len(consts) + len(prog) - 1
+                    prog.append(("sub", r_f, const_reg(sign_bit), 0, 0))
+                    sext_regs.append(
+                        n_inputs + len(consts) + len(prog) - 1)
+                r1, r2 = sext_regs
             # 0.5.4 — TOUS les prédicats icmp LLVM sont abaissés sur les
             # trois opérations IR (icmpeq/icmpult/icmpslt) : permutation
             # des opérandes pour les prédicats inversés, xor 1 pour les
@@ -1465,34 +1503,20 @@ def ll_narrow_types(line):
     return []
 
 
-_LL_ASHR_NARROW_RE = re.compile(
-    r"^\s*%[\w.]+\s*=\s*ashr\s+(i(?:8|16|32))\s")
-_LL_ICMP_SIGNED_NARROW_RE = re.compile(
-    r"^\s*%[\w.]+\s*=\s*icmp\s+s(?:lt|le|gt|ge)\s+(i(?:8|16|32))\s")
-
-
 def ll_unfaithful_reason(text):
     """Raison de refus fail-closed si le corps contient une opération
-    scalaire iN qui n'est PAS abaissée fidèlement : i128 (ne tient pas
-    dans l'IR interne 64 bits), `ashr iN` (extension de signe
-    arithmétique) et `icmp signé iN`. Les autres opérations i8/i16/i32
-    sont fidèlement abaissées depuis 0.5.6 (masquage d'entrée des
-    paramètres, constantes à la largeur, masque de sortie des ops non
-    fermées). None si tout est modélisé."""
+    scalaire iN qui n'est PAS abaissée fidèlement : i128 seulement
+    (ne tient pas dans l'IR interne 64 bits — refus permanent).
+    Depuis 0.5.7, TOUT i8/i16/i32 est fidèlement abaissé : ops fermées,
+    masques d'entrée/sortie, ashr par extension de signe (trick sext +
+    ashr 64 bits + masque) et icmp signé par sext des deux opérandes.
+    None si tout est modélisé."""
     for ln in text.splitlines():
         ln = ln.split(";")[0].strip()
         for t in ll_narrow_types(ln):
             if t == "i128":
                 return ("i128 : ne tient pas dans l'IR interne 64 bits — "
                         "refus fail-closed")
-        m = _LL_ASHR_NARROW_RE.match(ln)
-        if m:
-            return (f"ashr {m.group(1)} : extension de signe arithmétique "
-                    "non encore modélisée — refus fail-closed")
-        m = _LL_ICMP_SIGNED_NARROW_RE.match(ln)
-        if m:
-            return (f"icmp signé {m.group(1)} : non encore modélisé "
-                    "fidèlement — refus fail-closed")
     return None
 
 
