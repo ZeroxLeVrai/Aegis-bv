@@ -23,7 +23,7 @@ Autres nouveautés :
     du fichier entier n'est PAS revendiquée.
 
 Références : wasmtime (sémantique WASM), alive2 (LLVM wrapping/poison),
-google/souper (extraction de coupes pures), egg/e-graphs (slices).
+google/souper (extraction de coupes pures), regehr/minotaur (slices).
 """
 
 import re

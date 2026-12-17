@@ -372,6 +372,8 @@ d'universalité).
 
 - [google/souper](https://github.com/google/souper) — superoptimiseur pour
   LLVM IR.
+- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
+  superoptimiseur à e-graphes.
 - [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — validation
   automatique de traduction pour LLVM.
 - [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — solveur SMT

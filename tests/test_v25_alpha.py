@@ -163,7 +163,7 @@ class TestV25Wiring(unittest.TestCase):
         for pid, tests, want in (
             ("souper", [(x,) for x in xs],
              [x * 315 & mask for x in xs]),
-            ("egraph", [(x, y) for x, y in zip(xs, ys)],
+            ("minotaur", [(x, y) for x, y in zip(xs, ys)],
              [x & mask for x in xs]),
             ("granlund", [(x,) for x in xs],
              [x // 3 & mask for x in xs]),
@@ -778,7 +778,7 @@ class TestPlaygroundApi(unittest.TestCase):
                 f"http://127.0.0.1:{self.port}/", timeout=10) as r:
             html = r.read().decode()
         self.assertEqual(r.status, 200)
-        for needle in ("Granlund", "Souper", "E-graph", "api/optimize"):
+        for needle in ("Granlund", "Souper", "Minotaur", "api/optimize"):
             self.assertIn(needle, html)
 
     def test_api_optimize_schema(self):

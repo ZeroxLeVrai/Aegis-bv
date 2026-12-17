@@ -437,6 +437,8 @@ actually proved OK (fail-closed — no universality claim).
 
 - [google/souper](https://github.com/google/souper) — superoptimizer for
   LLVM IR.
+- [minotaur-toolkit/minotaur](https://github.com/minotaur-toolkit/minotaur) —
+  e-graph based superoptimizer.
 - [AliveToolkit/alive2](https://github.com/AliveToolkit/alive2) — automatic
   translation validation for LLVM.
 - [bitwuzla/bitwuzla](https://github.com/bitwuzla/bitwuzla) — SMT solver for

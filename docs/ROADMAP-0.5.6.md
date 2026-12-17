@@ -41,7 +41,7 @@ propre banc, en Rust (criterion), protocole publié, artefacts reproductibles :
 - kernels réels à licence permissive (BLAKE3, xxHash, SpookyHash,
   base64, CRC32 hardware/software…) + le corpus synthétique 0.5.5 ;
 - mesure **temps réel** (le coût statique actuel ne prédit pas la
-  performance, leçon llvm-mca) ET coût statique pour comparaison ;
+  performance, leçon Minotaur/llvm-mca) ET coût statique pour comparaison ;
 - sorties JSON + Markdown, même format que le rapport SPEC ;
 - Rust : un seul binaire, cross-platform x86_64/ARM64/RISC-V, zéro
   friction pour la communauté.
@@ -53,7 +53,7 @@ propre banc, en Rust (criterion), protocole publié, artefacts reproductibles :
   refus — le traqueur devient testable).
 - **Job CI RISC-V** (qemu-riscv64) : le cœur est IR-level, le modèle de
   coût uarch est optionnel — RISC-V coûte un runner, pas une réécriture.
-  Différenciation matérielle que les superoptimiseurs x86-centrés n'ont pas.
+  Différenciation matérielle que Minotaur (x86-centré) n'a pas.
 - **Fuzz IR** : générateur aléatoire de blocs i64 bien formés →
   differential interne (moteur Rust vs e-graph) ; un seul verdict
   `PROVED` sans preuve = bug bloquant.

@@ -27,7 +27,7 @@ Représentation : liste d'instructions 5-tuples (op, r1, r2, r3, amt).
 Coûts : Mul = 5, tout le reste = 1 (modèle ABSTRAIT de recherche).
 
 Références : google/souper (known-bits/demanded-bits), egraphs-good/egg
-(canonicalisation), AliveToolkit/alive2 (shifts & signe), egraphs-good/egg
+(canonicalisation), AliveToolkit/alive2 (shifts & signe), regehr/minotaur
 (voies SIMD), bytecodealliance/wasmtime (réduction de force).
 """
 

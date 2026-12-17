@@ -1,4 +1,4 @@
-"""Tests V24 « au-delà des superoptimiseurs e-graph & Souper » :
+"""Tests V24 « Beyond Minotaur & Souper » :
   * const_mul récursif dans l'e-graph (expressions composées) ;
   * mca_cost : parsing llvm-mca mocké + repli fail-soft ;
   * SIMD 256 (AVX2) / 512 (AVX-512) : ir_eval, simd_width_ok fail-closed,

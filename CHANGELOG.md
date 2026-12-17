@@ -307,7 +307,7 @@ partie de la lignée 0.5.3+.
   est déjà couverte par la compilation de `engine.rs` (audit P1 : fausse
   hypothèse d'un défaut).
 
-## 0.5.0 — correctifs bench, parallélisme Rust, parité e-graph, --compile-c
+## 0.5.0 — correctifs bench, parallélisme Rust, parité Minotaur, --compile-c
 
 - **Chantier 1 — 4 correctifs issus du banc réel** : `benchmarks/suite.py`
   (`clang_metrics` sans `-emit-llvm` : llvm-mca analyse du vrai assembleur
@@ -324,7 +324,7 @@ partie de la lignée 0.5.3+.
   crate) sur `threads` cœurs du profil actif ; collecte canonique
   DÉTERMINISTE de tous les candidats (tri coût, nb instr, clé programme) ;
   contre-exemples CEGIS propagés à tous les threads.
-- **Chantier 3 — parité e-graph** : pliage des tables de constantes
+- **Chantier 3 — parité Minotaur** : pliage des tables de constantes
   (`ll_ast.fold_constant_luts` + `mem_sym.lut_fold_pass` — load in-bounds
   dans une globale `constant` → arbre select, fail-closed) ; sélection
   finale par cycles silicium réels (`pipeline.uarch_select_proved` +
@@ -435,7 +435,7 @@ partie de la lignée 0.5.3+.
   `app.py`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, README, gabarit
   d'issue, bench_compare) + suite `tests/test_047_roadmap.py`.
 
-## 0.4.6 — Au-delà des superoptimiseurs e-graph (4 phases)
+## 0.4.6 — Beyond Minotaur (4 phases)
 
 - **Phase 1 — tolérance au code LLVM réel** : découpage chirurgical par
   îlots purs (`ll_ast.pure_islands` — sous-graphes entiers/bit-à-bit
@@ -565,7 +565,7 @@ partie de la lignée 0.5.3+.
   fail-closed (aucun PROVED sans preuve Lean effective + audit
   `#print axioms` propre) est inchangé.
 
-## v25.2.0 — Au-delà des superoptimiseurs e-graph sur les specs denses
+## v25.2.0 — Au-delà de Minotaur sur les specs denses
 
 - Mémoïsation NÉGATIVE des chaînes const-mul : un BFS épuisé (Rust
   `NO_CHAIN`/`BUDGET_EXHAUSTED` ou repli Python en échec) est un résultat
