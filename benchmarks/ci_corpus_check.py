@@ -87,7 +87,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir_ll", nargs="?", default=None)
     ap.add_argument("--out-dir", default="/tmp/aegis_corpus")
-    ap.add_argument("--profile", default="balanced")
+    ap.add_argument("--profile", default="max")
     args = ap.parse_args(argv)
 
     src = args.dir_ll

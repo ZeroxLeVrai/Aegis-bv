@@ -165,7 +165,7 @@ jobs:
   # capricieux) : un échec se voit, il ne gate pas la CI principale.
   riscv64-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -242,7 +242,7 @@ jobs:
   # inventé, aucune EXCEPTION, rejets explicites, couverture ≥ seuils).
   clang-corpus:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
