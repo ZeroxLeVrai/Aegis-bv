@@ -87,7 +87,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir_ll", nargs="?", default=None)
     ap.add_argument("--out-dir", default="/tmp/aegis_corpus")
-    ap.add_argument("--profile", default="eco")
+    ap.add_argument("--profile", default="balanced")
     args = ap.parse_args(argv)
 
     src = args.dir_ll
@@ -104,6 +104,7 @@ def main(argv=None):
     os.makedirs(args.out_dir, exist_ok=True)
     jout = os.path.join(args.out_dir, "report.json")
     code = extract_main([src, "--prove", "--profile", args.profile,
+                         "--jobs", "auto",
                          "--json", jout, "--md",
                          os.path.join(args.out_dir, "report.md")])
     if code != 0:

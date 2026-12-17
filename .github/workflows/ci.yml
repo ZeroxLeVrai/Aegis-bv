@@ -265,7 +265,7 @@ jobs:
       - name: Installation du package (pip install -e .)
         run: pip install -e .
       - name: Corpus clang réel → extraction + preuves + invariants
-        run: python3 benchmarks/ci_corpus_check.py --profile eco
+        run: python3 benchmarks/ci_corpus_check.py
       - name: Publication du rapport
         uses: actions/upload-artifact@v4
         if: always()
