@@ -1,0 +1,51 @@
+# Publication PyPI — trusted publishing (OIDC), aucun jeton stocké.
+# Déclenché à la publication d'une release GitHub. Côté PyPI, configurer
+# une « trusted publisher » : owner ZeroxLeVrai, repo Aegis-bv,
+# workflow pypi-publish.yml, environment pypi.
+name: PyPI publish
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist + wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Vérifier le contenu du wheel (kernels Rust + locales embarqués)
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          requis = ["aegis_bv/engine.rs", "aegis_bv/engine_word.rs",
+                    "aegis_bv/kb_ext.rs", "aegis_bv/tcb_guard_kernel.rs",
+                    "aegis_bv/uarch_twin_kernel.rs",
+                    "aegis_bv/locales/en/strings.json",
+                    "aegis_bv/locales/fr/strings.json"]
+          manquants = [n for n in requis if n not in names]
+          assert not manquants, f"fichiers manquants dans le wheel : {manquants}"
+          print(f"OK : {wheel} contient les {len(requis)} fichiers requis (+ {len(names)} fichiers au total)")
+          PY
+
+      - name: Smoke test installation (stdlib pur, hors dépôt)
+        run: |
+          pip install dist/*.whl
+          aegis-bv --expr "(x ^ y) & 1" --arity 2
+
+      - name: Publier sur PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
