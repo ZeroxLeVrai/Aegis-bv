@@ -1,0 +1,4 @@
+# Corpus de test C (fixtures d'entrée pour le frontend LLVM IR — depuis
+# 0.5.5) : hors des statistiques de langues GitHub. Le paquet n'embarque
+# aucun C, aucune dépendance : pyproject dependencies = [].
+benchmarks/spec_corpus/*.c linguist-vendored
