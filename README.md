@@ -321,6 +321,18 @@ profile with `--max-ram-mb <MB>` (node budget is re-scaled proportionally),
 `--node-budget` and `--smt-budget`; a translated hardware-telemetry line is
 printed before every optimization run.
 
+**Unified knobs (0.5.6)** — the same resource contract across every entry
+point (`aegis-bv` CLI, `benchmarks/spec_extract.py`, composite action):
+
+| knob | where | meaning |
+|---|---|---|
+| `--profile {eco,balanced,max,extreme}` | everywhere (`AEGIS_PROFILE` env) | sizes threads / RAM cap / node & SMT budgets; never touches the oracles |
+| `--max-ram-mb <MB>` | `aegis-bv` | overrides the profile RAM cap (node budget rescaled) |
+| `--node-budget <N>` / `--smt-budget <S>` | `aegis-bv` | explicit search budgets (override the profile) |
+| `--timeout <S>` | `aegis-bv --scan-file` | per-Lean-call budget (default 900 s) |
+| `--jobs N` | `benchmarks/run.py`, `spec_extract --jobs` (#74) | parallel proof workers, capped by the profile |
+| `--cache` / `--no-cache` / `--trust-cache` | `aegis-bv`, `spec_extract` | proof-cache reuse (`trust-cache` re-uses a deliverable without re-certifying Lean — local replay only, never CI) |
+
 **Optional Lean 4 goldmine (`--lean-db`, v24.1.0)**: strictly opt-in (default
 off, or `AEGIS_LEAN_DB=1`). It only *proposes* canonical BitVec identities
 (avg_floor/avg_ceil, byte swaps, signed/unsigned min/max, abs, De Morgan,

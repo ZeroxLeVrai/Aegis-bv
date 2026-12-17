@@ -268,6 +268,75 @@ def _run_proofs(queue, plan, jobs, use_cache):
     return [_prove_entry(e, plan, use_cache) for e in queue]
 
 
+def report_csv(funcs):
+    """Rapport CSV plat (intégration dashboards tiers) — mêmes données
+    que le rapport Markdown, une ligne par fonction."""
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(["fonction", "fichier", "ligne", "rejet", "blocs_purs",
+                "blocs_prouves", "couts"])
+    for f in funcs:
+        proven = [b for b in f.get("results", [])
+                  if b.get("status") in ("PROVED", "CACHED",
+                                         "CACHED_EXHAUSTIVE")]
+        costs = "; ".join(f"{b['spec_cost']} -> {b['cost']}"
+                          for b in proven if b.get("cost") is not None)
+        w.writerow([f["name"], f["file"], f["line"], f["reason"] or "",
+                    len(f["blocks"]), len(proven), costs])
+    return buf.getvalue()
+
+
+SARIF_SCHEMA = ("https://raw.githubusercontent.com/oasis-tcs/sarif-spec/"
+                "master/Schemata/sarif-schema-2.1.0.json")
+
+
+def report_sarif(funcs, version):
+    """Rapport SARIF 2.1.0 — chaque rejet explicite devient un result
+    (level warning, ruleId = raison, message = déblocage du traqueur).
+    Aucun rejet masqué : c'est le format que consomment les dashboards
+    CI (GitHub code scanning, etc.)."""
+    scope = _TRACKER_SCOPE
+    rules = []
+    seen = set()
+    results = []
+    for f in funcs:
+        r = f["reason"]
+        if r is None:
+            continue
+        if r not in seen:
+            seen.add(r)
+            rules.append({
+                "id": r,
+                "shortDescription": {"text": scope.get(r, r)},
+            })
+        results.append({
+            "ruleId": r,
+            "level": "warning",
+            "message": {"text": scope.get(r, r)},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": f["file"]},
+                    "region": {"startLine": f["line"]},
+                }
+            }],
+        })
+    return json.dumps({
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "Aegis-bv",
+                "version": version,
+                "informationUri": "https://github.com/ZeroxLeVrai/Aegis-bv",
+                "rules": rules,
+            }},
+            "results": results,
+        }],
+    }, ensure_ascii=False, indent=1)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dir_ll", help="répertoire de fichiers .ll (ou fichier)")
@@ -286,6 +355,14 @@ def main(argv=None):
     ap.add_argument("--profile", default=None, metavar="PROFIL")
     ap.add_argument("--limit", type=int, default=None,
                     help="limite le nombre de fonctions prouvées")
+    ap.add_argument("--out-dir", default=None, metavar="RÉP",
+                    help="regroupe les livrables du run : report.md, "
+                         "report.json et formats --format (noms par "
+                         "défaut, écrasés par --md/--json explicites)")
+    ap.add_argument("--format", nargs="+", default=[], metavar="FMT",
+                    choices=("csv", "sarif"),
+                    help="formats additionnels : csv (table plate) et/ou "
+                         "sarif (2.1.0, rejets explicites en results)")
     args = ap.parse_args(argv)
     if args.jobs < 1:
         ap.error("--jobs doit être ≥ 1")
@@ -339,25 +416,44 @@ def main(argv=None):
                                             "CACHED_EXHAUSTIVE"))
         print(f"blocs prouvés : {proven}")
 
-    out = {"meta": {"source": src, "prove": bool(args.prove),
+    out = {"schema": "aegis_spec/1",
+           "meta": {"source": src, "prove": bool(args.prove),
                     "profile": args.profile},
            "summary": s, "tracker": tracker(funcs), "functions": funcs}
-    if args.json:
-        d = os.path.dirname(os.path.abspath(args.json)) or "."
+    import aegis_bv
+    json_path = args.json
+    md_path = args.md
+    fmt_dir = args.out_dir or (os.path.dirname(os.path.abspath(json_path))
+                               if json_path else ".")
+    if args.out_dir:
+        os.makedirs(args.out_dir, exist_ok=True)
+        json_path = json_path or os.path.join(args.out_dir, "report.json")
+        md_path = md_path or os.path.join(args.out_dir, "report.md")
+    if json_path:
+        d = os.path.dirname(os.path.abspath(json_path)) or "."
         os.makedirs(d, exist_ok=True)
-        with open(args.json, "w", encoding="utf-8") as f:
+        with open(json_path, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=1, default=str)
-        print(f"JSON → {args.json}")
-    if args.md:
-        import aegis_bv
+        print(f"JSON → {json_path}")
+    if md_path:
         md = report_md(funcs, f"source : {src} ; version : "
                               f"{aegis_bv.__version__} ; prove : "
                               f"{bool(args.prove)}")
-        d = os.path.dirname(os.path.abspath(args.md)) or "."
+        d = os.path.dirname(os.path.abspath(md_path)) or "."
         os.makedirs(d, exist_ok=True)
-        with open(args.md, "w", encoding="utf-8") as f:
+        with open(md_path, "w", encoding="utf-8") as f:
             f.write(md)
-        print(f"Markdown → {args.md}")
+        print(f"Markdown → {md_path}")
+    for fmt in args.format:
+        if fmt == "csv":
+            path = os.path.join(fmt_dir, "report.csv")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(report_csv(funcs))
+        elif fmt == "sarif":
+            path = os.path.join(fmt_dir, "report.sarif")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(report_sarif(funcs, aegis_bv.__version__))
+        print(f"{fmt.upper()} → {path}")
     return 0
 
 

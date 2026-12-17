@@ -174,3 +174,69 @@ entry:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSpecOutputs(unittest.TestCase):
+    """0.5.6 — sorties versionnées : schéma JSON, CSV, SARIF, --out-dir."""
+
+    def setUp(self):
+        self.funcs = extract_text(CORPUS, "kernel.ll")
+
+    def test_json_schema_versioned(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            from benchmarks.spec_extract import main
+            src = os.path.join(tmp, "t.ll")
+            with open(src, "w") as fh:
+                fh.write(CORPUS)
+            out = os.path.join(tmp, "r.json")
+            self.assertEqual(main([src, "--json", out]), 0)
+            with open(out, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertEqual(data["schema"], "aegis_spec/1")
+            self.assertIn("tracker", data)
+            self.assertIn("functions", data)
+
+    def test_report_csv(self):
+        from benchmarks.spec_extract import report_csv
+        csv = report_csv(self.funcs)
+        lines = csv.strip().splitlines()
+        self.assertEqual(
+            lines[0],
+            "fonction,fichier,ligne,rejet,blocs_purs,blocs_prouves,couts")
+        self.assertIn("sum_loop,kernel.ll,", csv)
+        self.assertIn(",boucle,", csv)
+
+    def test_report_sarif(self):
+        import json as _json
+        from benchmarks.spec_extract import report_sarif
+        sarif = _json.loads(report_sarif(self.funcs, "0.5.6-test"))
+        self.assertEqual(sarif["version"], "2.1.0")
+        run = sarif["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["name"], "Aegis-bv")
+        rules = {r["id"] for r in run["tool"]["driver"]["rules"]}
+        self.assertIn("boucle", rules)
+        ids = {r["ruleId"] for r in run["results"]}
+        self.assertEqual(ids, rules)
+        for r in run["results"]:
+            self.assertEqual(r["level"], "warning")
+            self.assertTrue(r["message"]["text"])
+            self.assertTrue(r["locations"][0]["physicalLocation"]
+                            ["artifactLocation"]["uri"])
+
+    def test_out_dir_groups_deliverables(self):
+        import tempfile
+        from benchmarks.spec_extract import main
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "t.ll")
+            with open(src, "w") as fh:
+                fh.write(CORPUS)
+            out_dir = os.path.join(tmp, "livrables")
+            self.assertEqual(
+                main([src, "--out-dir", out_dir,
+                      "--format", "csv", "sarif"]), 0)
+            for name in ("report.md", "report.json", "report.csv",
+                         "report.sarif"):
+                self.assertTrue(os.path.exists(os.path.join(out_dir, name)),
+                                name)

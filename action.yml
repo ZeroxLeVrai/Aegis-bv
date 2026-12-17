@@ -27,6 +27,14 @@ inputs:
     description: "Also run whole-file memory vectorization ('true'/'false', default off)"
     required: false
     default: 'false'
+  pr-comment:
+    description: "Post a Markdown report as a PR comment (opt-in, 'true'/'false', default off)"
+    required: false
+    default: 'false'
+  report-md:
+    description: "Path of the Markdown report to post (e.g. produced by benchmarks/spec_extract.py --md)"
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -90,3 +98,17 @@ runs:
         ${{ inputs.files }}
         EOF
         exit $rc_total
+
+    - name: PR comment (opt-in)
+      if: inputs.pr-comment == 'true' && inputs.report-md != ''
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        if [ -f "${{ inputs.report-md }}" ]; then
+          gh pr comment "${{ github.event.pull_request.number }}" \
+            --body-file "${{ inputs.report-md }}" \
+            || echo "::warning::PR comment not posted (gh failed)"
+        else
+          echo "::warning::report-md not found: ${{ inputs.report-md }}"
+        fi

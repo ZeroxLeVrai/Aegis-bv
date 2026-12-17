@@ -361,7 +361,8 @@ def _run_scan(args):
     os.close(fd)
     try:
         statuses, proved, dt, used_fallback, calls = _certify_scan_entries(
-            entries, sources, tmp, timeout=900)
+            entries, sources, tmp,
+            timeout=getattr(args, "timeout", None) or 900)
         for name, (st, info) in statuses.items():
             if st != "OK":
                 print(tr("cli.scan_lean_fail", name=name, status=st,
@@ -738,6 +739,9 @@ def main(argv=None):
     ap.add_argument("--smt-budget", type=int, default=None, metavar="S",
                     help="V24.1 : budget Bitwuzla en secondes (surcharge le "
                          "profil)")
+    ap.add_argument("--timeout", type=int, default=None, metavar="S",
+                    help="0.5.6 : budget par appel Lean du mode --scan-file "
+                         "en secondes (défaut 900)")
     ap.add_argument("--lean-db", action="store_true", default=False,
                     help="V24.1 : mine d'or formelle Lean 4 (DÉSACTIVÉ par "
                          "défaut ; opt-in) — propose des candidats à l'étage "
