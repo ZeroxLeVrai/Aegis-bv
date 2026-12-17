@@ -31,6 +31,18 @@ preuve Lean, jamais de livrable cru.
 Sorties : JSON machine + Markdown lisible. Par défaut, classification
 et preuves repartent de zéro à chaque exécution ; `--cache` opt-in
 réutilise les preuves (replay Lean au lookup).
+
+0.5.8 — rapidité et usage ciblé :
+  * DÉDUPLICATION des blocs identiques (défaut, `--no-dedup` pour
+    désactiver) : deux blocs de même (prog, consts, n_inputs) produisent
+    le MÊME théorème d'équivalence — un seul passage pipeline par contenu
+    unique, résultat répliqué sur chaque occurrence. Le statut répliqué
+    est celui de la preuve RÉELLE du contenu identique : jamais un
+    statut inventé, aucun refus masqué. Sur un corpus réel (inlining,
+    helpers répétés) c'est le principal gain de temps.
+  * `--jobs auto` : N = nb de CPU (plafonné à 8).
+  * `--functions f1,f2` : traite seulement ces fonctions (usage
+    itératif — recompilez, re-scannez, re-prouvez juste la cible).
 """
 import argparse
 import json
@@ -229,6 +241,12 @@ def report_md(funcs, meta):
     if s["reject_reasons"]:
         lines.append("")
         lines.append("Raisons de rejet : " + ", ".join(s["reject_reasons"]))
+    if any(b.get("dedup") for f in funcs for b in f.get("results", [])):
+        lines.append("")
+        lines.append("Déduplication 0.5.8 : les blocs identiques (même "
+                     "programme, constantes et arité) partagent la preuve "
+                     "du contenu unique — statut répliqué d'une preuve "
+                     "réelle, jamais inventé (`--no-dedup` pour désactiver).")
     lines += ["",
               "| fonction | fichier:ligne | rejet | blocs purs | "
               "blocs prouvés | coût (spec → coût) |",
@@ -266,6 +284,55 @@ def _run_proofs(queue, plan, jobs, use_cache):
                                [plan] * len(queue),
                                [use_cache] * len(queue)))
     return [_prove_entry(e, plan, use_cache) for e in queue]
+
+
+def dedup_key(block):
+    """Clé canonique d'un bloc : (prog, consts, n_inputs). Deux blocs de
+    même clé donnent le MÊME théorème d'équivalence à prouver — la
+    preuve peut donc être faite une seule fois et son résultat répliqué
+    honnêtement (le statut répliqué est celui de la preuve réelle du
+    contenu identique, jamais un statut inventé)."""
+    return json.dumps([block["prog"], block["consts"], block["n_inputs"]],
+                      sort_keys=True, default=str)
+
+
+def _run_proofs_dedup(queue, plan, jobs, use_cache):
+    """0.5.8 — déduplique les blocs identiques AVANT la file de preuves :
+    un seul passage pipeline par contenu unique (l'ordre et --jobs
+    s'appliquent aux contenus uniques), puis réplique le résultat sur
+    chaque occurrence (champ `dedup` = True sur les répliques). Retourne
+    (results par entrée d'origine, infos de dédup)."""
+    first_by_key = {}
+    first_owner = {}
+    uniq = []
+    keys_per_entry = []
+    for ei, entry in enumerate(queue):
+        keys = []
+        for bi, b in enumerate(entry["blocks"]):
+            k = dedup_key(b)
+            keys.append(k)
+            if k not in first_by_key:
+                first_by_key[k] = len(uniq)
+                first_owner[k] = (ei, bi)
+                uniq.append({"name": entry["name"], "blocks": [b],
+                             "reason": None, "skips": []})
+        keys_per_entry.append(keys)
+    res_uniq = _run_proofs(uniq, plan, jobs, use_cache)
+    by_key = {k: res_uniq[i][0] for k, i in first_by_key.items()}
+    results = []
+    for ei, entry in enumerate(queue):
+        out = []
+        for bi, b in enumerate(entry["blocks"]):
+            k = keys_per_entry[ei][bi]
+            r = dict(by_key[k])
+            r["index"] = b["index"]
+            r["dedup"] = first_owner[k] != (ei, bi)
+            out.append(r)
+        results.append(out)
+    total = sum(len(e["blocks"]) for e in queue)
+    info = {"blocks_unique": len(uniq), "blocks_total": total,
+            "dedup_saved": total - len(uniq)}
+    return results, info
 
 
 def report_csv(funcs):
@@ -346,12 +413,20 @@ def main(argv=None):
                     help="lance le pipeline complet (egraph/Rust/SMT/Lean) "
                          "sur chaque bloc pur — sinon classification "
                          "frontend seule")
-    ap.add_argument("--jobs", type=int, default=1, metavar="N",
+    ap.add_argument("--jobs", default="1", metavar="N|auto",
                     help="parallélise les preuves sur N processus "
-                         "(défaut : 1) ; l'ordre du rapport est préservé")
+                         "('auto' = nb de CPU, plafonné à 8 ; défaut : 1) ; "
+                         "l'ordre du rapport est préservé")
     ap.add_argument("--cache", action="store_true",
                     help="réutilise le cache de preuves — le lookup rejoue "
                          "TOUJOURS la preuve Lean, jamais de livrable cru")
+    ap.add_argument("--no-dedup", dest="dedup", action="store_false",
+                    help="désactive la déduplication des blocs identiques "
+                         "(défaut : déduplication active — un seul passage "
+                         "pipeline par contenu unique, résultat répliqué)")
+    ap.add_argument("--functions", default=None, metavar="N1,N2",
+                    help="traite seulement ces fonctions (noms exacts, "
+                         "séparés par des virgules) — usage ciblé/itératif")
     ap.add_argument("--profile", default=None, metavar="PROFIL")
     ap.add_argument("--limit", type=int, default=None,
                     help="limite le nombre de fonctions prouvées")
@@ -364,8 +439,20 @@ def main(argv=None):
                     help="formats additionnels : csv (table plate) et/ou "
                          "sarif (2.1.0, rejets explicites en results)")
     args = ap.parse_args(argv)
-    if args.jobs < 1:
-        ap.error("--jobs doit être ≥ 1")
+    if args.jobs == "auto":
+        jobs = max(1, min(os.cpu_count() or 1, 8))
+    else:
+        try:
+            jobs = int(args.jobs)
+        except ValueError:
+            ap.error("--jobs doit être un entier ou 'auto'")
+        if jobs < 1:
+            ap.error("--jobs doit être ≥ 1")
+    wanted = None
+    if args.functions:
+        wanted = [s.strip() for s in args.functions.split(",") if s.strip()]
+        if not wanted:
+            ap.error("--functions : liste vide")
 
     src = args.dir_ll
     files = []
@@ -378,7 +465,6 @@ def main(argv=None):
     if not files:
         print(f"aucun .ll trouvé sous {src}", file=sys.stderr)
         return 2
-
     plan = None
     if args.prove:
         from resources import resolve_resource_plan
@@ -394,31 +480,50 @@ def main(argv=None):
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
         for entry in extract_text(text, rel):
+            if wanted and entry["name"] not in wanted:
+                continue
             if args.prove and entry["blocks"] and entry["reason"] is None \
                     and (args.limit is None or n_done < args.limit):
                 n_done += len(entry["blocks"])
                 prove_queue.append(entry)
             funcs.append(entry)
 
+    if wanted and not funcs:
+        print(f"aucune fonction ne correspond à --functions "
+              f"({', '.join(wanted)})", file=sys.stderr)
+        return 2
+
+    dedup_info = None
     if prove_queue:
-        results = _run_proofs(prove_queue, plan, args.jobs, args.cache)
+        if args.dedup:
+            results, dedup_info = _run_proofs_dedup(
+                prove_queue, plan, jobs, args.cache)
+        else:
+            results = _run_proofs(prove_queue, plan, jobs, args.cache)
         for entry, res in zip(prove_queue, results):
             entry["results"] = res
 
     s = summarize(funcs)
+    if dedup_info:
+        s["blocks_unique"] = dedup_info["blocks_unique"]
+        s["dedup_saved"] = dedup_info["dedup_saved"]
     print(f"fonctions : {s['total_functions']} | ≥1 bloc pur : "
           f"{s['frontend_ok']} | rejets : {s['rejected']} "
           f"({', '.join(s['reject_reasons']) or '—'}) | "
-          f"blocs purs : {s['blocks']}")
+          f"blocs purs : {s['blocks']}"
+          + (f" | uniques : {s['blocks_unique']} "
+             f"(dédup : −{s['dedup_saved']})" if dedup_info else ""))
     if args.prove:
         proven = sum(1 for f in funcs for b in f.get("results", [])
                      if b.get("status") in ("PROVED", "CACHED",
                                             "CACHED_EXHAUSTIVE"))
         print(f"blocs prouvés : {proven}")
 
-    out = {"schema": "aegis_spec/1",
+    out = {"schema": "aegis_spec/2",
            "meta": {"source": src, "prove": bool(args.prove),
-                    "profile": args.profile},
+                    "profile": args.profile, "jobs": jobs,
+                    "dedup": bool(args.prove and args.dedup),
+                    "functions": wanted},
            "summary": s, "tracker": tracker(funcs), "functions": funcs}
     import aegis_bv
     json_path = args.json

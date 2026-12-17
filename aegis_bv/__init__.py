@@ -3,4 +3,4 @@
 Version du paquet : `0.5.5` (PEP 440). L'API et les résultats peuvent évoluer
 entre les versions mineures.
 """
-__version__ = "0.5.7"
+__version__ = "0.5.8"

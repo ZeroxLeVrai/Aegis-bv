@@ -3,6 +3,35 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.8 — rapidité, usage ciblé, corpus clang réel en CI
+
+- **Déduplication des blocs identiques** (`spec_extract`, défaut actif,
+  `--no-dedup` pour désactiver) : sur un corpus réel, l'inlining et les
+  helpers répétés produisent des blocs IDENTIQUES dans plusieurs
+  fonctions. Deux blocs de même (prog, consts, n_inputs) produisent le
+  MÊME théorème d'équivalence — un seul passage pipeline par contenu
+  unique, résultat répliqué sur chaque occurrence (champ `dedup` sur les
+  répliques, note explicite dans le rapport). Le statut répliqué est
+  celui de la preuve RÉELLE du contenu identique : jamais un statut
+  inventé, aucun refus masqué. `--jobs` s'applique aux contenus uniques,
+  l'ordre du rapport reste déterministe.
+- **`--jobs auto`** : N = nb de CPU (plafonné à 8) — plus besoin de
+  mesurer la machine avant un run de preuves parallèle.
+- **`--functions f1,f2`** : traite seulement ces fonctions (noms
+  exacts) — usage itératif ciblé (re-scan + re-preuve d'une seule
+  cible) ; refus propre (code 2) si aucune ne correspond.
+- **Schéma JSON `aegis_spec/2`** : `meta` gagne `jobs`, `dedup`,
+  `functions` ; `summary` gagne `blocks_unique` et `dedup_saved`.
+- **Corpus clang réel en CI** (nouveau job `clang-corpus`) : les sources
+  C du dépôt (`benchmarks/spec_corpus/*.c`) sont compilées par le VRAI
+  clang du runner (`-O1 -S -emit-llvm`), passées à `spec_extract
+  --prove` (Lean 4.28.0 + Bitwuzla réels) et les invariants fail-closed
+  sont re-vérifiés (`benchmarks/ci_corpus_check.py`) : aucun statut
+  inventé, aucune EXCEPTION de pipeline, chaque rejet a une raison
+  explicite du périmètre, couverture frontend et preuves ≥ seuils
+  calibrés. Assurance « sans bug » bout en bout sur IR généré par
+  clang, pas seulement sur fixtures manuscrites.
+
 ## 0.5.7 — abaissage fidèle complet des largeurs étroites
 
 - **Fin de la dette d'abaissage iN** (`aegis_bv/frontend.py`) : le

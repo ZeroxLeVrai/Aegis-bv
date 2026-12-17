@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from ir import (parse_spec_ir, prog_cost, prog_latency,  # noqa: E402
+from ir import (base_tests, parse_spec_ir, prog_cost, prog_latency,  # noqa: E402
                 prog_on_tests, prog_to_lean)
 from pipeline import optimize  # noqa: E402
 

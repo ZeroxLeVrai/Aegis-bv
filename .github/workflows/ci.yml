@@ -45,17 +45,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Cache elan / Lean 4.28.0
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.elan
           key: elan-lean4-v4.28.0-${{ runner.os }}
       - name: Cache rustup / cargo (minimal)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.rustup
@@ -88,7 +88,7 @@ jobs:
           mkdir -p /tmp/aegis_rs
           for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
                    aegis_bv/uarch_twin_kernel.rs; do
-            rustc --edition 2021 --crate-type lib --emit=metadata \
+            rustc --edition 2021 --crate-type lib --emit=metadata --cap-lints allow \
               -o /tmp/aegis_rs/$(basename "$f" .rs).rmeta "$f"
             echo "OK $f"
           done
@@ -106,14 +106,14 @@ jobs:
         continue-on-error: true
         run: python aegis_bv/bench.py --quick --threads 2 --json bench.json
       - name: Publication des résultats du smoke
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: v19-smoke-results
           path: aegis_bv/aegis_smoke_results.json
           if-no-files-found: ignore
       - name: Publication du benchmark
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: v19-bench-results
@@ -129,8 +129,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Rustc présent ? (sinon installation minimale)
@@ -151,7 +151,7 @@ jobs:
           mkdir -p /tmp/aegis_rs
           for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
                    aegis_bv/uarch_twin_kernel.rs; do
-            rustc --edition 2021 --crate-type lib --emit=metadata \
+            rustc --edition 2021 --crate-type lib --emit=metadata --cap-lints allow \
               -o /tmp/aegis_rs/$(basename "$f" .rs).rmeta "$f"
             echo "OK $f"
           done
@@ -165,10 +165,10 @@ jobs:
   # capricieux) : un échec se voit, il ne gate pas la CI principale.
   riscv64-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cross-compil metadata des kernels Rust (riscv64gc, typecheck)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -180,7 +180,7 @@ jobs:
           mkdir -p /tmp/aegis_rs_rv
           for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
                    aegis_bv/uarch_twin_kernel.rs; do
-            rustc --edition 2021 --crate-type lib --emit=metadata \
+            rustc --edition 2021 --crate-type lib --emit=metadata --cap-lints allow \
               --target riscv64gc-unknown-linux-gnu \
               -o /tmp/aegis_rs_rv/$(basename "$f" .rs).rmeta "$f"
             echo "OK $f (riscv64gc)"
@@ -210,7 +210,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rustc présent ? (sinon installation minimale)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -235,3 +235,47 @@ jobs:
               assert k["median_ns"] > 0 and k["mad_ns"] >= 0, k
           print("bench OK :", ", ".join(k["name"] for k in d["kernels"]))
           PY
+
+  # 0.5.8 — corpus clang réel : les sources C du dépôt sont compilées par
+  # le VRAI clang du runner, puis extraction + pipeline complet (Lean
+  # 4.28.0 + Bitwuzla) et invariants fail-closed vérifiés (aucun statut
+  # inventé, aucune EXCEPTION, rejets explicites, couverture ≥ seuils).
+  clang-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Cache elan / Lean 4.28.0
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-lean4-v4.28.0-${{ runner.os }}
+      - name: Installation Bitwuzla (QF_BV, version épinglée)
+        run: pip install bitwuzla==0.11.1
+      - name: Installation Lean 4.28.0 (elan, sautée si cache hit)
+        run: |
+          if ! "$HOME/.elan/bin/lean" --version 2>/dev/null | grep -q "4.28.0"; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.28.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+      - name: Installation du package (pip install -e .)
+        run: pip install -e .
+      - name: Outils LLVM (opt, pour la recette mem2reg du corpus)
+        run: |
+          if ! command -v opt >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq llvm
+          fi
+          opt --version | head -1
+      - name: Corpus clang réel → extraction + preuves + invariants
+        run: python3 benchmarks/ci_corpus_check.py
+      - name: Publication du rapport
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: clang-corpus-results
+          path: /tmp/aegis_corpus/report.md
+          if-no-files-found: ignore

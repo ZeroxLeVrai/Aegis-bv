@@ -150,7 +150,18 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.7 (actuelle) : abaissage fidèle complet des largeurs étroites — les
+- 0.5.8 (actuelle) : rapidité et usage ciblé — déduplication des blocs
+  identiques dans `spec_extract` (même prog/constantes/arité ⇒ même
+  théorème : un seul passage pipeline par contenu unique, résultat
+  répliqué avec champ `dedup` explicite — le statut répliqué est celui
+  de la preuve réelle, jamais inventé ; `--no-dedup` pour désactiver),
+  `--jobs auto` (nb de CPU, plafonné à 8), `--functions f1,f2`
+  extraction ciblée, schéma JSON `aegis_spec/2` (`meta.jobs/dedup/
+  functions`, `summary.blocks_unique/dedup_saved`), et un job CI
+  `clang-corpus` : le corpus C du dépôt est compilé par le VRAI clang
+  du runner, prouvé avec Lean 4.28.0 + Bitwuzla, et les invariants
+  fail-closed sont re-vérifiés bout en bout.
+- 0.5.7 : abaissage fidèle complet des largeurs étroites — les
   opérations `i8`/`i16`/`i32` sont zero-extendues dans l'IR 64 bits puis
   masquées à leur largeur (binops, shifts, icmp non signés, select ;
   paramètres masqués à l'entrée du bloc, constantes masquées à leur

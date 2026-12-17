@@ -194,7 +194,7 @@ class TestSpecOutputs(unittest.TestCase):
             self.assertEqual(main([src, "--json", out]), 0)
             with open(out, encoding="utf-8") as fh:
                 data = json.load(fh)
-            self.assertEqual(data["schema"], "aegis_spec/1")
+            self.assertEqual(data["schema"], "aegis_spec/2")
             self.assertIn("tracker", data)
             self.assertIn("functions", data)
 
