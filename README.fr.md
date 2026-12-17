@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.7`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.5.8`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.7 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.5.8 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -25,8 +25,10 @@ Granlund–Montgomery (`udiv`/`urem` coût 20 → 6–15, largeurs 8/16/32/64 +
 pow2 jusqu'à 128), extraction e-graph DAG-aware bornée
 (branch-and-bound), benchmark matériel avant/après (`--bench-vs-llvm` via
 llvm-mca), optimiseur natif de crates Rust (`cargo-aegis`), GitHub Action
-réutilisable et playground web temps réel — tout est fail-closed, tout est
-certifié Lean 4.
+réutilisable, playground web temps réel, abaissage fidèle des largeurs
+étroites (i8/i16/i32 prouvés dans l'IR 64 bits), banc ouvert en Rust
+`std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
+vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
 ### Démarrage 1-clic
 
@@ -79,8 +81,7 @@ Démo Colab en une commande :
   haut en bas — éliminant masques redondants et extensions inutiles avant
   la recherche lourde.
 - **SMT** : équivalence symbolique Bitwuzla QF_BV, ordre strict des
-  constantes magiques libres, watchdog à worker persistant, encodage par
-  localisation optionnel (`AEGIS_SMT_LOC=1`).
+  constantes magiques libres, watchdog à worker persistant.
 - **Étages de découverte** : candidats e-graph, énumération Rust ∥ CEGIS
   Bitwuzla (course, désactivable par `--no-race`), chaînes const-mul,
   propositions `lut3` et SWAR→SIMD.
@@ -119,6 +120,30 @@ Démo Colab en une commande :
   lectures dans des globales `constant [N x iT]` indexées par une
   expression prouvée in-bounds (Base64, UTF-8, CRC) sont réécrites en
   arbres select purement bit-à-bit, optimisables et certifiables Lean 4.
+
+- **Abaissage fidèle des largeurs étroites (0.5.6/0.5.7)** : les
+  opérations `i8`/`i16`/`i32` sont zero-extendues dans l'IR 64 bits puis
+  masquées à leur largeur (binops, shifts, icmp non signés, select ;
+  paramètres masqués à l'entrée du bloc, constantes réduites à leur
+  largeur) ; `ashr iN` passe par une extension de signe exacte et `icmp`
+  signé par une extension de signe de chaque opérande — la sortie
+  `mul i32` du clang réel est EXTRAITE et PROUVÉE, pas refusée. `i128`
+  reste le seul refus de largeur documenté.
+- **Extracteur SPEC acyclique** (`benchmarks/spec_extract.py`) :
+  classification fail-closed par fonction d'un arbre `.ll` réel généré
+  par clang (boucles/mémoire/appels rejetés avec fichier:ligne),
+  extraction des blocs purs, `--prove` pipeline complet optionnel,
+  déduplication des blocs identiques (un passage pipeline par contenu
+  unique, résultat répliqué avec champ `dedup` explicite), `--jobs
+  auto`, ciblage `--functions`, `--out-dir`, schéma JSON `aegis_spec/2`,
+  sorties CSV/SARIF.
+- **Banc ouvert** (`benchmarks/aegis_bench`, Rust `std` pur) : 8 kernels
+  du domaine public (type BLAKE3, xxHash, Speck, ChaCha20, CRC32, Base64,
+  Lehmer, fmix64) mesurés en temps réel (médiane ± MAD), cross-platform,
+  JSON `aegis_bench/1` + Markdown ; compilé et fumé par le job CI
+  `bench-rust`, qui prouve aussi le corpus C du dépôt bout en bout
+  (job `clang-corpus` : clang → extraction → Lean 4.28.0 + Bitwuzla →
+  invariants fail-closed re-vérifiés).
 
 ## Atouts clés
 
