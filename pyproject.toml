@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aegis-bv"
 version = "0.5.8"
-description = "Aegis-bv — superoptimiseur BitVec multi-largeur certifié Lean 4 (bv_decide, zéro sorry)"
+description = "Lean 4-certified bitvector & LLVM IR superoptimizer — discovery from scratch, proof-carrying output, zero dependencies (x86-64 / ARM64 / RISC-V)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -45,6 +45,6 @@ packages = ["aegis_bv"]
 py-modules = ["menu", "colab_setup", "boot", "app"]
 
 [tool.setuptools.package-data]
-aegis_bv = ["engine.rs", "README.md", "tcb_guard_kernel.rs",
-            "uarch_twin_kernel.rs", "locales/en/strings.json",
-            "locales/fr/strings.json"]
+aegis_bv = ["engine.rs", "engine_word.rs", "kb_ext.rs", "README.md",
+            "tcb_guard_kernel.rs", "uarch_twin_kernel.rs",
+            "locales/en/strings.json", "locales/fr/strings.json"]

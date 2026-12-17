@@ -1,0 +1,10 @@
+include LICENSE
+include README.md
+include CHANGELOG.md
+include pyproject.toml
+recursive-include aegis_bv *.py *.rs *.json
+include aegis_bv/README.md
+include menu.py app.py boot.py colab_setup.py
+recursive-exclude * __pycache__
+recursive-exclude * .cache
+recursive-exclude * .build
