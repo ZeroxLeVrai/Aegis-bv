@@ -3,6 +3,48 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.7 — abaissage fidèle complet des largeurs étroites
+
+- **Fin de la dette d'abaissage iN** (`aegis_bv/frontend.py`) : le
+  garde-refus de largeur de 0.5.5 (tout scalaire iN≠i64 refusé car
+  l'abaissage n'était pas fidèle) est remplacé par un abaissage PROUVÉ
+  fidèle : chaque valeur i8/i16/i32 est représentée zero-extendue dans
+  l'IR 64 bits, dans [0, 2^w) — binops add/sub/mul et shl/ashr masquées
+  à la largeur (2^w divise 2^64, le masque de sortie est exact), and/or/
+  xor/lshr/udiv/urem/select fermés sur [0, 2^w), icmp non signés fidèles
+  sur opérandes in-range. Les paramètres iN sont masqués à l'entrée du
+  bloc (l'induction sur les entrées couvre alors tout l'espace) et les
+  constantes iN sont réduites modulo 2^w à la collecte.
+- **ashr iN fidèle** : extension de signe exacte en 3 instructions
+  (and mask_w ; xor bit de signe ; sub bit de signe) puis ashr 64 bits,
+  masque de sortie — le résultat signé 32 bits est exact pour toute
+  entrée in-range.
+- **icmp signé iN fidèle** : chaque opérande est étendu de signe
+  (même trick), puis `icmpslt` 64 bits ; les prédicats inverses
+  (sge/sle) gardent leur `xor 1`. La comparaison signée de valeurs
+  zero-extendues étendues de signe coïncide exactement avec la
+  sémantique LLVM à la largeur w.
+- **Refus restants, explicités** : `i128` seul (ne tient pas dans le
+  mot 64 bits — dette documentée), classé `largeur` par
+  `ll_unfaithful_reason` (remplace `ll_narrow_reason`, supprimé).
+  Aucun refus n'est masqué : `ashr i32` et `icmp slt i32` sont
+  désormais EXTRAITS et PROUVÉS, pas tolérés.
+- **Fuzz étendu** (`tests/test_fuzz_ir.py`) : le générateur IR émet
+  désormais `ashr iN` (immédiat < w) et des `icmp` signés iN suivis de
+  `select` ; 122 blocs aléatoires vérifiés contre l'évaluateur de
+  référence LLVM indépendant (kinds bin/icmp/select, sémantique signée
+  à la largeur).
+- **Verdicts dorés régénérés** : `sar32` et `cmp_slt32` passent de
+  `reason=largeur, blocks=0` à `reason=None, blocks=1` (changement
+  justifié, détecté par le test de bascule — repositionné sur le corps
+  i128 toujours refusé) ; `benchmarks/golden.py` : conformes.
+- **Banc Rust en CI** (`.github/workflows/ci.yml`) : nouveau job
+  `bench-rust` (build release std pur + smoke 20 échantillons, schéma
+  `aegis_bench/1` et les 8 kernels validés) ; `benchmarks/**` déclenche
+  désormais la CI sur push et PR.
+- **Alignement de version** : 0.5.7 (paquet, pyproject, CHANGELOG,
+  READMEs, CONTRIBUTING, ARCHITECTURE, template d'issue, assertions).
+
 ## 0.5.5 — performance et hygiène
 
 - **Encodage SMT de localisation RETIRÉ** (`smt_loc.py` supprimé, hook
