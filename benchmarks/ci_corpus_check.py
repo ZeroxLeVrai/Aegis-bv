@@ -22,6 +22,7 @@ import argparse
 import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,11 +43,20 @@ MIN_PROVED = 4
 
 
 def compile_corpus(dest):
-    """clang -O1 -S -emit-llvm sur chaque .c du corpus → dir_ll."""
+    """Recette documentée du corpus (spec_corpus/README.md) :
+    clang -O0 -Xclang -disable-O0-optnone puis `opt -passes=mem2reg`
+    — SSA élagué sans bruit d'optimisation, le même profil d'IR que les
+    fixtures golden (l'IR -O1 réassocie les mul et rend le bit-blasting
+    SMT bien plus dur : constaté en CI, 1 preuve au lieu de 4+)."""
+    if shutil.which("opt") is None:
+        raise SystemExit("opt (LLVM) introuvable — installez le paquet "
+                         "llvm (recette spec_corpus/README.md)")
     os.makedirs(dest, exist_ok=True)
     for src in sorted(glob.glob(os.path.join(CORPUS, "*.c"))):
         out = os.path.join(dest, os.path.basename(src)[:-2] + ".ll")
-        subprocess.run(["clang", "-O1", "-S", "-emit-llvm", "-o", out, src],
+        subprocess.run(["clang", "-O0", "-Xclang", "-disable-O0-optnone",
+                        "-S", "-emit-llvm", "-o", out, src], check=True)
+        subprocess.run(["opt", "-passes=mem2reg", "-S", "-o", out, out],
                        check=True)
     return dest
 
