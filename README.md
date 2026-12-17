@@ -344,8 +344,9 @@ profile with `--max-ram-mb <MB>` (node budget is re-scaled proportionally),
 `--node-budget` and `--smt-budget`; a translated hardware-telemetry line is
 printed before every optimization run.
 
-**Unified knobs (0.5.6)** — the same resource contract across every entry
-point (`aegis-bv` CLI, `benchmarks/spec_extract.py`, composite action):
+**Unified knobs (0.5.6, extended 0.5.8)** — the same resource contract
+across every entry point (`aegis-bv` CLI, `benchmarks/spec_extract.py`,
+composite action):
 
 | knob | where | meaning |
 |---|---|---|
@@ -353,8 +354,28 @@ point (`aegis-bv` CLI, `benchmarks/spec_extract.py`, composite action):
 | `--max-ram-mb <MB>` | `aegis-bv` | overrides the profile RAM cap (node budget rescaled) |
 | `--node-budget <N>` / `--smt-budget <S>` | `aegis-bv` | explicit search budgets (override the profile) |
 | `--timeout <S>` | `aegis-bv --scan-file` | per-Lean-call budget (default 900 s) |
-| `--jobs N` | `benchmarks/run.py`, `spec_extract --jobs` (#74) | parallel proof workers, capped by the profile |
+| `--jobs N` / `--jobs auto` | `benchmarks/run.py`, `spec_extract` | parallel proof workers (`auto` = CPU count, capped at 8); report order preserved |
 | `--cache` / `--no-cache` / `--trust-cache` | `aegis-bv`, `spec_extract` | proof-cache reuse (`trust-cache` re-uses a deliverable without re-certifying Lean — local replay only, never CI) |
+| `--functions f1,f2` | `spec_extract` | extract/prove only these functions — targeted iterative runs |
+| `--no-dedup` | `spec_extract` | disable identical-block dedup (default on: same prog/consts/arity ⇒ one pipeline pass, result replicated with explicit `dedup` flags — the replicated status is the real proof's status, never invented) |
+
+**SPEC corpus workflow (`benchmarks/spec_extract.py`, 0.5.8)** — measure
+honestly which fraction of a real clang-generated `.ll` tree the frontend
+covers, then prove every pure block:
+
+```bash
+clang -O0 -Xclang -disable-O0-optnone -S -emit-llvm -o k.ll k.c
+opt -passes=mem2reg -S -o k.ll k.ll
+python3 benchmarks/spec_extract.py . --prove --jobs auto \
+        --out-dir spec_out --format csv sarif
+# targeted re-run on one function:
+python3 benchmarks/spec_extract.py . --prove --functions kernel --json spec_out/r.json
+```
+
+The CI runs this end to end on the repo's own C corpus
+(`clang-corpus` job): compile with clang → extract → prove with Lean 4.28.0
++ Bitwuzla → re-check the fail-closed invariants (no invented status, no
+pipeline EXCEPTION, every rejection with an explicit reason).
 
 **Optional Lean 4 goldmine (`--lean-db`, v24.1.0)**: strictly opt-in (default
 off, or `AEGIS_LEAN_DB=1`). It only *proposes* canonical BitVec identities

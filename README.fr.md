@@ -283,6 +283,40 @@ profil avec `--max-ram-mb <Mo>` (budget de nœuds recalculé
 proportionnellement), `--node-budget` et `--smt-budget` ; une ligne de
 télémétrie matérielle traduite est affichée avant chaque optimisation.
 
+**Boutons de ressources unifiés (0.5.6, étendus 0.5.8)** — le même contrat
+de ressources sur tous les points d'entrée (CLI `aegis-bv`,
+`benchmarks/spec_extract.py`, action composite) :
+
+| bouton | où | signification |
+|---|---|---|
+| `--profile {eco,balanced,max,extreme}` | partout (env `AEGIS_PROFILE`) | dimensionne threads / plafond RAM / budgets nœuds & SMT ; ne touche jamais les oracles |
+| `--max-ram-mb <Mo>` | `aegis-bv` | écrase le plafond RAM du profil (budget nœuds recalculé) |
+| `--node-budget <N>` / `--smt-budget <S>` | `aegis-bv` | budgets de recherche explicites (écrasent le profil) |
+| `--timeout <S>` | `aegis-bv --scan-file` | budget par appel Lean (défaut 900 s) |
+| `--jobs N` / `--jobs auto` | `benchmarks/run.py`, `spec_extract` | workers de preuve en parallèle (`auto` = nb de CPU, plafonné à 8) ; l'ordre du rapport est préservé |
+| `--cache` / `--no-cache` / `--trust-cache` | `aegis-bv`, `spec_extract` | réutilisation du cache de preuves (`trust-cache` réutilise un livrable sans re-certifier Lean — replay local uniquement, jamais en CI) |
+| `--functions f1,f2` | `spec_extract` | extrait/prouve seulement ces fonctions — runs itératifs ciblés |
+| `--no-dedup` | `spec_extract` | désactive la déduplication des blocs identiques (défaut actif : même prog/constantes/arité ⇒ un seul passage pipeline, résultat répliqué avec champ `dedup` explicite — le statut répliqué est celui de la preuve réelle, jamais inventé) |
+
+**Flux de travail corpus SPEC (`benchmarks/spec_extract.py`, 0.5.8)** —
+mesurer honnêtement la fraction d'un arbre `.ll` réel généré par clang que
+couvre le frontend, puis prouver chaque bloc pur :
+
+```bash
+clang -O0 -Xclang -disable-O0-optnone -S -emit-llvm -o k.ll k.c
+opt -passes=mem2reg -S -o k.ll k.ll
+python3 benchmarks/spec_extract.py . --prove --jobs auto \
+        --out-dir spec_out --format csv sarif
+# re-run ciblé sur une seule fonction :
+python3 benchmarks/spec_extract.py . --prove --functions kernel --json spec_out/r.json
+```
+
+La CI exécute ce chemin bout en bout sur le corpus C du dépôt
+(job `clang-corpus`) : compilation par clang → extraction → preuves avec
+Lean 4.28.0 + Bitwuzla → re-vérification des invariants fail-closed
+(aucun statut inventé, aucune EXCEPTION de pipeline, chaque rejet avec
+sa raison explicite).
+
 **Mine d'or Lean 4 optionnelle (`--lean-db`, v24.1.0)** : strictement
 opt-in (désactivée par défaut, ou `AEGIS_LEAN_DB=1`). Elle ne fait que
 *proposer* des identités BitVec canoniques (avg_floor/avg_ceil, byte swaps,
