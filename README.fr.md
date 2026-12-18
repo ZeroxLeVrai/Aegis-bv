@@ -30,6 +30,11 @@ réutilisable, playground web temps réel, abaissage fidèle des largeurs
 `std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
 vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
+**Sur PyPI** (`0.5.9`) : `pip install aegis-bv` — zéro dépendance runtime,
+kernels Rust et locales embarqués dans le wheel ; chaque release GitHub
+est publiée sur PyPI automatiquement (Trusted Publishing, aucun jeton
+stocké).
+
 ### Démarrage 1-clic
 
 ```bash
@@ -259,9 +264,12 @@ Démo Colab en une commande :
 ## Installation
 
 ```bash
-pip install -e .            # package aegis_bv + points d'entrée
+pip install aegis-bv        # depuis PyPI — zéro dépendance runtime
 aegis-bv --expr "(x * 73)" --consts 0,1,3,73 --max-cost 4
 aegis-menu
+
+# développement, depuis un clone du dépôt :
+pip install -e .            # package aegis_bv + points d'entrée
 ```
 
 Langue : `aegis-bv --lang fr` (ou `--lang en`) ; le menu interactif demande
