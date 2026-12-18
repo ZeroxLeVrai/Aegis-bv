@@ -24,8 +24,8 @@ from ir import MASK, mask_for, prog_cost, prog_to_lean  # noqa: E402
 from lean_judge import build_suite, run_lean, certify_batch, \
     _is_solver_exhaustion  # noqa: E402
 from pipeline import optimize  # noqa: E402
-from resources import (resolve_resource_plan, apply_resource_plan,  # noqa: E402
-                       telemetry)
+from resources import (resolve_resource_plan,  # noqa: E402
+                       apply_resource_plan)
 
 
 def _fmt_nodes(n):

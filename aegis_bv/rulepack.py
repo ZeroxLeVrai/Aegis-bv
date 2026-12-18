@@ -208,7 +208,7 @@ def _cpp_pattern(t, binds):
     return f"{op[t[0]]}({args})"
 
 
-def export_instcombine(rules, widths_proved):
+def export_instcombine(rules, _widths_proved):
     out = ["// Aegis-bv V21.3 — règles PROUVÉES Lean 4 (bv_decide).",
            "// TEMPLATE à revue humaine. Garde de largeur = périmètre prouvé.",
            "// MINIMALITÉ NON ÉTABLIE ; équivalence prouvée uniquement.", ""]

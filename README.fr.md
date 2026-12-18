@@ -12,12 +12,12 @@ from scratch** un programme équivalent moins cher et **certifie** l'équivalenc
 en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
 blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.5.9`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.0`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.5.9 — Superoptimiseur vérifié Omega
+## Aegis-bv 0.6.0 — Superoptimiseur vérifié Omega
 
 Aegis-bv est un écosystème superoptimiseur vérifié 1-clic :
 division/modulo par constante via les nombres magiques de
@@ -175,7 +175,12 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.5.9 (actuelle) : packaging PyPI — publication automatique depuis les releases GitHub (trusted publishing OIDC, aucun jeton stocké), wheel et sdist complets (kernels Rust + locales embarqués, MANIFEST.in) ;
+- 0.6.0 (actuelle) : chantier Python→Rust, mesuré d'abord — kernel
+  `ll_lexer.rs` (première brique du parser LLVM IR Rust ; opt-in
+  `AEGIS_RUST_LEX=1`, canary d'équivalence, fallback fail-soft), audit
+  code mort (0 module orphelin, vulture propre),
+  [roadmap](docs/ROADMAP-0.6.0.md) ;
+- 0.5.9 : packaging PyPI — publication automatique depuis les releases GitHub (trusted publishing OIDC, aucun jeton stocké), wheel et sdist complets (kernels Rust + locales embarqués, MANIFEST.in) ;
 - 0.5.8 : rapidité et usage ciblé — déduplication des blocs
   identiques dans `spec_extract` (même prog/constantes/arité ⇒ même
   théorème : un seul passage pipeline par contenu unique, résultat
