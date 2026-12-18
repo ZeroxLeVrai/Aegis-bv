@@ -16,7 +16,7 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.5.8
+## Aegis-bv 0.5.9
 
 Aegis-bv is a 1-click verified-superoptimizer ecosystem:
 constant division/modulo by Granlund–Montgomery magic numbers (`udiv`/`urem`
@@ -31,7 +31,7 @@ fail-closed, everything Lean 4-certified.
 
 ### 1-click quick starts
 
-**0.5.8** (< 150 MB footprint, zero Python dependencies beyond the
+**0.5.9** (< 150 MB footprint, zero Python dependencies beyond the
 stdlib):
 - **Full LLVM AST parser in pure Python** (`ll_ast.py`): tokenizer +
   recursive-descent AST covering 100 % of `clang -S -emit-llvm` syntax
@@ -238,7 +238,8 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.5.8 (current): speed and targeted use — identical-block dedup in
+- 0.5.9 (current): PyPI packaging — automatic publication from GitHub releases (trusted publishing OIDC, no stored token), complete wheel and sdist (all Rust kernels + locales embedded, MANIFEST.in);
+- 0.5.8: speed and targeted use — identical-block dedup in
   `spec_extract` (same prog/consts/arity ⇒ same theorem: one pipeline
   pass per unique content, result replicated with explicit `dedup`
   flags — the replicated status is the real proof's status, never

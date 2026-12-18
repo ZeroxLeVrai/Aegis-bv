@@ -3,6 +3,22 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.5.9 — packaging PyPI
+
+- **Publication PyPI automatique** (`pypi-publish.yml`) : à la publication
+  d'une release GitHub, le workflow construit sdist + wheel et les publie
+  sur PyPI via **trusted publishing OIDC** — aucun jeton API stocké. Le
+  workflow est fail-closed : vérification du contenu du wheel (les 5
+  kernels `.rs` + 2 locales) et smoke test d'installation en venv propre
+  avant tout upload.
+- **Correctif packaging** : `engine_word.rs` et `kb_ext.rs` (`include!`-és
+  par `engine.rs`, hachés par le TCB) étaient absents du `package-data` —
+  un wheel sans eux livrait un moteur Rust cassé. Désormais embarqués.
+- **`MANIFEST.in`** : sdist complet (LICENSE, CHANGELOG, kernels `.rs`,
+  locales, modules racine `menu`/`app`/`boot`/`colab_setup`) ;
+  `__pycache__`/`.cache`/`.build` exclus.
+- **Description PyPI en anglais**, alignée sur la vitrine de la release.
+
 ## 0.5.8 — rapidité, usage ciblé, corpus clang réel en CI
 
 - **Déduplication des blocs identiques** (`spec_extract`, défaut actif,
