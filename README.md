@@ -11,7 +11,7 @@ Given a specification, it discovers a cheaper equivalent program from scratch
 (CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
 `#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.5.8`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.5.9`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
@@ -28,6 +28,10 @@ faithful narrow-width lowering (i8/i16/i32 proved inside the 64-bit IR),
 an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
+
+**On PyPI** (`0.5.9`): `pip install aegis-bv` — zero runtime dependencies,
+Rust kernels and locales shipped in the wheel; every GitHub release
+publishes to PyPI automatically (Trusted Publishing, no stored token).
 
 ### 1-click quick starts
 
@@ -318,9 +322,12 @@ One-command Colab demo:
 ## Installation
 
 ```bash
-pip install -e .            # aegis_bv package + entry points
+pip install aegis-bv        # from PyPI — zero runtime dependencies
 aegis-bv --expr "(x * 73)" --consts 0,1,3,73 --max-cost 4
 aegis-menu
+
+# development, from a repo checkout:
+pip install -e .            # aegis_bv package + entry points
 ```
 
 Language: `aegis-bv --lang en` (or `--lang fr`); the interactive menu asks
