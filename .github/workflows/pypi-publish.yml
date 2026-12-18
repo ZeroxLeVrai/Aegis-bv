@@ -45,7 +45,18 @@ jobs:
       - name: Smoke test installation (stdlib pur, hors dépôt)
         run: |
           pip install dist/*.whl
-          aegis-bv --expr "(x ^ y) & 1" --arity 2
+          aegis-bv --version
+          # Sans Lean/Bitwuzla sur le runner, la pipeline doit finir par un
+          # verdict HONNÊTE (REJECTED/FAILED) — jamais un PROVED inventé :
+          # c'est précisément ce contrat fail-closed que ce test vérifie.
+          out=$(aegis-bv --expr "(x ^ y) & 1" --arity 2 2>&1 || true)
+          echo "$out" | grep -q "verdict=" || { echo "pas de verdict TCB"; exit 1; }
+          if echo "$out" | grep -q "PROVED"; then
+            echo "VIOLATION fail-closed : PROVED sans Lean/Bitwuzla"
+            exit 1
+          fi
+          echo "$out" | grep -Eq "REJECTED|FAILED" || { echo "verdict inattendu"; exit 1; }
+          echo "Smoke OK : installation + moteur Rust compilé depuis le wheel + verdict fail-closed"
 
       - name: Publier sur PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
