@@ -140,8 +140,9 @@ def rewrite_ll_blocks(text, optimized_map, blocks=None):
       * cible non redéfinie hors du span ;
       * ops tous rendables (add/sub/mul/xor/and/or, shifts à montant
         constant, icmp eq/ult/slt consommé uniquement par un select i1,
-        select) — un icmp utilisé comme i64 ⇒ refus (zext hors
-        sous-ensemble) ;
+        select, udiv/urem à diviseur constant non nul, mulhu via
+        expansion i128 zext+mul+lshr+trunc) — un icmp utilisé comme i64 ⇒
+        refus (zext hors sous-ensemble) ;
       * constantes dans [0, 2^64) ;
       * noms SSA frais uniques dans TOUT le fichier ; la dernière
         instruction réutilise le nom de cible d'origine.
@@ -279,6 +280,23 @@ def _render_ll_block(text, block, ent):
                          f"i64 {opnd(inst[2])}, i64 {opnd(inst[3])}")
         elif op in _LL_BINOPS:
             lines.append(f"%{dst} = {op} i64 {opnd(inst[1])}, {opnd(inst[2])}")
+        elif op in ("udiv", "urem"):
+            d = opnd(inst[2])
+            if d == "0":
+                # div/mod par zéro : UB en LLVM, valeur définie dans le modèle
+                # IR (convention Std.BitVec) → aucun doute toléré (fail-closed).
+                raise _SkipBlock()
+            lines.append(f"%{dst} = {op} i64 {opnd(inst[1])}, {d}")
+        elif op == "mulhu":
+            # Produit haut 64×64 → 64 : expansion i128 explicite (zext +
+            # mul + lshr 64 + trunc) — exactement la sémantique du mulhu
+            # du modèle IR ; les noms intermédiaires sont frais (garde 4).
+            za, zb, zm, zh = fresh(), fresh(), fresh(), fresh()
+            lines.append(f"%{za} = zext i64 {opnd(inst[1])} to i128")
+            lines.append(f"%{zb} = zext i64 {opnd(inst[2])} to i128")
+            lines.append(f"%{zm} = mul i128 %{za}, %{zb}")
+            lines.append(f"%{zh} = lshr i128 %{zm}, 64")
+            lines.append(f"%{dst} = trunc i128 %{zh} to i64")
         else:
             raise _SkipBlock()
 

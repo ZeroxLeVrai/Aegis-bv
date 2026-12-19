@@ -26,6 +26,29 @@ Historique des versions. La version courante est documentée dans
 - **Roadmap 0.6.0** (`docs/ROADMAP-0.6.0.md`) : portage du parser Rust
   (goulot mesuré), extraction e-graph en Rust — chaque portage derrière
   un flag, défaut OFF, bench en CI, pur `std`.
+- **Retours Colab intégrés** (tests utilisateurs v0.6.0) :
+  - **Identités e-graph supplémentaires** (sonores, vérifiées
+    exhaustivement en 8 bits + échantillonnage 64 bits) : `x + (0 - y)` →
+    `x - y` (gain strict 5→4 sur les formes à négation explicite),
+    `(x | (x-1)) + 1` → `x + (x & -x)`, `x & ~y` ↔ `x ^ (x & y)`,
+    `(x ^ y) & x` → `x & ~y`, `~x & (x-1)` → `(x & -x) - 1`. Note
+    d'honnêteté : l'identité suggérée `(((x | (x-1)) + 1) & x) == 0` est
+    FAUSSE en général (x=20 → 16) — elle n'a PAS été intégrée ; seules les
+    identités prouvées le sont.
+  - **`--lean-db` : lookup retenté sur la forme normalisée e-graph** quand
+    l'empreinte canonique de la spec brute rate (les variantes syntaxiques
+    équivalentes fusionnées à l'étage 0 augmentent le taux de hit O(1)) ;
+    le candidat reste intégralement re-vérifié par les oracles.
+  - **`--rewrite-ir` : rendu des ops `udiv`/`urem`** (diviseur constant
+    non nul ; div-by-zero → bloc inchangé, fail-closed) **et `mulhu`**
+    (expansion i128 `zext` + `mul` + `lshr 64` + `trunc`) — les candidats
+    constdiv 64 bits sont désormais réécrits dans le `.ll`.
+  - **Ergonomie CLI** : `y` dans `--expr` passe l'arité à 2
+    automatiquement (plus de `ValueError : la variable y exige arity=2`) ;
+    `--emit-simd-c`/`--emit-simd-rust` préviennent DÈS LE PARSING quand
+    la combinaison est vouée à l'échec (`--scan-file`, largeur non
+    vectorisable, opérations hors sous-ensemble SIMD) au lieu d'un refus
+    en fin de pipeline.
 
 ## 0.5.9 — packaging PyPI
 

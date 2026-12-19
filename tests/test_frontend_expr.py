@@ -48,8 +48,10 @@ class TestTokenizer(unittest.TestCase):
             parse_expr("   ", 1)
 
     def test_y_requires_arity_2(self):
-        with self.assertRaises(ValueError):
-            parse_expr("(x + y)", 1)
+        # 0.6.0 (retours Colab) : `y` dans l'expression passe l'arité à 2
+        # automatiquement au lieu de lever ValueError.
+        _prog, _consts, n = parse_expr("(x + y)", 1)
+        self.assertEqual(n, 2)
         prog, _consts, n = parse_expr("(x + y)", 2)
         self.assertEqual(n, 2)
 

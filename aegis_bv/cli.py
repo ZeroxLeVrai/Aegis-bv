@@ -959,6 +959,11 @@ def main(argv=None):
     if (args.emit_c or args.emit_rust) and args.scan_file:
         print(tr("cli.emit_single_target"))
         return 2
+    if args.emit_simd_c or args.emit_simd_rust:
+        if args.scan_file:
+            print(tr("cli.simd_scanfile_warn"))
+        elif args.width not in (128, 256, 512):
+            print(tr("cli.simd_width_warn", width=args.width))
     if args.scan_file:
         return _run_scan(args)
     out = args.out or "Optimized.lean"
@@ -985,6 +990,11 @@ def main(argv=None):
         consts = [0] + consts
     if 1 not in consts:
         consts = [consts[0], 1] + consts[1:]
+    if args.emit_simd_c or args.emit_simd_rust:
+        from emit_simd import SIMD_ALLOWED
+        bad_ops = sorted({p[0] for p in spec_prog if p[0] not in SIMD_ALLOWED})
+        if bad_ops:
+            print(tr("cli.simd_ops_warn", ops=", ".join(bad_ops)))
     name = args.name or _auto_name(spec_prog)
     spec_cost = prog_cost(spec_prog)
     print("═" * 70)
