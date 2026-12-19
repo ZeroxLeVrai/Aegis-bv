@@ -5,12 +5,15 @@
 [![CI](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml/badge.svg)](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
+[![PyPI](https://img.shields.io/pypi/v/aegis-bv)](https://pypi.org/project/aegis-bv/)
 
-Aegis-bv est un superoptimiseur BitVec multi-largeur (8/16/32/64/128 bits)
-certifié Lean 4. Étant donné une spécification, le pipeline CEGIS **découvre
-from scratch** un programme équivalent moins cher et **certifie** l'équivalence
-en Lean 4 v4.28.0 : `bv_decide` natif + audit `#print axioms` en liste
-blanche. Zéro Mathlib, zéro `sorry`.
+Aegis-bv est un superoptimiseur BitVec **léger** multi-largeur
+(8/16/32/64/128 bits) pour l'IR LLVM et le code bitvector sur x86-64,
+ARM64 et RISC-V, certifié Lean 4. Étant donné une spécification, le
+pipeline CEGIS (e-graph, saturation d'égalité) **découvre from scratch**
+un programme équivalent moins cher et **certifie** l'équivalence par
+vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
+`#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
 > **Statut : pré-alpha (`0.6.0`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
@@ -30,10 +33,10 @@ réutilisable, playground web temps réel, abaissage fidèle des largeurs
 `std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
 vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
-**Sur PyPI** (`0.5.9`) : `pip install aegis-bv` — zéro dépendance runtime,
-kernels Rust et locales embarqués dans le wheel ; chaque release GitHub
-est publiée sur PyPI automatiquement (Trusted Publishing, aucun jeton
-stocké).
+**Sur PyPI** (`0.5.9`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+zéro dépendance runtime, kernels Rust et locales embarqués dans le wheel ;
+chaque release GitHub est publiée sur PyPI automatiquement (Trusted
+Publishing, aucun jeton stocké).
 
 ### Démarrage 1-clic
 
