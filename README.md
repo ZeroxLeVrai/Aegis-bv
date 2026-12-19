@@ -29,7 +29,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.5.9`): `pip install aegis-bv` — zero runtime dependencies,
+**On PyPI** (`0.6.0`): `pip install aegis-bv` — zero runtime dependencies,
 Rust kernels and locales shipped in the wheel; every GitHub release
 publishes to PyPI automatically (Trusted Publishing, no stored token).
 
