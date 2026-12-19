@@ -63,7 +63,11 @@ def _tokenize_expr(text):
 
 
 def parse_expr(text, arity=1, extra_consts=None, width=64):
-    """Parse une expression C-like en IR BitVec w (défaut 64, identique V13)."""
+    """Parse une expression C-like en IR BitVec w (défaut 64, identique V13).
+
+    0.6.0 : `y` dans l'expression passe l'arité à 2 automatiquement (au lieu
+    de lever ValueError) ; un `--arity 2` explicite reste bien sûr accepté.
+    """
     if arity not in (1, 2):
         raise ValueError("arity doit valoir 1 ou 2")
     mask = mask_for(width)
@@ -74,6 +78,8 @@ def parse_expr(text, arity=1, extra_consts=None, width=64):
             consts.append(value)
 
     tokens = _tokenize_expr(text)
+    if arity == 1 and "y" in tokens:
+        arity = 2
     pos = [0]
 
     def peek():

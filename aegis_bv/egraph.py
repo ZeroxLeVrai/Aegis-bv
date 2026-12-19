@@ -208,6 +208,70 @@ def _hyperion_identities(g):
                             hx = g.add(("lshr", x, ONE)); hy = g.add(("lshr", y, ONE))
                             lsb = g.add(("and", g.add(("and", x, y)), ONE))
                             g.union(root, g.add(("add", g.add(("add", hx, hy)), lsb)))
+            # 0.6.0 (retours Colab) — x + (0 - y) → x - y : normalise la
+            # négation explicite pour que les formes `+ (0 - t)` et `- t`
+            # partagent la même e-classe (lookup lean-db, règles apprises).
+            for (p, q) in ((a, b), (b, a)):
+                for eq in g.classes.get(g.find(q), []):
+                    if eq[0] != "sub":
+                        continue
+                    if 0 not in [k[1] for k in g.classes.get(g.find(eq[1]), [])
+                                 if k[0] == "const"]:
+                        continue
+                    g.union(root, g.add(("sub", p, eq[2])))
+            # 0.6.0 — (x | (x-1)) + 1 → x + (x & -x) : smear du bit bas +
+            # retenue (HD §2) ; vérifiée exhaustivement en 8 bits et par
+            # échantillonnage en 64 bits avant intégration.
+            for (p, q) in ((a, b), (b, a)):
+                if 1 not in [k[1] for k in g.classes.get(g.find(q), [])
+                             if k[0] == "const"]:
+                    continue
+                for ep in g.classes.get(g.find(p), []):
+                    if ep[0] != "or":
+                        continue
+                    for (u, v) in ((ep[1], ep[2]), (ep[2], ep[1])):
+                        if any(e[0] == "sub" and g.find(e[1]) == g.find(u)
+                               and 1 in [k[1] for k in g.classes.get(e[2], [])
+                                         if k[0] == "const"]
+                               for e in g.classes.get(g.find(v), [])):
+                            g.union(root, g.add(("add", u, g.add(
+                                ("and", u, g.add(("sub", ZERO, u)))))))
+        # 0.6.0 (retours Colab) — identités and/xor sonores (HD §2) :
+        #   x & ~y → x ^ (x & y) ;  (x ^ y) & x → x & ~y ;
+        #   ~x & (x-1) → (x & -x) - 1 (masque sous le bit bas).
+        if op == "and":
+            for (p, q) in ((a, b), (b, a)):
+                for eq in g.classes.get(g.find(q), []):
+                    if eq[0] != "xor" or len(eq) != 3:
+                        continue
+                    if g.find(eq[2]) == g.find(MASKC):
+                        t = eq[1]
+                    elif g.find(eq[1]) == g.find(MASKC):
+                        t = eq[2]
+                    else:
+                        t = None
+                    if t is not None:
+                        g.union(root, g.add(("xor", p, g.add(("and", p, t)))))
+                    for (u, v) in ((eq[1], eq[2]), (eq[2], eq[1])):
+                        if g.find(u) == g.find(p):
+                            g.union(root, g.add(("and", p,
+                                                 g.add(("xor", v, MASKC)))))
+                for es in g.classes.get(g.find(p), []):
+                    if es[0] != "sub" or len(es) != 3:
+                        continue
+                    if 1 not in [k[1] for k in g.classes.get(g.find(es[2]), [])
+                                 if k[0] == "const"]:
+                        continue
+                    for eq in g.classes.get(g.find(q), []):
+                        if eq[0] != "xor" or len(eq) != 3:
+                            continue
+                        if (g.find(eq[1]) == g.find(es[1])
+                                and g.find(eq[2]) == g.find(MASKC)) or \
+                           (g.find(eq[2]) == g.find(es[1])
+                                and g.find(eq[1]) == g.find(MASKC)):
+                            x = es[1]
+                            g.union(root, g.add(("sub", g.add(
+                                ("and", x, g.add(("sub", ZERO, x)))), ONE)))
 
 
 def _cast_absorption(g):

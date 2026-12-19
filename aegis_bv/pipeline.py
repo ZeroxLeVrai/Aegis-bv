@@ -569,11 +569,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # Propose UNIQUEMENT un candidat à l'étage "lean_db" ; il est ensuite
     # intégralement re-vérifié par les oracles habituels (diff_check +
     # Bitwuzla + Lean 4 bv_decide + #print axioms). Jamais de PROVED direct.
+    # 0.6.0 (retours Colab) : si l'empreinte canonique de la spec brute rate,
+    # on retente sur la forme normalisée par l'e-graph (l'étage 0 fusionne
+    # les variantes syntaxiques équivalentes — `+ (0 - t)` vs `- t`,
+    # commutativités, absorptions) : le taux de hit O(1) augmente d'autant.
     if use_lean_db and spec_cost >= 4:
         try:
             from lean_library import propose_lean_db
             ldb = propose_lean_db(spec_prog, consts, n_inputs, width=width,
                                   use_lean_db=True)
+            if ldb is None and eg is not None:
+                ldb = propose_lean_db(eg[0], eg[1], n_inputs, width=width,
+                                      use_lean_db=True)
             if ldb is not None and ldb[2] < spec_cost:
                 log(f"étage lean_db : coût {ldb[2]}")
                 candidates.append(("lean_db", ldb[0], ldb[1], ldb[2]))
