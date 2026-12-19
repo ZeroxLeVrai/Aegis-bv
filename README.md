@@ -5,11 +5,15 @@ English | [Français](README.fr.md)
 [![CI](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml/badge.svg)](https://github.com/ZeroxLeVrai/Aegis-bv/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Lean 4.28.0](https://img.shields.io/badge/Lean-4.28.0-blue.svg)](https://lean-lang.org)
+[![PyPI](https://img.shields.io/pypi/v/aegis-bv)](https://pypi.org/project/aegis-bv/)
 
-Aegis-bv is a multi-width bitvector superoptimizer (8/16/32/64/128 bits).
-Given a specification, it discovers a cheaper equivalent program from scratch
-(CEGIS) and certifies the equivalence with Lean 4 `bv_decide`, followed by a
-`#print axioms` audit on a strict whitelist. No Mathlib, no `sorry`.
+Aegis-bv is a lightweight, multi-width bitvector superoptimizer
+(8/16/32/64/128 bits) for LLVM IR and bitvector code on x86-64, ARM64 and
+RISC-V. Given a specification, it discovers a cheaper equivalent program
+from scratch (CEGIS — e-graph saturation and equality-saturation-inspired
+search) and certifies the equivalence with formal verification: Lean 4
+`bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
+No Mathlib, no `sorry`.
 
 > **Status: pre-alpha (`0.6.0`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
@@ -29,9 +33,10 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.0`): `pip install aegis-bv` — zero runtime dependencies,
-Rust kernels and locales shipped in the wheel; every GitHub release
-publishes to PyPI automatically (Trusted Publishing, no stored token).
+**On PyPI** (`0.6.0`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+zero runtime dependencies, Rust kernels and locales shipped in the wheel;
+every GitHub release publishes to PyPI automatically (Trusted Publishing,
+no stored token).
 
 ### 1-click quick starts
 
