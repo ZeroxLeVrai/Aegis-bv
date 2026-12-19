@@ -3,6 +3,30 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.0 — chantier Python→Rust : fondation et premier kernel
+
+- **Audit code mort** : 0 module orphelin sur 42 (les 6 findings vulture à
+  confiance élevée sont nettoyés dans cette version — imports/variables
+  inutilisés). Le dépôt est sain ; l'allégement viendra des portages.
+- **`ll_lexer.rs` — premier kernel du portage Rust du parser LLVM IR.**
+  Mesure honnête (fixture 369 Ko) : le tokenizer `re` Python tourne en C
+  et le parse TSV d'un subprocess coûte plus que ce qu'il rapporte — le
+  VRAI goulot est le parser récursif pur-Python (**62 % du temps de
+  `parse_module`**). Le kernel lexer est la première brique : le parser
+  Rust (0.6.x) consommera ses tokens in-process, sans sérialisation.
+  En attendant : **opt-in** (`AEGIS_RUST_LEX=1`), fail-soft total (rustc
+  absent, échec de compilation, sortie malformée ou canary divergent →
+  retombe sur le tokenizer Python, référence), canary d'équivalence par
+  processus, tests d'équivalence sur batterie de cas limites (quirks
+  du tokenizer répliqués à l'identique : `0x10` → `num`+`id`, hex
+  atteignable seulement via `+0x…`, cmt_block qui avale `!…`).
+- **Le kernel n'est PAS dans le TCB** : un lexer ne participe jamais à une
+  décision de statut — le juge reste Lean. La chaîne fail-closed est
+  inchangée.
+- **Roadmap 0.6.0** (`docs/ROADMAP-0.6.0.md`) : portage du parser Rust
+  (goulot mesuré), extraction e-graph en Rust — chaque portage derrière
+  un flag, défaut OFF, bench en CI, pur `std`.
+
 ## 0.5.9 — packaging PyPI
 
 - **Publication PyPI automatique** (`pypi-publish.yml`) : à la publication

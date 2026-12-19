@@ -18,5 +18,8 @@ bench_results.json
 *.json.tmp
 learned_rules.json
 
+# Artefacts de tests générés à la racine (kernels T051, etc.)
+/aegis_t051_*.lean
+
 # Aegis-bench (Rust)
 benchmarks/aegis_bench/target/

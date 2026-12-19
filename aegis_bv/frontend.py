@@ -1163,7 +1163,6 @@ def _parse_ll_linear(body_lines, names, types, n_inputs, cfg):
             dst, _flags, rest = m.groups()
             from ll_ast import parse_type as _llty
             from ll_ast import _split_top as _llsplit
-            from ll_ast import Ty as _llTy
             parts = [q.strip() for q in _llsplit(rest) if q.strip()]
             if len(parts) < 2:
                 raise ValueError(f"getelementptr mal formé : {line!r}")

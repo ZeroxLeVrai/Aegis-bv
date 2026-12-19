@@ -16,7 +16,10 @@ Aucune sémantique n'est décidée ici : les segments extraits repassent dans
 pipeline — le parseur est un GÉNÉRATEUR de candidats de découpage, jamais
 un juge.
 """
+import os
 import re
+import subprocess
+import threading
 
 
 # ── Tokenizer ────────────────────────────────────────────────────────────────
@@ -41,9 +44,11 @@ KEYWORDS = {"define", "declare", "target", "source_filename", "attributes",
             "type", "global", "metadata"}
 
 
-def tokenize(text):
+def _tokenize_py(text):
     """Liste de (kind, value, line) ; kinds : local/global/attr/meta/str/
-    cstr/num/hex/id/punct. Les commentaires et espaces sont omis."""
+    cstr/num/hex/id/punct. Les commentaires et espaces sont omis.
+    Référence sémantique — le kernel Rust (ll_lexer.rs) est tenu de produire
+    exactement le même flux ; il est validé par canary + tests d'équivalence."""
     toks = []
     line = 1
     pos = 0
@@ -75,6 +80,136 @@ def tokenize(text):
             continue
         toks.append((kind, val, line))
     return toks
+
+
+# ── Kernel lexer Rust (0.6.0 — chantier Python→Rust) ─────────────────────────
+#
+# Mesure honnête (fixture 369 Ko) : le tokenizer `re` tourne en C et le
+# parse TSV d'un subprocess coûte plus que ce qu'il rapporte — brancher le
+# kernel seul est une régression. Le VRAI goulot est le parser récursif
+# pur-Python (62 % du temps de parse_module). Ce kernel est donc la
+# PREMIÈRE BRIQUE du portage Rust du parser (0.6.0) : le parser Rust
+# consommera ses tokens in-process, sans sérialisation. En attendant :
+# opt-in via `AEGIS_RUST_LEX=1` (tests d'équivalence, benchmarks).
+#
+# Ce kernel n'est PAS dans le TCB : un lexer ne décide jamais d'un statut ;
+# tout échec (rustc absent, compilation, sortie malformée, canary divergent)
+# fait retomber sur _tokenize_py, la référence (fail-soft).
+
+_LEXER_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "ll_lexer.rs")
+_LEXER_BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                ".build")
+_LEXER_BIN = os.path.join(_LEXER_BUILD_DIR, "aegis_lexer")
+_LEXER_STAMP = os.path.join(_LEXER_BUILD_DIR, "lexer.stamp")
+_LEXER_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                "-C", "panic=abort"]
+_LEXER_LOCK = threading.Lock()
+_LEXER_OPT_IN = bool(os.environ.get("AEGIS_RUST_LEX"))
+_LEXER_MIN_BYTES = 4096          # en dessous, le scanner Python est déjà rapide
+_LEXER_KINDS = {"local", "global", "attr", "meta", "str", "cstr",
+                "num", "hex", "id", "punct"}
+_LEXER_CANARY = ('!meta !0 c"s" %a.b-1 = fadd i64 @g, -0x10 attr #0 ; c\n'
+                 '"multi\\nligne" 1.5e+10 +0x1F << >> = 0x10 -6148914691236517206')
+_LEXER_CANARY_CHECKED = False
+
+
+def _lexer_fingerprint():
+    import hashlib
+    h = hashlib.sha256()
+    with open(_LEXER_RS, "rb") as f:
+        h.update(f.read())
+    h.update(b"\x00")
+    h.update("\x00".join(_LEXER_FLAGS).encode())
+    return h.hexdigest()[:16]
+
+
+def _compile_lexer():
+    """Compile ll_lexer.rs si nécessaire (cache par empreinte). None si
+    rustc est absent ou la compilation échoue."""
+    with _LEXER_LOCK:
+        try:
+            os.makedirs(_LEXER_BUILD_DIR, exist_ok=True)
+            fp = _lexer_fingerprint()
+            if (os.path.exists(_LEXER_BIN) and os.path.exists(_LEXER_STAMP)
+                    and open(_LEXER_STAMP).read() == fp):
+                return _LEXER_BIN
+            subprocess.run(["rustc"] + _LEXER_FLAGS
+                           + ["-o", _LEXER_BIN, _LEXER_RS],
+                           check=True, capture_output=True, timeout=120)
+            with open(_LEXER_STAMP, "w") as f:
+                f.write(fp)
+            return _LEXER_BIN
+        except Exception:
+            return None
+
+
+def _unescape(s):
+    out = []
+    i = 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s):
+            c = s[i + 1]
+            out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}.get(c, c))
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+
+def _run_lexer(binary, text):
+    """Exécute le kernel ; retourne la liste de tokens ou None (échec)."""
+    try:
+        r = subprocess.run([binary], input=text.encode("utf-8"),
+                           capture_output=True, timeout=300)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    toks = []
+    try:
+        for raw in r.stdout.decode("utf-8").split("\n"):
+            if not raw:
+                continue
+            kind, val, ln = raw.split("\t")
+            if kind not in _LEXER_KINDS:
+                return None
+            toks.append((kind, _unescape(val), int(ln)))
+    except Exception:
+        return None
+    return toks
+
+
+def _tokenize_rust(text):
+    """Tokenize via le kernel Rust, avec auto-validation : au premier appel
+    du processus, un canary est lexé par les DEUX chemins et comparé — toute
+    divergence désactive le kernel pour la durée du processus (fail-soft)."""
+    global _LEXER_CANARY_CHECKED
+    binary = _compile_lexer()
+    if binary is None:
+        return None
+    if not _LEXER_CANARY_CHECKED:
+        got = _run_lexer(binary, _LEXER_CANARY)
+        if got is None or got != _tokenize_py(_LEXER_CANARY):
+            _LEXER_CANARY_CHECKED = True
+            return None
+        _LEXER_CANARY_CHECKED = True
+    return _run_lexer(binary, text)
+
+
+def tokenize(text):
+    """Tokenizer LLVM IR : référence Python par défaut (le scanner `re`
+    tourne en C — plus rapide qu'un subprocess jusqu'au parser Rust natif).
+    Avec `AEGIS_RUST_LEX=1`, le kernel Rust est utilisé au-delà de
+    _LEXER_MIN_BYTES s'il compile et passe le canary. Même sortie, mêmes
+    erreurs : un échec du kernel relance le chemin Python, qui lève le
+    ValueError canonique."""
+    if _LEXER_OPT_IN and len(text) >= _LEXER_MIN_BYTES:
+        toks = _tokenize_rust(text)
+        if toks is not None:
+            return toks
+    return _tokenize_py(text)
 
 
 # ── Types ────────────────────────────────────────────────────────────────────

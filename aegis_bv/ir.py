@@ -67,7 +67,7 @@ SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
 SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + CAST_OPS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V24 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
-from ops_ext import (EXT_OPS, EXT_ARITY, EXT_COST, ext_eval, ext_lean,  # noqa: E402
+from ops_ext import (EXT_OPS, EXT_ARITY, ext_eval, ext_lean,  # noqa: E402
                      ext_kb)
 # 0.4.8 — SIMD 8/16 bits : additions/soustractions enveloppées et
 # saturantes (signées) par voie 8 et 16 — miroirs exacts des intrinsics
@@ -728,7 +728,7 @@ class LeanConfig:
 DEFAULT_LEAN_CONFIG = LeanConfig()
 
 
-def _lean_lanes(a, width_expr, lo, n):
+def _lean_lanes(a, _width_expr, lo, n):
     return f"(BitVec.extractLsb' {lo} {n} ({a}))"
 
 
