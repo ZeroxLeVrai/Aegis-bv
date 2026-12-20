@@ -67,6 +67,30 @@ def detect_hardware():
             total_mb = info["MemTotal"] // 1024
     except (OSError, ValueError, IndexError):
         pass
+    if total_mb is None and os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_mb = stat.ullTotalPhys // (1024 * 1024)
+                avail_mb = stat.ullAvailPhys // (1024 * 1024)
+        except (OSError, AttributeError):
+            pass
     if total_mb is None:
         try:
             page = os.sysconf("SC_PAGE_SIZE")

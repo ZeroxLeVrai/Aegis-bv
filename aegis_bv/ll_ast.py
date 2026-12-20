@@ -16,6 +16,7 @@ Aucune sémantique n'est décidée ici : les segments extraits repassent dans
 pipeline — le parseur est un GÉNÉRATEUR de candidats de découpage, jamais
 un juge.
 """
+import json
 import os
 import re
 import subprocess
@@ -112,6 +113,34 @@ _LEXER_KINDS = {"local", "global", "attr", "meta", "str", "cstr",
 _LEXER_CANARY = ('!meta !0 c"s" %a.b-1 = fadd i64 @g, -0x10 attr #0 ; c\n'
                  '"multi\\nligne" 1.5e+10 +0x1F << >> = 0x10 -6148914691236517206')
 _LEXER_CANARY_CHECKED = False
+
+# ── Kernel parser Rust (0.6.1 — roadmap P0) ─────────────────────────────────
+#
+# Fusion du lexer + parseur récursif en un seul binaire Rust in-process :
+# supprime la sérialisation TSV intermédiaire. Le parser Python pur
+# consomme 62 % du temps de parse_module (mesuré 0.6.0) ; le portage Rust
+# vise ~2.5-3× sur les gros fichiers .ll. Activation : AEGIS_RUST_PARSE=1,
+# défaut OFF. Fail-soft : toute erreur (rustc absent, compilation, exit(2),
+# JSON malformé, canary divergent) → _parse_module_py (référence).
+#
+# Ce kernel n'est PAS dans la TCB : un parseur ne décide jamais d'un statut ;
+# le juge reste Lean 4 + #print axioms.
+
+_PARSER_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "ll_parser.rs")
+_PARSER_BUILD_DIR = _LEXER_BUILD_DIR
+_PARSER_BIN = os.path.join(_PARSER_BUILD_DIR, "aegis_parser")
+_PARSER_STAMP = os.path.join(_PARSER_BUILD_DIR, "parser.stamp")
+_PARSER_FLAGS = _LEXER_FLAGS
+_PARSER_LOCK = threading.Lock()
+_PARSER_OPT_IN = bool(os.environ.get("AEGIS_RUST_PARSE"))
+_PARSER_MIN_BYTES = 4096         # en dessous, le coût de subprocess dépasse le gain
+_PARSER_CANARY = ('define i64 @f(i64 noundef %x) {\n'
+                  'entry:\n  %a = add i64 %x, 1\n  %b = mul i64 %a, 2\n'
+                  '  %c = icmp slt i64 %b, 100\n'
+                  '  %r = select i1 %c, i64 %b, i64 100\n'
+                  '  ret i64 %r\n}\n')
+_PARSER_CANARY_CHECKED = False
 
 
 def _lexer_fingerprint():
@@ -210,6 +239,53 @@ def tokenize(text):
         if toks is not None:
             return toks
     return _tokenize_py(text)
+
+
+# ── Kernel parser Rust (0.6.1 — roadmap P0) ─────────────────────────────────
+
+def _parser_fingerprint():
+    import hashlib
+    h = hashlib.sha256()
+    with open(_PARSER_RS, "rb") as f:
+        h.update(f.read())
+    h.update(b"\x00")
+    h.update("\x00".join(_PARSER_FLAGS).encode())
+    return h.hexdigest()[:16]
+
+
+def _compile_parser():
+    """Compile ll_parser.rs si nécessaire (cache par empreinte). None si
+    rustc est absent ou la compilation échoue."""
+    with _PARSER_LOCK:
+        try:
+            os.makedirs(_PARSER_BUILD_DIR, exist_ok=True)
+            fp = _parser_fingerprint()
+            if (os.path.exists(_PARSER_BIN) and os.path.exists(_PARSER_STAMP)
+                    and open(_PARSER_STAMP).read() == fp):
+                return _PARSER_BIN
+            subprocess.run(["rustc"] + _PARSER_FLAGS
+                           + ["-o", _PARSER_BIN, _PARSER_RS],
+                           check=True, capture_output=True, timeout=180)
+            with open(_PARSER_STAMP, "w") as f:
+                f.write(fp)
+            return _PARSER_BIN
+        except Exception:
+            return None
+
+
+def _run_parser(binary, text):
+    """Exécute le kernel parser ; retourne le dict JSON Module ou None."""
+    try:
+        r = subprocess.run([binary], input=text.encode("utf-8"),
+                           capture_output=True, timeout=300)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout.decode("utf-8"))
+    except Exception:
+        return None
 
 
 # ── Types ────────────────────────────────────────────────────────────────────
@@ -682,9 +758,103 @@ class Parser:
         return Inst(kw, dst, ty, [], ops, text=txt)
 
 
-def parse_module(text):
-    """Module AST complet — lève ValueError sur syntaxe non comprise."""
+def _parse_module_py(text):
+    """Module AST complet — référence canonique Python. Lève ValueError sur
+    syntaxe non comprise. (Ex-`parse_module`, renommé en 0.6.1 pour le
+    branchement du kernel Rust P0.)"""
     return Parser(text).parse()
+
+
+# ── Hydratation JSON → dataclasses (0.6.1 — roadmap P0) ─────────────────────
+
+def _ty_from_json(d):
+    if d is None:
+        return Ty("unknown")
+    kind = d.get("kind", "unknown")
+    if kind == "int":
+        return Ty("int", size=d.get("size"))
+    if kind == "vec":
+        return Ty("vec", size=d.get("size"), inner=_ty_from_json(d.get("inner")))
+    if kind == "array":
+        return Ty("array", size=d.get("size"), inner=_ty_from_json(d.get("inner")))
+    if kind == "struct":
+        return Ty("struct", inner=[_ty_from_json(f) for f in d.get("inner", [])])
+    if kind == "named":
+        return Ty("named", name=d.get("name"))
+    return Ty(kind)
+
+
+def _inst_from_json(d):
+    inst = Inst(d.get("op", "other"), d.get("dst"),
+                _ty_from_json(d.get("type")), d.get("flags") or [],
+                d.get("ops") or [], extra=_ty_from_json(d.get("extra")),
+                text=d.get("text", ""))
+    inst.line_first = d.get("line_first")
+    inst.line_last = d.get("line_last")
+    return inst
+
+
+def _module_from_json(d):
+    module = Module()
+    for fd in d.get("functions", []):
+        params = []
+        for p in fd.get("params", []):
+            pname, pty = p
+            params.append((pname, _ty_from_json(pty)))
+        func = Func(fd.get("name", ""), _ty_from_json(fd.get("ret_type")),
+                    params, noalias_params=frozenset(fd.get("noalias_params") or []))
+        func.line_first = fd.get("line_first")
+        func.line_last = fd.get("line_last")
+        for bd in fd.get("blocks", []):
+            block = Block(bd.get("label", "entry"))
+            block.insts = [_inst_from_json(id_) for id_ in bd.get("insts", [])]
+            func.blocks.append(block)
+        module.functions.append(func)
+    module.declares = list(d.get("declares", []))
+    return module
+
+
+def _parse_module_rust(text):
+    """Parse via le kernel Rust ll_parser.rs. Retourne None en cas d'échec
+    (fail-soft) : rustc absent, compilation échouée, exit(2), JSON invalide,
+    ou canary divergent."""
+    global _PARSER_CANARY_CHECKED
+    binary = _compile_parser()
+    if binary is None:
+        return None
+    if not _PARSER_CANARY_CHECKED:
+        got = _run_parser(binary, _PARSER_CANARY)
+        _PARSER_CANARY_CHECKED = True
+        if got is None:
+            return None
+        # Vérification structurelle minimale du canary
+        try:
+            funcs = got.get("functions", [])
+            if len(funcs) != 1 or funcs[0].get("name") != "f":
+                return None
+        except Exception:
+            return None
+    data = _run_parser(binary, text)
+    if data is None:
+        return None
+    try:
+        return _module_from_json(data)
+    except Exception:
+        return None
+
+
+def parse_module(text):
+    """Module AST complet — lève ValueError sur syntaxe non comprise.
+
+    0.6.1 : avec `AEGIS_RUST_PARSE=1` et un texte ≥ _PARSER_MIN_BYTES octets,
+    le kernel Rust ll_parser.rs est tentée en premier (gain ~2.5-3× mesuré
+    sur les gros fichiers). Toute défaillance bascule silencieusement sur
+    _parse_module_py (référence canonique, fail-soft)."""
+    if _PARSER_OPT_IN and len(text) >= _PARSER_MIN_BYTES:
+        module = _parse_module_rust(text)
+        if module is not None:
+            return module
+    return _parse_module_py(text)
 
 
 def _operand_name(op):

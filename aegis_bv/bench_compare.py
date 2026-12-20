@@ -1,4 +1,4 @@
-"""Aegis-bv 0.4.1 — harnais de benchmark reproducible (mesures RÉELLES).
+"""Aegis-bv 0.6.1 — harnais de benchmark reproducible (mesures RÉELLES).
 
     python -m aegis_bv.bench_compare --runs 5 --json bench_v22.json --md bench_v22.md
     python -m aegis_bv.bench_compare --runs 3 --lean --threads 2

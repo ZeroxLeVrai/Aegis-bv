@@ -26,6 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from _version import __version__
 from i18n import tr
 from ir import prog_cost, prog_latency
 from pipeline import optimize
@@ -68,7 +69,7 @@ def _cargo_build(crate, timeout=CARGO_TIMEOUT_S):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="cargo-aegis",
-        description="Aegis-bv 0.4.1 : superoptimer un crate Rust avec "
+        description=f"Aegis-bv {__version__} : superoptimer un crate Rust avec "
                     "certificats Lean 4 (cargo aegis)")
     ap.add_argument("path", nargs="?", default=".",
                     help="racine du crate Cargo (défaut : répertoire courant)")
@@ -161,7 +162,7 @@ def main(argv=None):
     if args.emit_rust:
         from emitcode import emit_rust, EmitRefused
         from lean_judge import build_lean
-        parts = ["// Généré par cargo-aegis (Aegis-bv 0.4.1) — certificat : "
+        parts = [f"// Généré par cargo-aegis (Aegis-bv {__version__}) — certificat : "
                  "proofs/aegis_certified.lean", ""]
         ok = 0
         for name, (b, res) in sources.items():
