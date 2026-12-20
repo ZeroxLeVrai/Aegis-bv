@@ -23,16 +23,21 @@ Historique des versions. La version courante est documentée dans
     vers Python si rustc absent ou échec). Désactiver avec
     `AEGIS_RUST_PARSE=0` / `AEGIS_RUST_EXTRACT=0`. Divise par ~2 le
     temps de parsing/extraction sur les gros `.ll`.
-- **P1 — Boucles dynamiques et certification de codecs (structure).**
-  - `--extract-loop-bodies` : flag CLI ajouté pour isoler et optimiser
-    in-place le segment de calcul pur à l'intérieur d'une itération
-    de boucle à borne dynamique, en conservant le contrôle de flux.
-  - `--prove-inverse ENCODE DECODE` : soumission de deux fonctions
-    LLVM IR (encode/decode) avec génération automatique du théorème
-    `decode (encode x) = x` vérifié par `bv_decide` dans Lean 4
-    (garantit lossless pour les codecs, sérialisation, bit-packing).
-    Périmètre fail-closed : chaînes SSA linéaires pures mono-bloc,
-    une entrée, largeurs 8/16/32/64.
+- **P1 — Boucles dynamiques et certification de codecs.**
+  - **`--extract-loop-bodies`** (`spec_extract.py`) : au lieu de rejeter
+    toute fonction contenant une boucle à borne dynamique (back-edge),
+    les segments de calcul pur à l'intérieur sont extraits via l'AST
+    (`ast_scan_blocks`) et optimisés en conservant le contrôle de flux
+    de la boucle intact — la fonction n'est plus rejetée, ses segments
+    purs deviennent des candidates.
+  - **`--prove-inverse ENCODE DECODE`** (`cli.py`) : soumission de deux
+    fonctions LLVM IR mono-blocs SSA pures (unaire, largeurs
+    8/16/32/64) avec génération automatique du théorème Lean 4
+    `decode (encode x) = x` vérifié par `bv_decide`, garantissant
+    l'absence totale de perte de données (lossless) pour les codecs,
+    la sérialisation et le bit-packing. Composition DAG SSA générale
+    (ops arithmétiques/logiques/shifts) ; fail-closed : multi-bloc,
+    mémoire, appels ou formes non supportées → refus explicite.
 - **P2 — Synthèse arithmétique et vectorisation avancée.**
   - **Instructions BMI2** (`ir.py`, `uarch_twin.py`) : `pext`, `pdep`,
     `bzhi` ajoutées à l'IR scalaire avec sémantique d'évaluation de

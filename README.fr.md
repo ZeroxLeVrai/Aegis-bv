@@ -34,15 +34,17 @@ Roadmap 0.6.1 :
   (fallback fail-soft vers Python ; désactiver avec
   `AEGIS_RUST_PARSE=0` / `AEGIS_RUST_EXTRACT=0`), ~2× plus rapide sur
   les gros `.ll`.
-- **P1 — Boucles dynamiques et certification de codecs (structure).**
-  `--extract-loop-bodies` isole et optimise in-place le segment de
-  calcul pur à l'intérieur d'une itération de boucle à borne
-  dynamique, en conservant le contrôle de flux. `--prove-inverse
-  ENCODE DECODE` soumet deux fonctions LLVM IR et génère
+- **P1 — Boucles dynamiques et certification de codecs.**
+  `--extract-loop-bodies` extrait et optimise les segments de calcul
+  pur à l'intérieur des boucles à borne dynamique (via l'AST), en
+  conservant le contrôle de flux — les fonctions à boucles ne sont
+  plus rejetées. `--prove-inverse ENCODE DECODE` soumet deux fonctions
+  LLVM IR mono-blocs SSA pures (unaire, largeurs 8/16/32/64) et génère
   automatiquement le théorème `decode (encode x) = x` vérifié par
-  `bv_decide` dans Lean 4, garantissant des codecs lossless
-  (fail-closed : chaînes SSA linéaires pures mono-bloc, une entrée,
-  largeurs 8/16/32/64).
+  `bv_decide` dans Lean 4, garantissant des codecs lossless,
+  sérialisation et bit-packing (composition DAG SSA générale ;
+  fail-closed : multi-bloc, mémoire, appels ou formes non supportées
+  refusés explicitement).
 - **P2 — Synthèse arithmétique et vectorisation avancée.** Instructions
   BMI2 (`pext`/`pdep`/`bzhi`) ajoutées à l'IR scalaire avec sémantique
   d'évaluation de référence, coûts matériel et lowering

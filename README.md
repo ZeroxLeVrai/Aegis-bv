@@ -32,14 +32,16 @@ Roadmap 0.6.1 — frontend generalization & synthesis on real code:
   and hashing. Rust parser/extract kernels are **on by default**
   (fail-soft fallback to Python; disable with `AEGIS_RUST_PARSE=0` /
   `AEGIS_RUST_EXTRACT=0`), ~2× faster parsing/extraction on large `.ll`.
-- **P1 — Dynamic loops & codec certification (structure).**
-  `--extract-loop-bodies` isolates and optimizes the pure computation
-  segment inside a dynamic-bound loop iteration while preserving loop
-  control flow. `--prove-inverse ENCODE DECODE` submits two LLVM IR
-  functions and automatically generates the theorem
-  `decode (encode x) = x` verified by `bv_decide` in Lean 4,
-  guaranteeing lossless codecs (fail-closed: pure linear SSA chains,
-  single input, widths 8/16/32/64).
+- **P1 — Dynamic loops & codec certification.**
+  `--extract-loop-bodies` extracts and optimizes the pure computation
+  segments inside dynamic-bound loops (via AST) while preserving loop
+  control flow — loop functions are no longer rejected.
+  `--prove-inverse ENCODE DECODE` submits two single-block pure SSA
+  LLVM IR functions (unary, widths 8/16/32/64) and automatically
+  generates the theorem `decode (encode x) = x` verified by `bv_decide`
+  in Lean 4, guaranteeing lossless codecs, serialization and
+  bit-packing (general SSA DAG composition; fail-closed: multi-block,
+  memory, calls or unsupported forms are explicitly refused).
 - **P2 — Arithmetic synthesis & advanced vectorization.** BMI2
   instructions (`pext`/`pdep`/`bzhi`) added to the scalar IR with
   reference evaluation semantics, hardware costs, and x86
