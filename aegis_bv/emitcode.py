@@ -22,6 +22,11 @@ import hashlib
 import os
 import tempfile
 
+try:
+    from ._version import __version__
+except ImportError:
+    from _version import __version__
+
 SCALAR_WIDTHS = (8, 16, 32, 64, 128)
 SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb")
 SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
@@ -110,7 +115,7 @@ def _header(res, width, lang):
     lean = res.get("lean") or ""
     sha = hashlib.sha256(lean.encode("utf-8")).hexdigest()
     lines = [
-        "Aegis-bv 0.4.1 — code généré depuis un programme IR prouvé Lean 4.",
+        f"Aegis-bv {__version__} — code généré depuis un programme IR prouvé Lean 4.",
         "STATUT : PROVED (bv_decide + audit d'axiomes en liste blanche).",
         f"Coût : {res.get('spec_cost')} -> {res.get('cost')}    "
         f"Latence abstraite : {res.get('spec_latency')} -> {res.get('latency')}",

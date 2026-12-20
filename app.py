@@ -16,10 +16,16 @@ import argparse
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "aegis_bv"))
+
+from _version import __version__
+
+_MAX_BODY = 65536
+_OPTIMIZE_LOCK = threading.Semaphore(1)
 
 PRESETS = [
     {"id": "souper", "label": "Souper InstCombine — x * 315",
@@ -36,7 +42,7 @@ PRESETS = [
 _PAGE = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aegis-bv 0.5.5 — Verified Superoptimizer</title>
+<title>Aegis-bv __VERSION__ — Verified Superoptimizer</title>
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--edge:#1e2636;--txt:#dbe4f0;
 --dim:#7d8aa0;--acc:#7c6cff;--ok:#3fd68f;--warn:#f0b429;--bad:#f05e5e;
@@ -79,7 +85,7 @@ h3{font-size:13px;color:var(--dim);text-transform:uppercase;
 letter-spacing:.08em;margin-bottom:8px}
 .meta{font-family:var(--mono);font-size:13px;color:var(--dim)}
 </style></head><body>
-<h1>▚ Aegis-bv <span class="v">0.5.5</span> — Verified Superoptimizer</h1>
+<h1>▚ Aegis-bv <span class="v">__VERSION__</span> — Verified Superoptimizer</h1>
 <div class="sub">Chaque optimisation est prouvée par Lean 4 <code>bv_decide</code>
 + <code>#print axioms</code> et re-vérifiée par Bitwuzla — fail-closed :
 aucun statut sans preuve complète.</div>
@@ -242,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        page = _PAGE.replace("__PRESETS__", json.dumps(PRESETS))
+        page = (_PAGE.replace("__PRESETS__", json.dumps(PRESETS))
+                     .replace("__VERSION__", __version__))
         self._send(200, page, "text/html; charset=utf-8")
 
     def do_POST(self):
@@ -252,9 +259,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", 0))
+            if length > _MAX_BODY:
+                self._send(413, '{"error": "corps trop volumineux"}',
+                           "application/json")
+                return
             payload = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             self._send(400, '{"error": "JSON invalide"}',
+                       "application/json")
+            return
+        if not _OPTIMIZE_LOCK.acquire(blocking=False):
+            self._send(429, '{"error": "optimisation déjà en cours"}',
                        "application/json")
             return
         try:
@@ -265,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(
                 {"status": "ERROR", "error": f"{type(e).__name__}: {e}"},
                 ensure_ascii=False), "application/json")
+        finally:
+            _OPTIMIZE_LOCK.release()
 
     def log_message(self, fmt, *args):
         pass
@@ -273,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="aegis-playground",
-        description="Aegis-bv 0.5.5 : playground web temps réel "
+        description=f"Aegis-bv {__version__} : playground web temps réel "
                     "(localhost uniquement)")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args(argv)

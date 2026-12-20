@@ -33,7 +33,9 @@ jobs:
           wheel = glob.glob("dist/*.whl")[0]
           names = zipfile.ZipFile(wheel).namelist()
           requis = ["aegis_bv/engine.rs", "aegis_bv/engine_word.rs",
-                    "aegis_bv/kb_ext.rs", "aegis_bv/tcb_guard_kernel.rs",
+                    "aegis_bv/kb_ext.rs", "aegis_bv/ll_lexer.rs",
+                    "aegis_bv/ll_parser.rs", "aegis_bv/egraph_extract.rs",
+                    "aegis_bv/tcb_guard_kernel.rs",
                     "aegis_bv/uarch_twin_kernel.rs",
                     "aegis_bv/locales/en/strings.json",
                     "aegis_bv/locales/fr/strings.json"]

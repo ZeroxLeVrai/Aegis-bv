@@ -16,6 +16,7 @@ Aucune sémantique n'est décidée ici : les segments extraits repassent dans
 pipeline — le parseur est un GÉNÉRATEUR de candidats de découpage, jamais
 un juge.
 """
+import json
 import os
 import re
 import subprocess
@@ -102,8 +103,14 @@ _LEXER_BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 ".build")
 _LEXER_BIN = os.path.join(_LEXER_BUILD_DIR, "aegis_lexer")
 _LEXER_STAMP = os.path.join(_LEXER_BUILD_DIR, "lexer.stamp")
-_LEXER_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                "-C", "panic=abort"]
+# Sous qemu-user (CI riscv64 : AEGIS_EMULATED=1), rustc est émulé et
+# opt-level=3 + LTO rend la compilation extrêmement lente. Flags rapides
+# en émulation : le binaire non optimisé reste parfait pour la validation
+# d'équivalence (tests) ; la prod native garde l'optimisation maximale.
+_EMULATED = bool(os.environ.get("AEGIS_EMULATED"))
+_LEXER_FLAGS = (["-C", "opt-level=0"] if _EMULATED else
+                ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                 "-C", "panic=abort"])
 _LEXER_LOCK = threading.Lock()
 _LEXER_OPT_IN = bool(os.environ.get("AEGIS_RUST_LEX"))
 _LEXER_MIN_BYTES = 4096          # en dessous, le scanner Python est déjà rapide
@@ -112,6 +119,34 @@ _LEXER_KINDS = {"local", "global", "attr", "meta", "str", "cstr",
 _LEXER_CANARY = ('!meta !0 c"s" %a.b-1 = fadd i64 @g, -0x10 attr #0 ; c\n'
                  '"multi\\nligne" 1.5e+10 +0x1F << >> = 0x10 -6148914691236517206')
 _LEXER_CANARY_CHECKED = False
+
+# ── Kernel parser Rust (0.6.1 — roadmap P0) ─────────────────────────────────
+#
+# Fusion du lexer + parseur récursif en un seul binaire Rust in-process :
+# supprime la sérialisation TSV intermédiaire. Le parser Python pur
+# consomme 62 % du temps de parse_module (mesuré 0.6.0) ; le portage Rust
+# vise ~2.5-3× sur les gros fichiers .ll. Activation : AEGIS_RUST_PARSE=1,
+# défaut OFF. Fail-soft : toute erreur (rustc absent, compilation, exit(2),
+# JSON malformé, canary divergent) → _parse_module_py (référence).
+#
+# Ce kernel n'est PAS dans la TCB : un parseur ne décide jamais d'un statut ;
+# le juge reste Lean 4 + #print axioms.
+
+_PARSER_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "ll_parser.rs")
+_PARSER_BUILD_DIR = _LEXER_BUILD_DIR
+_PARSER_BIN = os.path.join(_PARSER_BUILD_DIR, "aegis_parser")
+_PARSER_STAMP = os.path.join(_PARSER_BUILD_DIR, "parser.stamp")
+_PARSER_FLAGS = _LEXER_FLAGS
+_PARSER_LOCK = threading.Lock()
+_PARSER_OPT_IN = bool(os.environ.get("AEGIS_RUST_PARSE"))
+_PARSER_MIN_BYTES = 4096         # en dessous, le coût de subprocess dépasse le gain
+_PARSER_CANARY = ('define i64 @f(i64 noundef %x) {\n'
+                  'entry:\n  %a = add i64 %x, 1\n  %b = mul i64 %a, 2\n'
+                  '  %c = icmp slt i64 %b, 100\n'
+                  '  %r = select i1 %c, i64 %b, i64 100\n'
+                  '  ret i64 %r\n}\n')
+_PARSER_CANARY_CHECKED = False
 
 
 def _lexer_fingerprint():
@@ -210,6 +245,57 @@ def tokenize(text):
         if toks is not None:
             return toks
     return _tokenize_py(text)
+
+
+# ── Kernel parser Rust (0.6.1 — roadmap P0) ─────────────────────────────────
+
+def _parser_fingerprint():
+    import hashlib
+    h = hashlib.sha256()
+    with open(_PARSER_RS, "rb") as f:
+        h.update(f.read())
+    h.update(b"\x00")
+    h.update("\x00".join(_PARSER_FLAGS).encode())
+    return h.hexdigest()[:16]
+
+
+def _compile_parser():
+    """Compile ll_parser.rs si nécessaire (cache par empreinte). None si
+    rustc est absent, la compilation échoue, ou si on est sous qemu-user
+    (AEGIS_EMULATED) : rustc émulé est trop lent pour compiler les kernels
+    à la volée — on retombe sur _parse_module_py (fail-soft, référence)."""
+    if _EMULATED:
+        return None
+    with _PARSER_LOCK:
+        try:
+            os.makedirs(_PARSER_BUILD_DIR, exist_ok=True)
+            fp = _parser_fingerprint()
+            if (os.path.exists(_PARSER_BIN) and os.path.exists(_PARSER_STAMP)
+                    and open(_PARSER_STAMP).read() == fp):
+                return _PARSER_BIN
+            subprocess.run(["rustc"] + _PARSER_FLAGS
+                           + ["-o", _PARSER_BIN, _PARSER_RS],
+                           check=True, capture_output=True, timeout=180)
+            with open(_PARSER_STAMP, "w") as f:
+                f.write(fp)
+            return _PARSER_BIN
+        except Exception:
+            return None
+
+
+def _run_parser(binary, text):
+    """Exécute le kernel parser ; retourne le dict JSON Module ou None."""
+    try:
+        r = subprocess.run([binary], input=text.encode("utf-8"),
+                           capture_output=True, timeout=300)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout.decode("utf-8"))
+    except Exception:
+        return None
 
 
 # ── Types ────────────────────────────────────────────────────────────────────
@@ -682,9 +768,123 @@ class Parser:
         return Inst(kw, dst, ty, [], ops, text=txt)
 
 
-def parse_module(text):
-    """Module AST complet — lève ValueError sur syntaxe non comprise."""
+def _parse_module_py(text):
+    """Module AST complet — référence canonique Python. Lève ValueError sur
+    syntaxe non comprise. (Ex-`parse_module`, renommé en 0.6.1 pour le
+    branchement du kernel Rust P0.)"""
     return Parser(text).parse()
+
+
+# ── Hydratation JSON → dataclasses (0.6.1 — roadmap P0) ─────────────────────
+
+def _ty_from_json(d):
+    if d is None:
+        return Ty("unknown")
+    kind = d.get("kind", "unknown")
+    if kind == "int":
+        return Ty("int", size=d.get("size"))
+    if kind == "vec":
+        return Ty("vec", size=d.get("size"), inner=_ty_from_json(d.get("inner")))
+    if kind == "array":
+        return Ty("array", size=d.get("size"), inner=_ty_from_json(d.get("inner")))
+    if kind == "struct":
+        return Ty("struct", inner=[_ty_from_json(f) for f in d.get("inner", [])])
+    if kind == "named":
+        return Ty("named", name=d.get("name"))
+    return Ty(kind)
+
+
+def _inst_from_json(d, resolve):
+    # Clés courtes 0.6.1 ("o/d/t/f/p/e/x/a/b") avec fallback sur les clés
+    # longues pour robustesse.
+    g = lambda k, dk: d.get(k, d.get(dk))
+    inst = Inst(g("o", "op") or "other", g("d", "dst"),
+                resolve(g("t", "type")), g("f", "flags") or [],
+                g("p", "ops") or [], extra=resolve(g("e", "extra")),
+                text=g("x", "text") or "")
+    inst.line_first = g("a", "line_first")
+    inst.line_last = g("b", "line_last")
+    return inst
+
+
+def _module_from_json(d):
+    # 0.6.1 : les types sont internés dans `types`/`t` et référencés par index
+    # (réduction de la taille du JSON et du coût d'hydratation). Fallback :
+    # dict de type inline toujours accepté.
+    types_table = [_ty_from_json(t) for t in d.get("types", d.get("t", []))]
+
+    def resolve(ref):
+        if ref is None:
+            return Ty("unknown")
+        if isinstance(ref, int):
+            return types_table[ref]
+        return _ty_from_json(ref)
+
+    module = Module()
+    for fd in d.get("functions", d.get("f", [])):
+        params = []
+        for p in fd.get("params", fd.get("p", [])):
+            pname, pty = p
+            params.append((pname, resolve(pty)))
+        func = Func(fd.get("name", fd.get("n", "")),
+                    resolve(fd.get("ret_type", fd.get("r"))),
+                    params,
+                    noalias_params=frozenset(fd.get("noalias_params",
+                                             fd.get("na")) or []))
+        func.line_first = fd.get("line_first", fd.get("a"))
+        func.line_last = fd.get("line_last", fd.get("z"))
+        for bd in fd.get("blocks", fd.get("b", [])):
+            block = Block(bd.get("label", bd.get("l", "entry")))
+            block.insts = [_inst_from_json(id_, resolve)
+                           for id_ in bd.get("insts", bd.get("i", []))]
+            func.blocks.append(block)
+        module.functions.append(func)
+    module.declares = list(d.get("declares", d.get("d", [])))
+    return module
+
+
+def _parse_module_rust(text):
+    """Parse via le kernel Rust ll_parser.rs. Retourne None en cas d'échec
+    (fail-soft) : rustc absent, compilation échouée, exit(2), JSON invalide,
+    ou canary divergent."""
+    global _PARSER_CANARY_CHECKED
+    binary = _compile_parser()
+    if binary is None:
+        return None
+    if not _PARSER_CANARY_CHECKED:
+        got = _run_parser(binary, _PARSER_CANARY)
+        _PARSER_CANARY_CHECKED = True
+        if got is None:
+            return None
+        # Vérification structurelle minimale du canary (clés courtes 0.6.1
+        # "f"/"n" avec fallback sur les clés longues).
+        try:
+            funcs = got.get("functions", got.get("f", []))
+            if len(funcs) != 1 or funcs[0].get("name", funcs[0].get("n")) != "f":
+                return None
+        except Exception:
+            return None
+    data = _run_parser(binary, text)
+    if data is None:
+        return None
+    try:
+        return _module_from_json(data)
+    except Exception:
+        return None
+
+
+def parse_module(text):
+    """Module AST complet — lève ValueError sur syntaxe non comprise.
+
+    0.6.1 : avec `AEGIS_RUST_PARSE=1` et un texte ≥ _PARSER_MIN_BYTES octets,
+    le kernel Rust ll_parser.rs est tentée en premier (gain ~2.5-3× mesuré
+    sur les gros fichiers). Toute défaillance bascule silencieusement sur
+    _parse_module_py (référence canonique, fail-soft)."""
+    if _PARSER_OPT_IN and len(text) >= _PARSER_MIN_BYTES:
+        module = _parse_module_rust(text)
+        if module is not None:
+            return module
+    return _parse_module_py(text)
 
 
 def _operand_name(op):

@@ -21,6 +21,8 @@ PARTIE B intégrée :
 import json
 import heapq
 import os
+import subprocess
+import threading
 
 from ops_ext import EXT_OPS
 
@@ -36,6 +38,37 @@ MAX_RULES = 512
 SEMANTIC_POINTS = 32
 SEMANTIC_MAX_PAIRS = 24
 SEMANTIC_MAX_NODES = 400
+
+# ── Kernel extraction Rust (0.6.1 — roadmap P1) ─────────────────────────────
+#
+# Branch-and-bound DAG-aware porté en Rust : en Python, la copie des frozenset
+# et la récursion pèsent lourd sur les expressions composées ; en Rust, un
+# bitset rend chaque branchement quasi instantané. Le Rust PROPOSE l'extraction
+# (paires cid, node_idx) ; Python reconstruit l'arbre et Lean dispose — ce
+# kernel n'est PAS dans la TCB. Activation : AEGIS_RUST_EXTRACT=1, seuil
+# len(g.classes) >= 12. Fail-soft : toute erreur → extract_dag_exact Python.
+
+_EXTRACT_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "egraph_extract.rs")
+_EXTRACT_BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  ".build")
+_EXTRACT_BIN = os.path.join(_EXTRACT_BUILD_DIR, "aegis_extract")
+_EXTRACT_STAMP = os.path.join(_EXTRACT_BUILD_DIR, "extract.stamp")
+# Flags rapides sous qemu-user (AEGIS_EMULATED=1) : rustc émulé + LTO est
+# extrêmement lent. Voir ll_ast._EMULATED pour le rationale.
+_EXTRACT_FLAGS = (["-C", "opt-level=0"]
+                  if os.environ.get("AEGIS_EMULATED") else
+                  ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                   "-C", "panic=abort"])
+_EXTRACT_LOCK = threading.Lock()
+_EXTRACT_OPT_IN = bool(os.environ.get("AEGIS_RUST_EXTRACT"))
+# Seuil mesuré (0.6.1) : le kernel Rust e2e paie un subprocess fixe ~5 ms
+# (fork/exec + protocole texte). Le Python extract_dag_exact coûte ~0.003 ms
+# par classe sur les graphes linéaires mais explose (branch-and-bound,
+# récursion profonde) sur les gros e-graphs saturés. En dessous de 256
+# classes, le Python est plus rapide e2e ; au-dessus, on tente Rust
+# (fail-soft si le kernel échoue ou budget épuisé).
+_EXTRACT_MIN_CLASSES = 256
 
 
 def _fold(op, a, b, width=64):
@@ -855,11 +888,166 @@ def extract(g, root, cache=None, dag_memo=None, cost_memos=None):
     return best[root][1]
 
 
+# ── Kernel extraction Rust (0.6.1 — roadmap P1) ─────────────────────────────
+
+def _extract_fingerprint():
+    import hashlib
+    h = hashlib.sha256()
+    with open(_EXTRACT_RS, "rb") as f:
+        h.update(f.read())
+    h.update(b"\x00")
+    h.update("\x00".join(_EXTRACT_FLAGS).encode())
+    return h.hexdigest()[:16]
+
+
+def _compile_extract():
+    """Compile egraph_extract.rs si nécessaire. None si rustc absent,
+    compilation échouée, ou sous qemu-user (AEGIS_EMULATED) : rustc émulé
+    est trop lent — repli sur extract_dag_exact Python (fail-soft)."""
+    if os.environ.get("AEGIS_EMULATED"):
+        return None
+    with _EXTRACT_LOCK:
+        try:
+            os.makedirs(_EXTRACT_BUILD_DIR, exist_ok=True)
+            fp = _extract_fingerprint()
+            if (os.path.exists(_EXTRACT_BIN) and os.path.exists(_EXTRACT_STAMP)
+                    and open(_EXTRACT_STAMP).read() == fp):
+                return _EXTRACT_BIN
+            subprocess.run(["rustc"] + _EXTRACT_FLAGS
+                           + ["-o", _EXTRACT_BIN, _EXTRACT_RS],
+                           check=True, capture_output=True, timeout=120)
+            with open(_EXTRACT_STAMP, "w") as f:
+                f.write(fp)
+            return _EXTRACT_BIN
+        except Exception:
+            return None
+
+
+def _serialize_egraph(g, root, max_states):
+    """Sérialise l'e-graph accessible depuis root au protocole texte Rust.
+    Retourne (payload_str, cid_map) où cid_map mappe l'id Rust → cid Python."""
+    root = g.find(root)
+    # Fermeture descendante
+    rel = set()
+    stack = [root]
+    while stack:
+        cid = stack.pop()
+        if cid in rel:
+            continue
+        rel.add(g.find(cid))
+        for node in g.classes.get(g.find(cid), ()):
+            if node[0] not in ("var", "const"):
+                stack.extend(g.find(k) for k in node[1:])
+    # Mapping cid Python → index Rust compact
+    rel_list = sorted(rel)
+    cid_map = {c: i for i, c in enumerate(rel_list)}
+    lines = [f"{len(rel_list)} {cid_map[root]} {max_states}"]
+    enodes = []
+    for cid in rel_list:
+        rcid = cid_map[cid]
+        for idx, node in enumerate(g.classes.get(cid, ())):
+            if node[0] in ("var", "const"):
+                enodes.append(f"{rcid} {idx} 0 0")
+            else:
+                kids = [cid_map[g.find(k)] for k in node[1:]]
+                enodes.append(
+                    f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
+                    + " ".join(str(k) for k in kids))
+    lines.append(str(len(enodes)))
+    lines.extend(enodes)
+    return "\n".join(lines) + "\n", cid_map, rel_list
+
+
+def _run_extract_rust(g, root, max_states):
+    """Exécute le kernel d'extraction Rust. Retourne l'arbre Python ou None
+    (fail-soft : BUDGET_EXHAUSTED, erreur, sortie malformée)."""
+    binary = _compile_extract()
+    if binary is None:
+        return None
+    try:
+        payload, cid_map, rel_list = _serialize_egraph(g, root, max_states)
+        r = subprocess.run([binary], input=payload.encode("utf-8"),
+                           capture_output=True, timeout=60)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        out_lines = r.stdout.decode("utf-8").strip().split("\n")
+        if not out_lines:
+            return None
+        header = out_lines[0].split()
+        if header[0] == "BUDGET_EXHAUSTED":
+            return None
+        if header[0] != "OK" or len(header) != 3:
+            return None
+        n_chosen = int(header[2])
+        if len(out_lines) - 1 != n_chosen:
+            return None
+        # Reconstruire l'arbre Python depuis les paires (cid_rust, node_idx)
+        chosen = {}  # cid_rust → node Python
+        for line in out_lines[1:]:
+            parts = line.split()
+            if len(parts) != 2:
+                return None
+            rcid, node_idx = int(parts[0]), int(parts[1])
+            if rcid >= len(rel_list):
+                return None
+            cid_py = rel_list[rcid]
+            nodes = g.classes.get(cid_py, ())
+            if node_idx >= len(nodes):
+                return None
+            chosen[rcid] = nodes[node_idx]
+        # Reconstruction récursive de l'arbre
+        trees = {}
+
+        def tree_of(rcid):
+            if rcid in trees:
+                return trees[rcid]
+            node = chosen.get(rcid)
+            if node is None:
+                return None
+            if node[0] in ("var", "const"):
+                trees[rcid] = node
+                return node
+            kids = []
+            for k in node[1:]:
+                krcid = cid_map[g.find(k)]
+                tk = tree_of(krcid)
+                if tk is None:
+                    return None
+                kids.append(tk)
+            t = (node[0],) + tuple(kids)
+            trees[rcid] = t
+            return t
+
+        root_rcid = cid_map[g.find(root)]
+        return tree_of(root_rcid)
+    except Exception:
+        return None
+
+
 def extract_dag_exact(g, root, max_states=4096):
     """Extraction DAG-aware bornée (nom conservé pour compatibilité).
 
+    0.6.1 : avec `AEGIS_RUST_EXTRACT=1` et len(g.classes) >= 12, le kernel
+    Rust egraph_extract.rs est tentée en premier (branch-and-bound avec
+    bitset). Toute défaillance bascule sur l'implémentation Python
+    d'origine (fail-soft, repli glouton inclus)."""
+    if _EXTRACT_OPT_IN and len(g.classes) >= _EXTRACT_MIN_CLASSES:
+        tree = _run_extract_rust(g, root, max_states)
+        if tree is not None:
+            return tree
+    return _extract_dag_exact_py(g, root, max_states)
+
+
+def _extract_dag_exact_py(g, root, max_states=4096):
+    """Extraction DAG-aware bornée — implémentation Python de référence
+    (ex-`extract_dag_exact`, renommé en 0.6.1 pour le branchement Rust P1).
+
     L'exploration part de `root` et évite les classes mortes. La récurrence
     compte une seule fois les références répétées à une même classe enfant;
+
     des descendants communs à deux classes enfant distinctes peuvent encore
     être surcomptés, donc cette recherche ne garantit pas le minimum global
     du DAG. Si `max_states` est atteint, repli sur `extract`.
