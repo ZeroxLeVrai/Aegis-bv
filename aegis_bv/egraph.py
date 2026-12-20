@@ -62,7 +62,13 @@ _EXTRACT_FLAGS = (["-C", "opt-level=0"]
                    "-C", "panic=abort"])
 _EXTRACT_LOCK = threading.Lock()
 _EXTRACT_OPT_IN = bool(os.environ.get("AEGIS_RUST_EXTRACT"))
-_EXTRACT_MIN_CLASSES = 12
+# Seuil mesuré (0.6.1) : le kernel Rust e2e paie un subprocess fixe ~5 ms
+# (fork/exec + protocole texte). Le Python extract_dag_exact coûte ~0.003 ms
+# par classe sur les graphes linéaires mais explose (branch-and-bound,
+# récursion profonde) sur les gros e-graphs saturés. En dessous de 256
+# classes, le Python est plus rapide e2e ; au-dessus, on tente Rust
+# (fail-soft si le kernel échoue ou budget épuisé).
+_EXTRACT_MIN_CLASSES = 256
 
 
 def _fold(op, a, b, width=64):

@@ -313,8 +313,9 @@ impl Inst {
         };
         let lf = match self.line_first { Some(l) => l.to_string(), None => "null".into() };
         let ll = match self.line_last { Some(l) => l.to_string(), None => "null".into() };
+        // Clés JSON courtes (0.6.1) : réduit le payload et json.loads.
         format!(
-            "{{\"op\":{},\"dst\":{},\"type\":{},\"flags\":[{}],\"ops\":[{}],\"extra\":{},\"text\":{},\"line_first\":{},\"line_last\":{}}}",
+            "{{\"o\":{},\"d\":{},\"t\":{},\"f\":[{}],\"p\":[{}],\"e\":{},\"x\":{},\"a\":{},\"b\":{}}}",
             json_str(&self.op), dst, ty_idx, flags.join(","), ops.join(","),
             extra, json_str(&self.text), lf, ll
         )
@@ -330,7 +331,7 @@ struct Block {
 impl Block {
     fn to_json(&self, ti: &mut TypeInterner) -> String {
         let insts: Vec<String> = self.insts.iter().map(|i| i.to_json(ti)).collect();
-        format!("{{\"label\":{},\"insts\":[{}]}}", json_str(&self.label), insts.join(","))
+        format!("{{\"l\":{},\"i\":[{}]}}", json_str(&self.label), insts.join(","))
     }
 }
 
@@ -356,7 +357,7 @@ impl Func {
         let lf = match self.line_first { Some(l) => l.to_string(), None => "null".into() };
         let ll = match self.line_last { Some(l) => l.to_string(), None => "null".into() };
         format!(
-            "{{\"name\":{},\"ret_type\":{},\"params\":[{}],\"blocks\":[{}],\"line_first\":{},\"line_last\":{},\"noalias_params\":[{}]}}",
+            "{{\"n\":{},\"r\":{},\"p\":[{}],\"b\":[{}],\"a\":{},\"z\":{},\"na\":[{}]}}",
             json_str(&self.name), ti.intern(&self.ret_type), params.join(","),
             blocks.join(","), lf, ll, noalias.join(",")
         )
@@ -374,7 +375,7 @@ impl Module {
         let mut ti = TypeInterner::default();
         let funcs: Vec<String> = self.functions.iter().map(|f| f.to_json(&mut ti)).collect();
         let decls: Vec<String> = self.declares.iter().map(|d| json_str(d)).collect();
-        format!("{{\"types\":[{}],\"functions\":[{}],\"declares\":[{}]}}",
+        format!("{{\"t\":[{}],\"f\":[{}],\"d\":[{}]}}",
                 ti.table_json(), funcs.join(","), decls.join(","))
     }
 }

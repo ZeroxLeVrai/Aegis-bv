@@ -791,20 +791,23 @@ def _ty_from_json(d):
 
 
 def _inst_from_json(d, resolve):
-    inst = Inst(d.get("op", "other"), d.get("dst"),
-                resolve(d.get("type")), d.get("flags") or [],
-                d.get("ops") or [], extra=resolve(d.get("extra")),
-                text=d.get("text", ""))
-    inst.line_first = d.get("line_first")
-    inst.line_last = d.get("line_last")
+    # Clés courtes 0.6.1 ("o/d/t/f/p/e/x/a/b") avec fallback sur les clés
+    # longues pour robustesse.
+    g = lambda k, dk: d.get(k, d.get(dk))
+    inst = Inst(g("o", "op") or "other", g("d", "dst"),
+                resolve(g("t", "type")), g("f", "flags") or [],
+                g("p", "ops") or [], extra=resolve(g("e", "extra")),
+                text=g("x", "text") or "")
+    inst.line_first = g("a", "line_first")
+    inst.line_last = g("b", "line_last")
     return inst
 
 
 def _module_from_json(d):
-    # 0.6.1 : les types sont internés dans `types` et référencés par index
-    # (réduction drastique de la taille du JSON et du coût d'hydratation).
-    # Fallback : dict de type inline (ancien format) toujours accepté.
-    types_table = [_ty_from_json(t) for t in d.get("types", [])]
+    # 0.6.1 : les types sont internés dans `types`/`t` et référencés par index
+    # (réduction de la taille du JSON et du coût d'hydratation). Fallback :
+    # dict de type inline toujours accepté.
+    types_table = [_ty_from_json(t) for t in d.get("types", d.get("t", []))]
 
     def resolve(ref):
         if ref is None:
@@ -814,21 +817,25 @@ def _module_from_json(d):
         return _ty_from_json(ref)
 
     module = Module()
-    for fd in d.get("functions", []):
+    for fd in d.get("functions", d.get("f", [])):
         params = []
-        for p in fd.get("params", []):
+        for p in fd.get("params", fd.get("p", [])):
             pname, pty = p
             params.append((pname, resolve(pty)))
-        func = Func(fd.get("name", ""), resolve(fd.get("ret_type")),
-                    params, noalias_params=frozenset(fd.get("noalias_params") or []))
-        func.line_first = fd.get("line_first")
-        func.line_last = fd.get("line_last")
-        for bd in fd.get("blocks", []):
-            block = Block(bd.get("label", "entry"))
-            block.insts = [_inst_from_json(id_, resolve) for id_ in bd.get("insts", [])]
+        func = Func(fd.get("name", fd.get("n", "")),
+                    resolve(fd.get("ret_type", fd.get("r"))),
+                    params,
+                    noalias_params=frozenset(fd.get("noalias_params",
+                                             fd.get("na")) or []))
+        func.line_first = fd.get("line_first", fd.get("a"))
+        func.line_last = fd.get("line_last", fd.get("z"))
+        for bd in fd.get("blocks", fd.get("b", [])):
+            block = Block(bd.get("label", bd.get("l", "entry")))
+            block.insts = [_inst_from_json(id_, resolve)
+                           for id_ in bd.get("insts", bd.get("i", []))]
             func.blocks.append(block)
         module.functions.append(func)
-    module.declares = list(d.get("declares", []))
+    module.declares = list(d.get("declares", d.get("d", [])))
     return module
 
 
@@ -845,10 +852,11 @@ def _parse_module_rust(text):
         _PARSER_CANARY_CHECKED = True
         if got is None:
             return None
-        # Vérification structurelle minimale du canary
+        # Vérification structurelle minimale du canary (clés courtes 0.6.1
+        # "f"/"n" avec fallback sur les clés longues).
         try:
-            funcs = got.get("functions", [])
-            if len(funcs) != 1 or funcs[0].get("name") != "f":
+            funcs = got.get("functions", got.get("f", []))
+            if len(funcs) != 1 or funcs[0].get("name", funcs[0].get("n")) != "f":
                 return None
         except Exception:
             return None
