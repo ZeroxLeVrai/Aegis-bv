@@ -275,15 +275,48 @@ def _prove_entry(entry, plan, use_cache):
 
 
 def _run_proofs(queue, plan, jobs, use_cache):
-    """Prouve la file d'attente, séquentiel ou N processus. L'ordre
-    d'entrée est préservé (ex.map) — le rapport reste déterministe."""
+    """Prouve la file d'attente, séquentiel ou N processus. 0.6.1 :
+    feedback en temps réel (⏳/✅ par entrée) pour que la CI n'affiche
+    plus un long silence pendant les preuves longues — l'ordre des
+    résultats reste préservé (rapport déterministe)."""
+    import sys as _sys
+    import time as _time
+    t0 = _time.time()
+    total = len(queue)
     if jobs > 1 and len(queue) > 1:
-        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        results = [None] * total
         with ProcessPoolExecutor(max_workers=jobs) as ex:
-            return list(ex.map(_prove_entry, queue,
-                               [plan] * len(queue),
-                               [use_cache] * len(queue)))
-    return [_prove_entry(e, plan, use_cache) for e in queue]
+            futs = {}
+            for i, e in enumerate(queue):
+                print(f"  ⏳ [{i + 1}/{total}] preuve : {e['name']} "
+                      f"({len(e['blocks'])} bloc(s))", file=_sys.stderr,
+                      flush=True)
+                futs[ex.submit(_prove_entry, e, plan, use_cache)] = (i, e)
+            done = 0
+            for fut in as_completed(futs):
+                i, e = futs[fut]
+                done += 1
+                try:
+                    results[i] = fut.result()
+                    dt = _time.time() - t0
+                    print(f"  ✅ [{done}/{total}] {e['name']} terminé "
+                          f"({dt:.1f}s écoulées)", file=_sys.stderr,
+                          flush=True)
+                except Exception as exc:
+                    results[i] = {"error": str(exc)}
+                    print(f"  ❌ [{done}/{total}] {e['name']} : {exc}",
+                          file=_sys.stderr, flush=True)
+        return results
+    results = []
+    for i, e in enumerate(queue):
+        print(f"  ⏳ [{i + 1}/{total}] preuve : {e['name']} "
+              f"({len(e['blocks'])} bloc(s))", file=_sys.stderr, flush=True)
+        results.append(_prove_entry(e, plan, use_cache))
+        dt = _time.time() - t0
+        print(f"  ✅ [{i + 1}/{total}] {e['name']} terminé ({dt:.1f}s)",
+              file=_sys.stderr, flush=True)
+    return results
 
 
 def dedup_key(block):
