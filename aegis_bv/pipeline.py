@@ -333,6 +333,26 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if verbose:
             print(f"    {msg}")
 
+    # 0.6.1 — plafond SMT « mur multi-mul 64 bits » : une spec contenant
+    # ≥ 2 multiplications par constantes impaires denses (non puissances
+    # de 2) fait bloquer Bitwuzla 600 s (profil max) avant UNKNOWN.
+    # On plafonne le budget SMT à 15 s dans ce cas — la recherche Rust
+    # et les oracles Lean restent inchangés (jamais affaiblis).
+    n_dense_mul = sum(
+        1 for p in spec_prog if p[0] == "mul"
+        and any(
+            (n_inputs <= r < n_inputs + len(consts))
+            and (consts[r - n_inputs] & 1) == 1
+            and (consts[r - n_inputs] & (consts[r - n_inputs] - 1)) != 0
+            for r in (p[1], p[2]) if isinstance(r, int)
+        )
+    )
+    if width == 64 and n_dense_mul >= 2 and smt_time_budget > 15:
+        smt_time_budget = 15
+        stage_stats["smt_time_budget"] = 15
+        log(f"plafond SMT multi-mul dense : {n_dense_mul} mul → "
+            f"budget 15s (au lieu du profil)")
+
     def _tcb_gain_pct(cost, spec_cost):
         """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
         si la spec coûte 0 (jamais de division par zéro)."""
@@ -614,6 +634,19 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if lower_bound is not None:
         log(f"borne inférieure : coût ≥ {lower_bound} "
             f"(entrées pertinentes prouvées)")
+    # 0.6.1 — court-circuit « déjà optimal » : si la borne inférieure
+    # prouvée atteint ou dépasse le coût de la spec ET qu'aucun candidat
+    # à gain strict n'a été trouvé aux étages 0, aucune recherche
+    # Rust/SMT ne peut produire un gain → arrêt immédiat (no_strict_gain).
+    # Évite ~22 s par spec déjà optimale (ex. x+42 : coût 1 = borne 1).
+    if (lower_bound is not None and lower_bound >= spec_cost
+            and best_known is None):
+        log(f"spec déjà optimale (coût {spec_cost} = borne {lower_bound}) "
+            f"— Rust/SMT sautés")
+        stage_stats["smt_no_strict_gain"] = True
+        stage_stats["rust_status"] = "SKIPPED_OPTIMAL"
+        stage_stats["smt_status"] = "SKIPPED_OPTIMAL"
+        return fail("no_strict_gain")
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
     # V21.1 chantier 2 : --fast — gain STRICT déjà obtenu à l'étage 0 :
