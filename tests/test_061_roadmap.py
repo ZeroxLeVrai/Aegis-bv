@@ -4,6 +4,7 @@ l'équivalence quand rustc est disponible, et le fallback sinon."""
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,14 @@ import ll_ast
 import egraph
 
 HAS_RUSTC = shutil.which("rustc") is not None
+# Les tests différentiels compilent et exécutent les kernels Rust. Sous
+# qemu-user (job riscv64-core de la CI), rustc émulé + LTO est extrêmement
+# lent (×3 sur la durée du job) : on les réserve au x86_64 natif. Le code
+# Rust est arch-indépendant à la source ; l'équivalence y est vérifiée.
+NATIVE_X64 = platform.machine() == "x86_64"
+RUST_TESTS_ENABLED = HAS_RUSTC and NATIVE_X64
+RUST_SKIP_REASON = ("rustc natif x86_64 requis (kernel Rust non exécutable "
+                    "ou compilation émulée trop lente sous qemu)")
 
 LL_FIXTURE = """\
 define i64 @fmix64(i64 noundef %k) {
@@ -58,7 +67,7 @@ def _normalize(module):
     return tuple(out)
 
 
-@unittest.skipUnless(HAS_RUSTC, "rustc requis pour les tests différentiels")
+@unittest.skipUnless(RUST_TESTS_ENABLED, RUST_SKIP_REASON)
 class TestParserRustEquivalence(unittest.TestCase):
     """P0 : ll_parser.rs produit le même AST que _parse_module_py.
 
@@ -91,7 +100,7 @@ class TestParserRustEquivalence(unittest.TestCase):
                          "AEGIS_RUST_PARSE doit être OFF par défaut")
 
 
-@unittest.skipUnless(HAS_RUSTC, "rustc requis pour les tests différentiels")
+@unittest.skipUnless(RUST_TESTS_ENABLED, RUST_SKIP_REASON)
 class TestExtractRustEquivalence(unittest.TestCase):
     """P1 : egraph_extract.rs produit le même arbre que le Python."""
 
