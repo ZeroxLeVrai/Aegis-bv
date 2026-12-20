@@ -93,9 +93,11 @@ class TestParserRustEquivalence(unittest.TestCase):
         finally:
             ll_ast._PARSER_OPT_IN = old
 
-    def test_opt_in_disabled_by_default(self):
-        self.assertFalse(ll_ast._PARSER_OPT_IN,
-                         "AEGIS_RUST_PARSE doit être OFF par défaut")
+    def test_opt_in_enabled_by_default(self):
+        # 0.6.1 : le kernel Rust parseur est ON par défaut (fallback
+        # fail-soft vers Python si rustc absent ou échec).
+        self.assertTrue(ll_ast._PARSER_OPT_IN,
+                        "AEGIS_RUST_PARSE doit être ON par défaut (0.6.1)")
 
 
 @unittest.skipUnless(RUST_TESTS_ENABLED, RUST_SKIP_REASON)
@@ -133,9 +135,11 @@ class TestExtractRustEquivalence(unittest.TestCase):
         finally:
             egraph._EXTRACT_OPT_IN = old
 
-    def test_opt_in_disabled_by_default(self):
-        self.assertFalse(egraph._EXTRACT_OPT_IN,
-                         "AEGIS_RUST_EXTRACT doit être OFF par défaut")
+    def test_opt_in_enabled_by_default(self):
+        # 0.6.1 : le kernel Rust extract est ON par défaut (fallback
+        # fail-soft vers Python si rustc absent ou échec).
+        self.assertTrue(egraph._EXTRACT_OPT_IN,
+                        "AEGIS_RUST_EXTRACT doit être ON par défaut (0.6.1)")
 
 
 class TestVersionAlignement(unittest.TestCase):

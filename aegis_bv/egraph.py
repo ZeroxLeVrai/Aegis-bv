@@ -61,7 +61,10 @@ _EXTRACT_FLAGS = (["-C", "opt-level=0"]
                   ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
                    "-C", "panic=abort"])
 _EXTRACT_LOCK = threading.Lock()
-_EXTRACT_OPT_IN = bool(os.environ.get("AEGIS_RUST_EXTRACT"))
+# 0.6.1 : kernel Rust ON par défaut (fallback fail-soft vers Python).
+# Désactiver avec AEGIS_RUST_EXTRACT=0.
+_EXTRACT_OPT_IN = os.environ.get("AEGIS_RUST_EXTRACT", "1").lower() not in (
+    "0", "false", "off", "no", "")
 # Seuil mesuré (0.6.1) : le kernel Rust e2e paie un subprocess fixe ~5 ms
 # (fork/exec + protocole texte). Le Python extract_dag_exact coûte ~0.003 ms
 # par classe sur les graphes linéaires mais explose (branch-and-bound,

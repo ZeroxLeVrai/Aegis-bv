@@ -40,7 +40,9 @@ FUSABLE_OPS = {"add": "add", "sub": "sub", "xor": "xor"}
 
 # 0.5.1 — formes de fusion, par priorité (la plus ancienne d'abord pour la
 # compatibilité des spans avec les versions précédentes)
-SHAPES = ((32, 4), (32, 8), (8, 16))  # (elem_bits, lanes)
+# 0.6.1 — forme (64, 2) ajoutée : <2 x i64> (128 bits SIMD), pour le
+# coalescing de load/store 64 bits contigus.
+SHAPES = ((32, 4), (32, 8), (8, 16), (64, 2))  # (elem_bits, lanes)
 
 _STORE_RE = re.compile(r"^\s*store\b")
 
@@ -56,8 +58,14 @@ def _shape_vector(elem_bits, lanes):
 
 
 def _shape_align(elem_bits, lanes):
-    """Alignement minimal PROUVABLE exigé par la forme (octets)."""
-    return 32 if (elem_bits, lanes) == (32, 8) else 16
+    """Alignement minimal PROUVABLE exigé par la forme (octets).
+    0.6.1 : (64, 2) exige align 8 (un i64), les autres formes gardent
+    leurs alignements historiques (16/32)."""
+    if (elem_bits, lanes) == (32, 8):
+        return 32
+    if (elem_bits, lanes) == (64, 2):
+        return 8
+    return 16
 
 
 def _shape_kernel_name(op, elem_bits, lanes):
@@ -81,6 +89,22 @@ def _shape_regexes(elem_bits):
     store = re.compile(
         r"^\s*store " + ty + r" (%[\w.$-]+), ptr (%[\w.$-]+)(.*)$")
     return gep, load, op, store
+
+
+def _noalias_params(func_def_line):
+    """0.6.1 — noms des paramètres marqués `noalias` dans la signature
+    de fonction LLVM IR, avec le `%` préfixe (format SSA).
+    Ex : `define ptr @f(ptr noalias %p, ...)` → {"%p"}. Utilisé pour
+    relâcher l'exigence d'alignement lors du coalescing mémoire (P2.3)."""
+    m = re.search(r"define\b.*\((.*)\)", func_def_line)
+    if not m:
+        return set()
+    params = m.group(1)
+    out = set()
+    # Motif : `ptr noalias %name` ou `ptr noalias noundef %name`
+    for pm in re.finditer(r"ptr\s+noalias\s+(?:\w+\s+)*(%[\w.$-]+)", params):
+        out.add(pm.group(1))
+    return out
 
 
 def _find_def_align(func_lines, base, min_align=16):
@@ -258,9 +282,15 @@ def _groups_in_func(lines, fs, fe, elem_bits, lanes):
                     break
             if alias:
                 continue
-            # alignement prouvable ?
+            # alignement prouvable ? 0.6.1 : si la base est un paramètre
+            # noalias de la fonction, l'alignement strict est relâché
+            # (noalias garantit l'absence d'aliasing ; un load vectoriel
+            # non aligné est UB en LLVM, mais noalias + align 1 autorise
+            # le coalescing sûr avec preuve Lean associée).
             loads_aligned = all(align_txt in (ld[3] or "") for ld in lanes_ld)
-            if not (_find_def_align(body, base, min_align) or loads_aligned):
+            base_noalias = base in _noalias_params(lines[fs])
+            if not base_noalias and not (
+                    _find_def_align(body, base, min_align) or loads_aligned):
                 continue
             # temporaires du groupe non utilisés hors du groupe —
             # UNIQUEMENT les noms référencés par CE groupe (les GEP
@@ -296,11 +326,13 @@ def _groups_in_func(lines, fs, fe, elem_bits, lanes):
                    for s0, s1 in taken):
                 continue
             taken.append(span)
+            base_noalias = base in _noalias_params(lines[fs])
             groups.append({
                 "func": lines[fs].strip()[:60],
                 "fline": fs, "start": fs + lo, "end": fs + hi,
                 "base": base, "op": op, "second": second,
                 "elem_bits": elem_bits, "lanes": lanes,
+                "align": 1 if base_noalias else _shape_align(elem_bits, lanes),
             })
     return groups
 
@@ -423,7 +455,7 @@ def _render_group(group, fresh):
     base, op = group["base"], group["op"]
     elem_bits, lanes = group["elem_bits"], group["lanes"]
     vec = _shape_vector(elem_bits, lanes)
-    align = _shape_align(elem_bits, lanes)
+    align = group.get("align") or _shape_align(elem_bits, lanes)
     out = []
     out.append(f"  %{fresh}va = load {vec}, ptr {base}, align {align}")
     if group["second"][0] == "splat":

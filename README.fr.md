@@ -20,10 +20,40 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.6.1 — kernels Rust parser + extraction, durcissement
+## Aegis-bv 0.6.1 — Généralisation du frontend & synthèse sur code réel
+
+Roadmap 0.6.1 :
+
+- **P0 — Compatibilité Clang/LLVM réel.** Les labels numériques
+  anonymes (`4:`, `6:`, `8:`) générés par Clang 18+ à `-O0` + mem2reg
+  sont reconnus par `lift_diamonds` et levés en `select` sans
+  branchement. Les intrinsèques `llvm.cttz` / `llvm.ctlz` sont abaissés
+  en IR pur (recherche dichotomique + `select`, largeurs
+  8/16/32/64) — essentiel pour la compression, les bitmaps et le
+  hachage. Les kernels Rust parser/extract sont **ON par défaut**
+  (fallback fail-soft vers Python ; désactiver avec
+  `AEGIS_RUST_PARSE=0` / `AEGIS_RUST_EXTRACT=0`), ~2× plus rapide sur
+  les gros `.ll`.
+- **P1 — Boucles dynamiques et certification de codecs (structure).**
+  `--extract-loop-bodies` isole et optimise in-place le segment de
+  calcul pur à l'intérieur d'une itération de boucle à borne
+  dynamique, en conservant le contrôle de flux. `--prove-inverse
+  ENCODE DECODE` soumet deux fonctions LLVM IR et génère
+  automatiquement le théorème `decode (encode x) = x` vérifié par
+  `bv_decide` dans Lean 4, garantissant des codecs lossless
+  (fail-closed : chaînes SSA linéaires pures mono-bloc, une entrée,
+  largeurs 8/16/32/64).
+- **P2 — Synthèse arithmétique et vectorisation avancée.** Instructions
+  BMI2 (`pext`/`pdep`/`bzhi`) ajoutées à l'IR scalaire avec sémantique
+  d'évaluation de référence, coûts matériel et lowering
+  micro-architectural x86 (fail-closed ailleurs). Coalescing mémoire :
+  nouvelle forme `(64, 2)` → `<2 x i64>` (align 8), et `align 1`
+  autorisé lorsque le pointeur de base porte `noalias`. La propagation
+  récursive de `const_mul` est en place via `_union_const_mul_chain`
+  dans `egraph.py`.
 
 Appuie sur la 0.6.0 en portant les deux goulots Python mesurés vers des
-kernels Rust (tous **opt-in, défaut OFF**, fallback fail-soft vers la
+kernels Rust (désormais **ON par défaut**, fallback fail-soft vers la
 référence Python — la TCB et le juge Lean 4 sont inchangés) :
 
 - **`ll_parser.rs` — parser LLVM IR Rust in-process (P0).** Fusion du
