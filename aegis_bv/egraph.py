@@ -54,8 +54,12 @@ _EXTRACT_BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   ".build")
 _EXTRACT_BIN = os.path.join(_EXTRACT_BUILD_DIR, "aegis_extract")
 _EXTRACT_STAMP = os.path.join(_EXTRACT_BUILD_DIR, "extract.stamp")
-_EXTRACT_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                  "-C", "panic=abort"]
+# Flags rapides sous qemu-user (AEGIS_EMULATED=1) : rustc émulé + LTO est
+# extrêmement lent. Voir ll_ast._EMULATED pour le rationale.
+_EXTRACT_FLAGS = (["-C", "opt-level=0"]
+                  if os.environ.get("AEGIS_EMULATED") else
+                  ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                   "-C", "panic=abort"])
 _EXTRACT_LOCK = threading.Lock()
 _EXTRACT_OPT_IN = bool(os.environ.get("AEGIS_RUST_EXTRACT"))
 _EXTRACT_MIN_CLASSES = 12

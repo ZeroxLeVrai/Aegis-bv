@@ -4,7 +4,6 @@ l'équivalence quand rustc est disponible, et le fallback sinon."""
 
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -16,15 +15,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 import ll_ast
 import egraph
 
+# Les kernels Rust sont compilés à la volée et validés sur TOUTES les
+# architectures (x86_64 natif, ARM64 natif, RISC-V sous qemu-user). Sous
+# qemu (AEGIS_EMULATED=1), ll_ast/egraph utilisent des flags de compilation
+# rapides (opt-level=0, sans LTO) pour que rustc émulé reste supportable ;
+# l'équivalence fonctionnelle est ainsi validée partout, pas skippée.
 HAS_RUSTC = shutil.which("rustc") is not None
-# Les tests différentiels compilent et exécutent les kernels Rust. Sous
-# qemu-user (job riscv64-core de la CI), rustc émulé + LTO est extrêmement
-# lent (×3 sur la durée du job) : on les réserve au x86_64 natif. Le code
-# Rust est arch-indépendant à la source ; l'équivalence y est vérifiée.
-NATIVE_X64 = platform.machine() == "x86_64"
-RUST_TESTS_ENABLED = HAS_RUSTC and NATIVE_X64
-RUST_SKIP_REASON = ("rustc natif x86_64 requis (kernel Rust non exécutable "
-                    "ou compilation émulée trop lente sous qemu)")
+RUST_TESTS_ENABLED = HAS_RUSTC
+RUST_SKIP_REASON = "rustc requis pour les tests différentiels"
 
 LL_FIXTURE = """\
 define i64 @fmix64(i64 noundef %k) {

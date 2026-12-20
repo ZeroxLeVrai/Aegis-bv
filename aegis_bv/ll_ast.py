@@ -103,8 +103,14 @@ _LEXER_BUILD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 ".build")
 _LEXER_BIN = os.path.join(_LEXER_BUILD_DIR, "aegis_lexer")
 _LEXER_STAMP = os.path.join(_LEXER_BUILD_DIR, "lexer.stamp")
-_LEXER_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                "-C", "panic=abort"]
+# Sous qemu-user (CI riscv64 : AEGIS_EMULATED=1), rustc est émulé et
+# opt-level=3 + LTO rend la compilation extrêmement lente. Flags rapides
+# en émulation : le binaire non optimisé reste parfait pour la validation
+# d'équivalence (tests) ; la prod native garde l'optimisation maximale.
+_EMULATED = bool(os.environ.get("AEGIS_EMULATED"))
+_LEXER_FLAGS = (["-C", "opt-level=0"] if _EMULATED else
+                ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                 "-C", "panic=abort"])
 _LEXER_LOCK = threading.Lock()
 _LEXER_OPT_IN = bool(os.environ.get("AEGIS_RUST_LEX"))
 _LEXER_MIN_BYTES = 4096          # en dessous, le scanner Python est déjà rapide
