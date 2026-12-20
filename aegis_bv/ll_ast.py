@@ -790,10 +790,10 @@ def _ty_from_json(d):
     return Ty(kind)
 
 
-def _inst_from_json(d):
+def _inst_from_json(d, resolve):
     inst = Inst(d.get("op", "other"), d.get("dst"),
-                _ty_from_json(d.get("type")), d.get("flags") or [],
-                d.get("ops") or [], extra=_ty_from_json(d.get("extra")),
+                resolve(d.get("type")), d.get("flags") or [],
+                d.get("ops") or [], extra=resolve(d.get("extra")),
                 text=d.get("text", ""))
     inst.line_first = d.get("line_first")
     inst.line_last = d.get("line_last")
@@ -801,19 +801,31 @@ def _inst_from_json(d):
 
 
 def _module_from_json(d):
+    # 0.6.1 : les types sont internés dans `types` et référencés par index
+    # (réduction drastique de la taille du JSON et du coût d'hydratation).
+    # Fallback : dict de type inline (ancien format) toujours accepté.
+    types_table = [_ty_from_json(t) for t in d.get("types", [])]
+
+    def resolve(ref):
+        if ref is None:
+            return Ty("unknown")
+        if isinstance(ref, int):
+            return types_table[ref]
+        return _ty_from_json(ref)
+
     module = Module()
     for fd in d.get("functions", []):
         params = []
         for p in fd.get("params", []):
             pname, pty = p
-            params.append((pname, _ty_from_json(pty)))
-        func = Func(fd.get("name", ""), _ty_from_json(fd.get("ret_type")),
+            params.append((pname, resolve(pty)))
+        func = Func(fd.get("name", ""), resolve(fd.get("ret_type")),
                     params, noalias_params=frozenset(fd.get("noalias_params") or []))
         func.line_first = fd.get("line_first")
         func.line_last = fd.get("line_last")
         for bd in fd.get("blocks", []):
             block = Block(bd.get("label", "entry"))
-            block.insts = [_inst_from_json(id_) for id_ in bd.get("insts", [])]
+            block.insts = [_inst_from_json(id_, resolve) for id_ in bd.get("insts", [])]
             func.blocks.append(block)
         module.functions.append(func)
     module.declares = list(d.get("declares", []))

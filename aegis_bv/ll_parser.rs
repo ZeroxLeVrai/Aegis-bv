@@ -197,7 +197,7 @@ fn lex(text: &[u8]) -> Vec<Token> {
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Ty {
     Int(u64),
     Ptr,
@@ -239,6 +239,32 @@ impl Ty {
     }
 }
 
+/// Table d'interning des types (0.6.1) : chaque type unique n'est sérialisé
+/// qu'une seule fois dans `types`, les occurrences référencent son index.
+/// Réduit drastiquement la taille du JSON et le coût json.loads + hydratation
+/// côté Python sur les gros modules (types iN répétées des milliers de fois).
+#[derive(Default)]
+struct TypeInterner {
+    map: std::collections::HashMap<Ty, usize>,
+    list: Vec<Ty>,
+}
+
+impl TypeInterner {
+    fn intern(&mut self, ty: &Ty) -> usize {
+        if let Some(&i) = self.map.get(ty) {
+            return i;
+        }
+        let i = self.list.len();
+        self.map.insert(ty.clone(), i);
+        self.list.push(ty.clone());
+        i
+    }
+    fn table_json(&self) -> String {
+        let parts: Vec<String> = self.list.iter().map(|t| t.to_json()).collect();
+        parts.join(",")
+    }
+}
+
 fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -273,22 +299,23 @@ struct Inst {
 }
 
 impl Inst {
-    fn to_json(&self) -> String {
+    fn to_json(&self, ti: &mut TypeInterner) -> String {
         let dst = match &self.dst {
             Some(d) => json_str(d),
             None => "null".into(),
         };
         let flags: Vec<String> = self.flags.iter().map(|f| json_str(f)).collect();
         let ops: Vec<String> = self.ops.iter().map(|o| json_str(o)).collect();
+        let ty_idx = ti.intern(&self.ty);
         let extra = match &self.extra {
-            Some(t) => t.to_json(),
+            Some(t) => ti.intern(t).to_string(),
             None => "null".into(),
         };
         let lf = match self.line_first { Some(l) => l.to_string(), None => "null".into() };
         let ll = match self.line_last { Some(l) => l.to_string(), None => "null".into() };
         format!(
             "{{\"op\":{},\"dst\":{},\"type\":{},\"flags\":[{}],\"ops\":[{}],\"extra\":{},\"text\":{},\"line_first\":{},\"line_last\":{}}}",
-            json_str(&self.op), dst, self.ty.to_json(), flags.join(","), ops.join(","),
+            json_str(&self.op), dst, ty_idx, flags.join(","), ops.join(","),
             extra, json_str(&self.text), lf, ll
         )
     }
@@ -301,8 +328,8 @@ struct Block {
 }
 
 impl Block {
-    fn to_json(&self) -> String {
-        let insts: Vec<String> = self.insts.iter().map(|i| i.to_json()).collect();
+    fn to_json(&self, ti: &mut TypeInterner) -> String {
+        let insts: Vec<String> = self.insts.iter().map(|i| i.to_json(ti)).collect();
         format!("{{\"label\":{},\"insts\":[{}]}}", json_str(&self.label), insts.join(","))
     }
 }
@@ -319,18 +346,18 @@ struct Func {
 }
 
 impl Func {
-    fn to_json(&self) -> String {
+    fn to_json(&self, ti: &mut TypeInterner) -> String {
         let params: Vec<String> = self.params.iter().map(|(n, t)| {
             let nj = match n { Some(n) => json_str(n), None => "null".into() };
-            format!("[{},{}]", nj, t.to_json())
+            format!("[{},{}]", nj, ti.intern(t))
         }).collect();
-        let blocks: Vec<String> = self.blocks.iter().map(|b| b.to_json()).collect();
+        let blocks: Vec<String> = self.blocks.iter().map(|b| b.to_json(ti)).collect();
         let noalias: Vec<String> = self.noalias_params.iter().map(|n| json_str(n)).collect();
         let lf = match self.line_first { Some(l) => l.to_string(), None => "null".into() };
         let ll = match self.line_last { Some(l) => l.to_string(), None => "null".into() };
         format!(
             "{{\"name\":{},\"ret_type\":{},\"params\":[{}],\"blocks\":[{}],\"line_first\":{},\"line_last\":{},\"noalias_params\":[{}]}}",
-            json_str(&self.name), self.ret_type.to_json(), params.join(","),
+            json_str(&self.name), ti.intern(&self.ret_type), params.join(","),
             blocks.join(","), lf, ll, noalias.join(",")
         )
     }
@@ -344,9 +371,11 @@ struct Module {
 
 impl Module {
     fn to_json(&self) -> String {
-        let funcs: Vec<String> = self.functions.iter().map(|f| f.to_json()).collect();
+        let mut ti = TypeInterner::default();
+        let funcs: Vec<String> = self.functions.iter().map(|f| f.to_json(&mut ti)).collect();
         let decls: Vec<String> = self.declares.iter().map(|d| json_str(d)).collect();
-        format!("{{\"functions\":[{}],\"declares\":[{}]}}", funcs.join(","), decls.join(","))
+        format!("{{\"types\":[{}],\"functions\":[{}],\"declares\":[{}]}}",
+                ti.table_json(), funcs.join(","), decls.join(","))
     }
 }
 
