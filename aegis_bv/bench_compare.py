@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+from _version import __version__  # noqa: E402
 from ir import (base_tests, parse_spec_ir, prog_cost, prog_latency,  # noqa: E402
                 prog_on_tests, prog_to_lean)
 from pipeline import optimize  # noqa: E402
@@ -173,7 +174,7 @@ def bench_one(entry, runs, threads, use_lean, node_budget, smt_budget):
 
 def to_markdown(rows, meta, use_lean):
     lines = [
-        "# Aegis-bv 0.5.0 — benchmark reproductible",
+        f"# Aegis-bv {__version__} — benchmark reproductible",
         "",
         f"- CPU : `{meta['cpu']}` ({meta['cores']} cœurs, threads={meta['threads']})",
         f"- Python : `{meta['python']}` · rustc : `{meta['rustc']}`",
@@ -203,7 +204,7 @@ def to_markdown(rows, meta, use_lean):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Benchmark reproducible Aegis-bv 0.5.0")
+    ap = argparse.ArgumentParser(description=f"Benchmark reproducible Aegis-bv {__version__}")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--threads", type=int, default=None)
     ap.add_argument("--lean", action="store_true",
@@ -231,7 +232,7 @@ def main(argv=None):
 
     meta = metadata(args.threads)
     print("═" * 78)
-    print(f" Aegis-bv 0.5.0 BENCH — {len(panel)} noyaux × {args.runs} runs"
+    print(f" Aegis-bv {__version__} BENCH — {len(panel)} noyaux × {args.runs} runs"
           f"  (Lean : {'oui' if args.lean else 'defer'})")
     print("═" * 78)
     rows = []
