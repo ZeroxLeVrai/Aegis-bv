@@ -15,10 +15,40 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.0`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.1`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.1
+
+Builds on 0.6.0 by porting the two measured Python bottlenecks to Rust
+kernels (both opt-in, off by default, fail-soft fallback to the Python
+reference — the TCB and the Lean 4 judge are unchanged):
+
+- **`ll_parser.rs` — in-process LLVM IR parser (P0).** Fuses lexer +
+  recursive-descent parser into a single Rust binary; types are
+  interned in a single JSON `types` table (index references) and JSON
+  keys are shortened, cutting the payload. Measured on a 673 Ko fixture:
+  **×1.9 end-to-end** (−47 % time), **×5.7** for the raw kernel. Wired
+  into `ll_ast.py` behind `AEGIS_RUST_PARSE=1` (size threshold 4096
+  bytes, JSON→dataclass hydration with fallback).
+- **`egraph_extract.rs` — DAG-aware e-graph extraction (P1).** Faithful
+  port of the optimized Python algorithm (Dijkstra lower bounds +
+  memoized exact-cost solve), with a flat-vector kernel. Activation
+  threshold measured at 256 classes (`AEGIS_RUST_EXTRACT=1`): below it
+  Python is faster end-to-end (fixed ~5 ms subprocess); above it, on
+  large saturated e-graphs where Python blows up, Rust takes over.
+- **Hardening (P3).** Single version source `_version.py` (`0.6.1`);
+  playground POST body capped at 64 KiB (HTTP 413) and optimize
+  guarded by a semaphore (HTTP 429); Windows RAM detection via
+  `GlobalMemoryStatusEx`; new Rust kernels added to the PyPI wheel and
+  verified in the publish workflow.
+- **CI.** Under qemu-user (`AEGIS_EMULATED=1`, riscv64 job) Rust kernels
+  are **not compiled on the fly** (emulated rustc is too slow) —
+  fail-soft fallback to the Python reference; the `push` trigger is
+  restricted to `main` to eliminate the duplicate parallel push +
+  pull_request runs on a PR (qemu CPU contention).
 
 ## Aegis-bv 0.6.0
 
@@ -33,7 +63,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.0`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.1`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -247,7 +277,14 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.0 (current): Python→Rust workstream, measured first — `ll_lexer.rs`
+- 0.6.1 (current): Rust parser + e-graph extraction kernels (P0/P1) —
+  `ll_parser.rs` (×1.9 end-to-end on large .ll, opt-in
+  `AEGIS_RUST_PARSE=1`) and `egraph_extract.rs` (measured 256-class
+  threshold, opt-in `AEGIS_RUST_EXTRACT=1`); hardening (unique version
+  source, playground 413/429 guards, Windows RAM detection, PyPI wheel
+  kernels); CI: no on-the-fly Rust compilation under qemu, push trigger
+  restricted to main; [changelog](CHANGELOG.md);
+- 0.6.0: Python→Rust workstream, measured first — `ll_lexer.rs`
   kernel (first brick of the Rust LLVM IR parser; opt-in `AEGIS_RUST_LEX=1`,
   canary-checked, fail-soft fallback), dead-code audit (0 orphan module,
   vulture clean), [roadmap](docs/ROADMAP-0.6.0.md);

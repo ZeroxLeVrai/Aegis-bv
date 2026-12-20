@@ -103,14 +103,16 @@ class TestVersion051(unittest.TestCase):
             self.assertIn('version = "0.6.1"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.1", f.read())
+        # La doc doit référencer la version COURANTE (lue dynamiquement,
+        # pas en dur) — alignement automatique des versions (0.6.1).
         for md in ("README.md", "README.fr.md", "CONTRIBUTING.md",
                    "ARCHITECTURE.md"):
             with open(os.path.join(ROOT, md)) as f:
-                self.assertIn("0.6.0", f.read())
+                self.assertIn(aegis_bv.__version__, f.read())
         tpl = os.path.join(ROOT, ".github", "ISSUE_TEMPLATE",
                            "bug_report.md")
         with open(tpl) as f:
-            self.assertIn("0.6.0", f.read())
+            self.assertIn(aegis_bv.__version__, f.read())
 
 
 _INLINE_PUR = '''define i64 @helper(i64 %x) {

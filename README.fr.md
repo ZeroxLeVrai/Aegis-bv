@@ -15,10 +15,40 @@ un programme équivalent moins cher et **certifie** l'équivalence par
 vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 `#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.6.0`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.1`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
+
+## Aegis-bv 0.6.1 — kernels Rust parser + extraction, durcissement
+
+Appuie sur la 0.6.0 en portant les deux goulots Python mesurés vers des
+kernels Rust (tous **opt-in, défaut OFF**, fallback fail-soft vers la
+référence Python — la TCB et le juge Lean 4 sont inchangés) :
+
+- **`ll_parser.rs` — parser LLVM IR Rust in-process (P0).** Fusion du
+  lexer et du parseur récursif en un seul binaire Rust ; les types sont
+  internés dans une table JSON `types` unique (références par index) et
+  les clés JSON sont raccourcies, ce qui réduit le payload. Mesuré sur
+  fixture 673 Ko : **×1.9 bout-en-bout** (−47 % de temps), **×5.7** pour
+  le kernel pur. Branché dans `ll_ast.py` derrière `AEGIS_RUST_PARSE=1`
+  (seuil 4096 octets, hydratation JSON→dataclasses avec fallback).
+- **`egraph_extract.rs` — extraction e-graph DAG-aware en Rust (P1).**
+  Port fidèle de l'algorithme Python optimisé (bornes Dijkstra +
+  solve mémoïsé à coûts exacts), kernel à vecteurs plats. Seuil
+  d'activation mesuré à 256 classes (`AEGIS_RUST_EXTRACT=1`) : en dessous
+  Python est plus rapide bout-en-bout (subprocess fixe ~5 ms) ; au-dessus,
+  sur les gros e-graphs saturés où Python explose, Rust prend le relais.
+- **Durcissement (P3).** Source unique de version `_version.py` (`0.6.1`) ;
+  playground POST limité à 64 Ko (HTTP 413) et optimisation protégée par
+  un sémaphore (HTTP 429) ; détection RAM Windows via
+  `GlobalMemoryStatusEx` ; kernels Rust ajoutés au wheel PyPI et vérifiés
+  dans le workflow de publication.
+- **CI.** Sous qemu-user (`AEGIS_EMULATED=1`, job riscv64), les kernels
+  Rust ne sont **pas compilés** à la volée (rustc émulé trop lent) — repli
+  fail-soft sur la référence Python ; le trigger `push` du workflow est
+  restreint à `main` pour éliminer le doublon de runs push +
+  pull_request en parallèle sur une PR (contention CPU qemu).
 
 ## Aegis-bv 0.6.0 — Superoptimiseur vérifié Omega
 
@@ -183,7 +213,14 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.0 (actuelle) : chantier Python→Rust, mesuré d'abord — kernel
+- 0.6.1 (actuelle) : kernels Rust parser + extraction (P0/P1) —
+  `ll_parser.rs` (×1.9 bout-en-bout sur gros .ll, opt-in
+  `AEGIS_RUST_PARSE=1`) et `egraph_extract.rs` (seuil mesuré 256 classes,
+  opt-in `AEGIS_RUST_EXTRACT=1`) ; durcissement (source unique de version,
+  gardes playground 413/429, détection RAM Windows, kernels dans le wheel
+  PyPI) ; CI : pas de compilation Rust à la volée sous qemu, trigger push
+  restreint à main ; [changelog](CHANGELOG.md) ;
+- 0.6.0 : chantier Python→Rust, mesuré d'abord — kernel
   `ll_lexer.rs` (première brique du parser LLVM IR Rust ; opt-in
   `AEGIS_RUST_LEX=1`, canary d'équivalence, fallback fail-soft), audit
   code mort (0 module orphelin, vulture propre),

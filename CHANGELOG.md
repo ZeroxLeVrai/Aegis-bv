@@ -3,6 +3,41 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.1 — kernels Rust parser + extraction, durcissement
+
+- **`ll_parser.rs` — parser LLVM IR Rust in-process (chantier P0).** Fusion
+  du lexer et du parseur récursif en un seul binaire Rust : les types sont
+  internés dans une table JSON unique (références par index) et les clés
+  JSON sont raccourcies, ce qui réduit le payload d'échange. Gain mesuré
+  sur fixture 673 Ko : **×1.9 bout-en-bout** (−47 % de temps), **×5.7**
+  pour le kernel pur. Branchement dans `ll_ast.py` : `parse_module`
+  renamed `_parse_module_py` (référence), seuil 4096 octets, hydratation
+  JSON→dataclasses avec fallback, opt-in `AEGIS_RUST_PARSE=1` (défaut OFF).
+- **`egraph_extract.rs` — extraction e-graph DAG-aware en Rust (chantier
+  P1).** Port fidèle de l'algorithme Python optimisé (fermeture
+  descendante + Dijkstra sur dépendances AND pour la borne inférieure,
+  puis `solve()` mémoïsé anti-cycle avec coûts exacts récursifs), kernel
+  optimisé (e-nœuds numérotés globalement, compteurs en vecteurs plats,
+  enfants triés/dédupliqués au parsing). Seuil d'activation mesuré :
+  `_EXTRACT_MIN_CLASSES = 256` (le subprocess fixe ~5 ms rend Rust plus
+  lent en dessous ; au-dessus, sur gros e-graphs saturés où Python
+  explose, Rust prend l'avantage). Opt-in `AEGIS_RUST_EXTRACT=1`.
+- **Durcissement P3** : version unique `_version.py` (`0.6.1`) importée
+  partout (plus de versions en dur) ; playground `app.py` protégé contre
+  les corps POST > 64 Ko (HTTP 413) et les recherches concurrentes
+  (Semaphore, HTTP 429) ; détection RAM Windows via
+  `ctypes.GlobalMemoryStatusEx` dans `resources.py` ; nouveaux kernels
+  Rust ajoutés au wheel PyPI (`pyproject.toml` + vérification
+  `pypi-publish.yml`).
+- **CI** : sous qemu-user (`AEGIS_EMULATED=1`, job riscv64), les kernels
+  Rust ne sont **pas compilés** à la volée (rustc émulé trop lent) — repli
+  fail-soft sur les implémentations Python de référence ; le trigger
+  `push` du workflow est restreint à `main` pour éliminer le doublon de
+  runs push + pull_request en parallèle sur une PR (contention CPU qemu).
+- **Fail-closed inchangé** : aucun kernel n'est dans la TCB — le juge
+  reste Lean 4 `bv_decide` + `#print axioms`. Tous les portages sont
+  opt-in, défaut OFF, fallback Python silencieux.
+
 ## 0.6.0 — chantier Python→Rust : fondation et premier kernel
 
 - **Audit code mort** : 0 module orphelin sur 42 (les 6 findings vulture à
