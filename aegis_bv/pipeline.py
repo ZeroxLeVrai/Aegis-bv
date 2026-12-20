@@ -339,6 +339,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # anytime désactivé) avant UNKNOWN/TIMEOUT. On plafonne LES DEUX
     # budgets dans ce cas — les oracles Lean restent inchangés (jamais
     # affaiblis) ; on perd au pire une optimisation, jamais une preuve.
+    # 0.6.1 étendu : aussi les chains de bit-twiddling denses (1 mul
+    # dense + ≥3 xor/shift, ou ≥5 xor/shift sans mul) — ex. xorshift_mix
+    # (1 mul + 6 xor/shift) qui prenait 608 s sans être détecté.
     n_dense_mul = sum(
         1 for p in spec_prog if p[0] == "mul"
         and any(
@@ -348,15 +351,22 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             for r in (p[1], p[2]) if isinstance(r, int)
         )
     )
-    if width == 64 and n_dense_mul >= 2:
+    n_xor_shift = sum(
+        1 for p in spec_prog if p[0] in ("xor", "shl", "lshr", "ashr",
+                                         "rotl", "rotr")
+    )
+    dense_hard = (n_dense_mul >= 2
+                  or (n_dense_mul >= 1 and n_xor_shift >= 3)
+                  or n_xor_shift >= 5)
+    if width == 64 and dense_hard:
         if smt_time_budget > 15:
             smt_time_budget = 15
             stage_stats["smt_time_budget"] = 15
         if engine_timeout > 60:
             engine_timeout = 60
             stage_stats["engine_timeout"] = 60
-        log(f"plafond multi-mul dense : {n_dense_mul} mul → "
-            f"SMT 15s, Rust 60s (au lieu des profils)")
+        log(f"plafond spec dense : {n_dense_mul} mul dense, "
+            f"{n_xor_shift} xor/shift → SMT 15s, Rust 60s")
 
     def _tcb_gain_pct(cost, spec_cost):
         """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
