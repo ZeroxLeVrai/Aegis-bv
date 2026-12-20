@@ -687,6 +687,31 @@ class _Backend:
             return self._post_mask(pid, dd)
         if op in _SHIFT_OPS:
             return self._lower_shift(op, r1, amt, pid, dd, a)
+        if op in ("pext", "pdep"):
+            # 0.6.1 BMI2 : extraction/dépôt parallèle de bits. Sur x86
+            # avec BMI2, instruction native ; ailleurs, fail-closed.
+            b = self._s(r2)
+            if ai <= 1:
+                mn = "pext" if op == "pext" else "pdep"
+                self.emit("movreg", pid, (self.loc[r1][0],),
+                          "mov %s, %s" % (dd, a))
+                self.emit("shift", pid, (self.loc[r1][0], self.loc[r2][0]),
+                          "%s %s, %s, %s" % (mn, dd, a, b))
+                return self._post_mask(pid, dd)
+            self.codes.append("op_unsupported_by_arch")
+            return False
+        if op == "bzhi":
+            # 0.6.1 BMI2 : zero high bits à partir de l'index b.
+            # x86 : instruction bzhi native ; ailleurs : émulation
+            # (a & ((1 << idx) - 1)) via shift+and, ou fail-closed.
+            if ai <= 1:
+                self.emit("movreg", pid, (self.loc[r1][0],),
+                          "mov %s, %s" % (dd, a))
+                self.emit("logic", pid, (self.loc[r1][0], self.loc[r2][0]),
+                          "bzhi %s, %s, %s" % (dd, a, self._s(r2)))
+                return self._post_mask(pid, dd)
+            self.codes.append("op_unsupported_by_arch")
+            return False
         if op == "mul":
             b = self._s(r2)
             mn = "imul" if ai <= 1 else "mul"

@@ -5,6 +5,53 @@ Historique des versions. La version courante est documentée dans
 
 ## 0.6.1 — kernels Rust parser + extraction, durcissement
 
+### Roadmap 0.6.1 — généralisations frontend & synthèse sur code réel
+
+- **P0 — Compatibilité Clang/LLVM réel.**
+  - **Labels numériques anonymes** (`ll_ast.py`) : à `-O0` + mem2reg,
+    Clang 18+ génère des labels numériques (`4:`, `6:`, `8:`) pour les
+    if/else. Le parseur et `lift_diamonds` reconnaissent ces losanges
+    anonymes et les convertissent en `select` sans branchement.
+  - **Abaissement `llvm.cttz` / `llvm.ctlz`** (`ll_ast.py`) :
+    `@llvm.cttz.iN` / `@llvm.ctlz.iN` (`__builtin_ctzll` /
+    `__builtin_clzll`) sont traduits en IR pur via recherche
+    dichotomique + `select` (sans branchement), pour les largeurs
+    8/16/32/64. Essentiel pour la compression, les bitmaps et le
+    hachage. Les autres intrinsèques restent i64-only (fail-closed).
+  - **Kernels Rust ON par défaut** : `AEGIS_RUST_PARSE` et
+    `AEGIS_RUST_EXTRACT` sont activés par défaut (fallback fail-soft
+    vers Python si rustc absent ou échec). Désactiver avec
+    `AEGIS_RUST_PARSE=0` / `AEGIS_RUST_EXTRACT=0`. Divise par ~2 le
+    temps de parsing/extraction sur les gros `.ll`.
+- **P1 — Boucles dynamiques et certification de codecs.**
+  - **`--extract-loop-bodies`** (`spec_extract.py`) : au lieu de rejeter
+    toute fonction contenant une boucle à borne dynamique (back-edge),
+    les segments de calcul pur à l'intérieur sont extraits via l'AST
+    (`ast_scan_blocks`) et optimisés en conservant le contrôle de flux
+    de la boucle intact — la fonction n'est plus rejetée, ses segments
+    purs deviennent des candidates.
+  - **`--prove-inverse ENCODE DECODE`** (`cli.py`) : soumission de deux
+    fonctions LLVM IR mono-blocs SSA pures (unaire, largeurs
+    8/16/32/64) avec génération automatique du théorème Lean 4
+    `decode (encode x) = x` vérifié par `bv_decide`, garantissant
+    l'absence totale de perte de données (lossless) pour les codecs,
+    la sérialisation et le bit-packing. Composition DAG SSA générale
+    (ops arithmétiques/logiques/shifts) ; fail-closed : multi-bloc,
+    mémoire, appels ou formes non supportées → refus explicite.
+- **P2 — Synthèse arithmétique et vectorisation avancée.**
+  - **Instructions BMI2** (`ir.py`, `uarch_twin.py`) : `pext`, `pdep`,
+    `bzhi` ajoutées à l'IR scalaire avec sémantique d'évaluation de
+    référence, coûts matériel (pext/pdep coût 3, bzhi coût 1) et
+    lowering micro-architectural x86 (fail-closed sur autres arch).
+    Utiles pour le bit-packing et la manipulation de masques.
+  - **Coalescing mémoire non aligné** (`mem_vec.py`) : nouvelle forme
+    `(64, 2)` → `<2 x i64>` (128 bits SIMD) avec align 8 ; si le
+    pointeur de base porte l'attribut `noalias`, l'exigence
+    d'alignement est relâchée à `align 1` (P2.3).
+  - **const_mul récursif** : déjà en place via
+    `_union_const_mul_chain` dans `egraph.py` (union d'un e-node
+    `mul(base, c)` avec le sous-arbre add/sub/shl reconstruit).
+
 - **`ll_parser.rs` — parser LLVM IR Rust in-process (chantier P0).** Fusion
   du lexer et du parseur récursif en un seul binaire Rust : les types sont
   internés dans une table JSON unique (références par index) et les clés

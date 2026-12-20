@@ -333,6 +333,41 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if verbose:
             print(f"    {msg}")
 
+    # 0.6.1 — plafond « mur multi-mul 64 bits » : une spec contenant
+    # ≥ 2 multiplications par constantes impaires denses (non puissances
+    # de 2) fait bloquer Bitwuzla ET le moteur Rust 600 s (profils max /
+    # anytime désactivé) avant UNKNOWN/TIMEOUT. On plafonne LES DEUX
+    # budgets dans ce cas — les oracles Lean restent inchangés (jamais
+    # affaiblis) ; on perd au pire une optimisation, jamais une preuve.
+    # 0.6.1 étendu : aussi les chains de bit-twiddling denses (1 mul
+    # dense + ≥3 xor/shift, ou ≥5 xor/shift sans mul) — ex. xorshift_mix
+    # (1 mul + 6 xor/shift) qui prenait 608 s sans être détecté.
+    n_dense_mul = sum(
+        1 for p in spec_prog if p[0] == "mul"
+        and any(
+            (n_inputs <= r < n_inputs + len(consts))
+            and (consts[r - n_inputs] & 1) == 1
+            and (consts[r - n_inputs] & (consts[r - n_inputs] - 1)) != 0
+            for r in (p[1], p[2]) if isinstance(r, int)
+        )
+    )
+    n_xor_shift = sum(
+        1 for p in spec_prog if p[0] in ("xor", "shl", "lshr", "ashr",
+                                         "rotl", "rotr")
+    )
+    dense_hard = (n_dense_mul >= 2
+                  or (n_dense_mul >= 1 and n_xor_shift >= 3)
+                  or n_xor_shift >= 5)
+    if width == 64 and dense_hard:
+        if smt_time_budget > 15:
+            smt_time_budget = 15
+            stage_stats["smt_time_budget"] = 15
+        if engine_timeout > 60:
+            engine_timeout = 60
+            stage_stats["engine_timeout"] = 60
+        log(f"plafond spec dense : {n_dense_mul} mul dense, "
+            f"{n_xor_shift} xor/shift → SMT 15s, Rust 60s")
+
     def _tcb_gain_pct(cost, spec_cost):
         """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
         si la spec coûte 0 (jamais de division par zéro)."""
@@ -614,6 +649,21 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if lower_bound is not None:
         log(f"borne inférieure : coût ≥ {lower_bound} "
             f"(entrées pertinentes prouvées)")
+    # 0.6.1 — court-circuit « déjà optimal » : si la borne inférieure
+    # prouvée atteint ou dépasse le coût de la spec ET qu'aucun candidat
+    # à gain strict n'a été trouvé aux étages 0, aucune recherche
+    # Rust/SMT ne peut produire un gain → arrêt immédiat (no_strict_gain).
+    # Évite ~22 s par spec déjà optimale (ex. x+42 : coût 1 = borne 1).
+    # En mode --fast, on NE court-circuite PAS : fast tronque la recherche
+    # mais le forwarding des CEX à l'engine doit rester observable.
+    if (not fast and lower_bound is not None and lower_bound >= spec_cost
+            and best_known is None):
+        log(f"spec déjà optimale (coût {spec_cost} = borne {lower_bound}) "
+            f"— Rust/SMT sautés")
+        stage_stats["smt_no_strict_gain"] = True
+        stage_stats["rust_status"] = "SKIPPED_OPTIMAL"
+        stage_stats["smt_status"] = "SKIPPED_OPTIMAL"
+        return fail("no_strict_gain")
     rust_cap = max_cost if best_known is None else min(max_cost, best_known - 1)
     smt_cap = smt_instrs if best_known is None else min(smt_instrs, best_known - 1)
     # V21.1 chantier 2 : --fast — gain STRICT déjà obtenu à l'étage 0 :

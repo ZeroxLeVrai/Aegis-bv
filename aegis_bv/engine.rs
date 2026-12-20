@@ -1394,8 +1394,10 @@ fn main() {
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
     }
-    if !(1..=2).contains(&n_inputs) {
-        eprintln!("invalid --n-inputs (1 ou 2 attendu)");
+    // 0.6.1 : n_inputs porté de 2 à 4 (aligné sur le frontend LLVM) pour
+    // accepter les fonctions à 3-4 paramètres (ex. speck_round : x, y, k).
+    if !(1..=4).contains(&n_inputs) {
+        eprintln!("invalid --n-inputs (1 à 4 attendus)");
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
     }

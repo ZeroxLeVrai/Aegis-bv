@@ -54,6 +54,11 @@ SHIFTS = ("shl", "ashr", "lshr", "rotl", "rotr")
 # masquées équivalentes (and / xor+sub, prouvées depuis 0.4.1) — les ops
 # natives servent à l'e-graph (absorption) et au juge Lean multi-largeurs.
 CAST_OPS = ("zext", "sext", "trunc")
+# 0.6.1 — instructions BMI2 (x86 Haswell+) : extraction/dépôt parallèle
+# de bits (pext/pdep) et mise à zéro des bits hauts (bzhi). Utiles pour
+# le bit-packing, les masques et les tables d'indexation. L'index de
+# bzhi transite par le registre r2 (miroir des shifts).
+BMI2_OPS = ("pext", "pdep", "bzhi")
 ICMPS = ("icmpeq", "icmpult", "icmpslt")
 SELECT = "select"
 # 0.4.6 — vecteurs par voies 32 : extraction/insertion de voie (constante),
@@ -64,7 +69,7 @@ SIMD_OPS = ("vadd32", "vsub32", "vxor128", "vshl32", "vpshufb",
             "vxor256", "vxor512",
             "vextract32", "vinsert32", "vperm32",
             "vsaddsat32", "vssubsat32")
-SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + CAST_OPS + ICMPS + (SELECT,)
+SCALAR_OPS = BINOPS + UDIV_OPS + SHIFTS + CAST_OPS + BMI2_OPS + ICMPS + (SELECT,)
 OPS = SCALAR_OPS + SIMD_OPS
 # V24 : ops étendues (lut3/pmaddwd/vpmovmskb) — registre autonome ops_ext.
 from ops_ext import (EXT_OPS, EXT_ARITY, ext_eval, ext_lean,  # noqa: E402
@@ -98,8 +103,10 @@ OP_ORDER = ("xor", "add", "sub", "and", "or", "shl", "lshr", "ashr",
             "vsaddsat8", "vssubsat8", "vsaddsat16", "vssubsat16")
 # V25 : udiv/urem coût 20 (division = très chère matériellement), mulhu
 # coût 5 (une instruction une latence de mul, mais remplace un udiv entier).
+# 0.6.1 : pext/pdep coût 3 (latence BMI2 typique ~3 cycles), bzhi coût 1.
 OP_COST = {op: (5 if op in ("mul", "mulhu") else
-                (20 if op in ("udiv", "urem") else 1)) for op in OPS}
+                (20 if op in ("udiv", "urem") else
+                 (3 if op in ("pext", "pdep") else 1))) for op in OPS}
 OP_ARITY = {op: (3 if op == SELECT else 2) for op in OPS}
 OP_ARITY.update(EXT_ARITY)
 OP_ARITY.update({"vhadd32": 1, "vhxor32": 1, "vselect32": 3})
@@ -403,6 +410,36 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
         return a & b
     if op == "or":
         return a | b
+    if op in BMI2_OPS:
+        a &= m
+        b &= m
+        if op == "pext":
+            # Extrait les bits de a aux positions où mask (b) a des 1,
+            # packés vers la droite (bits de poids faible du résultat).
+            result = 0
+            j = 0
+            for i in range(width):
+                if (b >> i) & 1:
+                    result |= ((a >> i) & 1) << j
+                    j += 1
+            return result & m
+        if op == "pdep":
+            # Dépose les bits de a (de poids faible) aux positions où
+            # mask (b) a des 1.
+            result = 0
+            j = 0
+            for i in range(width):
+                if (b >> i) & 1:
+                    result |= ((a >> j) & 1) << i
+                    j += 1
+            return result & m
+        # bzhi : zero high bits starting at index b (bits b..width-1 → 0).
+        idx = b
+        if idx >= width:
+            return a
+        if idx <= 0:
+            return 0
+        return a & ((1 << idx) - 1)
     if op in SIMD_OPS:
         # V24 : largeurs vectorielles larges — fail-closed par (op, largeur).
         if not simd_width_ok(op, width):

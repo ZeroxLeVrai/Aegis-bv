@@ -22,8 +22,37 @@ No Mathlib, no `sorry`.
 
 ## Aegis-bv 0.6.1
 
+Roadmap 0.6.1 — frontend generalization & synthesis on real code:
+
+- **P0 — Real Clang/LLVM compatibility.** Numeric anonymous labels
+  (`4:`, `6:`, `8:`) from Clang 18+ `-O0` + mem2reg are recognized by
+  `lift_diamonds` and lifted to branchless `select`. `llvm.cttz` /
+  `llvm.ctlz` intrinsics are lowered to pure IR (binary search +
+  `select`, widths 8/16/32/64) — essential for compression, bitmaps
+  and hashing. Rust parser/extract kernels are **on by default**
+  (fail-soft fallback to Python; disable with `AEGIS_RUST_PARSE=0` /
+  `AEGIS_RUST_EXTRACT=0`), ~2× faster parsing/extraction on large `.ll`.
+- **P1 — Dynamic loops & codec certification.**
+  `--extract-loop-bodies` extracts and optimizes the pure computation
+  segments inside dynamic-bound loops (via AST) while preserving loop
+  control flow — loop functions are no longer rejected.
+  `--prove-inverse ENCODE DECODE` submits two single-block pure SSA
+  LLVM IR functions (unary, widths 8/16/32/64) and automatically
+  generates the theorem `decode (encode x) = x` verified by `bv_decide`
+  in Lean 4, guaranteeing lossless codecs, serialization and
+  bit-packing (general SSA DAG composition; fail-closed: multi-block,
+  memory, calls or unsupported forms are explicitly refused).
+- **P2 — Arithmetic synthesis & advanced vectorization.** BMI2
+  instructions (`pext`/`pdep`/`bzhi`) added to the scalar IR with
+  reference evaluation semantics, hardware costs, and x86
+  micro-architectural lowering (fail-closed elsewhere). Memory
+  coalescing: new `(64, 2)` → `<2 x i64>` shape (align 8), and
+  `align 1` allowed when the base pointer carries `noalias`.
+  Recursive `const_mul` propagation is in place via
+  `_union_const_mul_chain` in `egraph.py`.
+
 Builds on 0.6.0 by porting the two measured Python bottlenecks to Rust
-kernels (both opt-in, off by default, fail-soft fallback to the Python
+kernels (now **on by default**, fail-soft fallback to the Python
 reference — the TCB and the Lean 4 judge are unchanged):
 
 - **`ll_parser.rs` — in-process LLVM IR parser (P0).** Fuses lexer +

@@ -618,6 +618,179 @@ def _compile_c_mode(args):
             os.remove(tmp)
 
 
+def _run_prove_inverse(args):
+    """0.6.1 P1 — preuve d'inversibilité Lean 4.
+
+    Soumet deux fonctions LLVM IR (encode, decode) et génère
+    automatiquement le théorème `decode (encode x) = x` vérifié par
+    `bv_decide`, garantissant l'absence totale de perte de données
+    (lossless) pour les codecs de tokens, sérialisation, bit-packing.
+
+    Fail-closed : si les fonctions ne sont pas des transformations
+    pures SSA sur des entiers (pas de mémoire, pas d'appels), ou si
+    Lean 4 / bv_decide n'est pas disponible, le théorème n'est PAS
+    généré et la sortie est un refus explicite."""
+    enc_path, dec_path = args.prove_inverse
+    try:
+        with open(enc_path, "r", encoding="utf-8") as f:
+            enc_text = f.read()
+        with open(dec_path, "r", encoding="utf-8") as f:
+            dec_text = f.read()
+    except OSError as e:
+        print(f"erreur : impossible de lire les fichiers : {e}")
+        return 2
+    from ll_ast import parse_module
+    from lean_judge import LEAN_HEADER, run_lean
+    import tempfile
+    try:
+        enc_mod = parse_module(enc_text)
+        dec_mod = parse_module(dec_text)
+    except Exception as e:
+        print(f"erreur : parse LLVM IR échoué : {e}")
+        return 2
+    if not enc_mod.functions or not dec_mod.functions:
+        print("erreur : une des fonctions est vide ou non parsable")
+        return 2
+    enc_f = enc_mod.functions[0]
+    dec_f = dec_mod.functions[0]
+    # Vérifications fail-closed essentielles : même signature, une
+    # entrée, largeur supportée. La composition DAG est validée par
+    # _prove_inverse_lean (refus si forme non supportée).
+    enc_params = [t.kind for _n, t in enc_f.params]
+    dec_params = [t.kind for _n, t in dec_f.params]
+    if enc_params != dec_params or enc_f.ret_type.kind != dec_f.ret_type.kind:
+        print("erreur : encode et decode doivent avoir la même signature")
+        return 2
+    width = enc_f.ret_type.size or 64
+    if width not in (8, 16, 32, 64):
+        print(f"erreur : largeur {width} non supportée (8/16/32/64)")
+        return 2
+    if len(enc_f.params) != 1:
+        print(f"erreur : exactement 1 paramètre requis (trouvé "
+              f"{len(enc_f.params)}) — les codecs unaires (x → x) sont "
+              f"le périmètre 0.6.1")
+        return 2
+    code = _prove_inverse_lean(enc_f, dec_f, width)
+    if code is None:
+        print("erreur : impossible de composer encode/decode en "
+              "théorème Lean (multi-bloc, op non supportée, ou forme "
+              "non SSA — refus fail-closed)")
+        return 2
+    full = LEAN_HEADER + "\n" + code
+    d = os.path.join(tempfile.gettempdir(), "aegis_inverse")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "inverse_proof.lean")
+    st, info, _dt = run_lean(full, path, 8, keep=True, timeout=180)
+    if st == "OK":
+        print(f"✅ Preuve d'inversibilité Lean 4 : decode(encode(x)) = x "
+              f"PROUVÉ (bv_decide, {width} bits)")
+        print(f"   Fichier : {path}")
+        return 0
+    print(f"❌ Preuve NON établie (statut {st}) — voir {path}")
+    if info:
+        print(info[:500])
+    return 1
+
+
+def _prove_inverse_lean(enc_f, dec_f, width):
+    """Compose encode/decode en un théorème Lean 4 bit-à-bit.
+
+    Périmètre 0.6.1 : les deux fonctions doivent être mono-blocs SSA
+    purs (ops arithmétiques/logiques/shifts sur BitVec). Chaque fonction
+    est convertie en expression Lean, puis composée :
+    `decode (encode x) = x`. Retourne le code Lean ou None si les
+    formes ne sont pas supportées (fail-closed)."""
+    SYM = {"add": "+", "sub": "-", "mul": "*", "and": "&&&",
+           "or": "|||", "xor": "^^^"}
+    SHIFT = {"shl": "<<<", "lshr": ">>>", "ashr": ">>>"}
+
+    def func_to_lean(f, input_expr, prefix):
+        """Convertit une fonction mono-bloc SSA en (lignes Lean, expr).
+
+        input_expr : expression Lean de l'unique paramètre.
+        Retourne (lignes, expression_de_retour) ou (None, None)."""
+        # Blocs non vides (le parseur ouvre un bloc `entry` fantôme)
+        blocks = [b for b in f.blocks if b.insts]
+        if len(blocks) != 1 or len(f.params) != 1:
+            return None, None
+        b = blocks[0]
+        env = {f.params[0][0]: input_expr}  # nom SSA → expr Lean
+        lines = []
+        counter = [0]
+
+        def fresh():
+            counter[0] += 1
+            return f"{prefix}{counter[0]}"
+
+        def operand_expr(tok):
+            tok = tok.strip()
+            # Retirer un éventuel préfixe de type (ex. "i64 %r")
+            m = re.match(r"^i\d+\s+(.*)$", tok)
+            if m:
+                tok = m.group(1).strip()
+            if tok.startswith("%"):
+                name = tok[1:]
+                if name in env:
+                    return env[name]
+                return None
+            try:
+                return f"({int(tok)} : BitVec {width})"
+            except ValueError:
+                return None
+
+        for inst in b.insts:
+            if inst.op == "ret":
+                ops = inst.ops if isinstance(inst.ops, list) else [inst.ops]
+                if not ops:
+                    return None, None
+                ret_expr = operand_expr(ops[0])
+                if ret_expr is None:
+                    return None, None
+                return lines, ret_expr
+            if inst.op not in SYM and inst.op not in SHIFT:
+                return None, None  # op non supportée (fail-closed)
+            if inst.dst is None:
+                return None, None
+            ops = inst.ops if isinstance(inst.ops, list) else [inst.ops]
+            if len(ops) < 2:
+                return None, None
+            a = operand_expr(ops[0])
+            bop = operand_expr(ops[1])
+            if a is None or bop is None:
+                return None, None
+            tmp = fresh()
+            if inst.op in SYM:
+                lines.append(f"let {tmp} : BitVec {width} := "
+                             f"({a} {SYM[inst.op]} {bop})")
+            else:  # shift : le 2e opérande doit être une constante
+                if ops[1].strip().startswith("%"):
+                    return None, None
+                m_amt = re.match(r"^(?:i\d+\s+)?(-?\d+)$", ops[1].strip())
+                if not m_amt:
+                    return None, None
+                amt = int(m_amt.group(1))
+                lines.append(f"let {tmp} : BitVec {width} := "
+                             f"({a} {SHIFT[inst.op]} ({amt} : Nat))")
+            env[inst.dst] = tmp
+        return None, None  # pas de ret trouvé
+
+    enc_lines, enc_expr = func_to_lean(enc_f, "x", "e")
+    if enc_lines is None:
+        return None
+    dec_lines, dec_expr = func_to_lean(dec_f, enc_expr, "d")
+    if dec_lines is None:
+        return None
+    all_lines = enc_lines + dec_lines
+    body = "\n".join("  " + ln for ln in all_lines)
+    return f"""theorem inverse_lossless (x : BitVec {width}) :
+    {dec_expr} = x := by
+{body}
+  bv_decide
+
+#print axioms inverse_lossless
+"""
+
+
 def main(argv=None):
     try:
         from aegis_bv import __version__ as _ver
@@ -692,6 +865,19 @@ def main(argv=None):
                          "alignement prouvé, noyau certifié Lean 4 ; "
                          "fail-closed : refus si le moindre critère "
                          "d'aliasing/alignement n'est pas prouvable)")
+    ap.add_argument("--extract-loop-bodies", action="store_true",
+                    help="0.6.1 P1 : au lieu de rejeter toute fonction "
+                         "contenant une boucle à borne dynamique "
+                         "(back-edge), isoler et optimiser in-place "
+                         "uniquement le segment de calcul pur à "
+                         "l'intérieur d'une itération, en conservant "
+                         "le contrôle de flux de la boucle intact")
+    ap.add_argument("--prove-inverse", nargs=2, default=None,
+                    metavar=("ENCODE", "DECODE"),
+                    help="0.6.1 P1 : soumettre deux fonctions LLVM IR "
+                         "(encode, decode) et générer automatiquement "
+                         "le théorème decode(encode(x)) = x vérifié "
+                         "par bv_decide dans Lean 4 (garantit lossless)")
     ap.add_argument("--mca-cpu", default=None, metavar="CPU",
                     help="V24 : classement des candidats par coût matériel "
                          "réel via llvm-mca -mcpu=CPU (ex. x86-64, native ; "
@@ -951,6 +1137,8 @@ def main(argv=None):
             not args.scan_file or not args.scan_file.lower().endswith(".ll")):
         print(tr("cli.rewrite_requires_scan"))
         return 2
+    if args.prove_inverse:
+        return _run_prove_inverse(args)
     if not (args.expr or args.spec or args.wat or args.ll or args.scan_file
             or getattr(args, "llvm_pass", None)):
         ap.error(tr("cli.source_required"))

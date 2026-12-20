@@ -139,7 +139,10 @@ _PARSER_BIN = os.path.join(_PARSER_BUILD_DIR, "aegis_parser")
 _PARSER_STAMP = os.path.join(_PARSER_BUILD_DIR, "parser.stamp")
 _PARSER_FLAGS = _LEXER_FLAGS
 _PARSER_LOCK = threading.Lock()
-_PARSER_OPT_IN = bool(os.environ.get("AEGIS_RUST_PARSE"))
+# 0.6.1 : kernel Rust ON par défaut (fallback fail-soft vers Python).
+# Désactiver avec AEGIS_RUST_PARSE=0.
+_PARSER_OPT_IN = os.environ.get("AEGIS_RUST_PARSE", "1").lower() not in (
+    "0", "false", "off", "no", "")
 _PARSER_MIN_BYTES = 4096         # en dessous, le coût de subprocess dépasse le gain
 _PARSER_CANARY = ('define i64 @f(i64 noundef %x) {\n'
                   'entry:\n  %a = add i64 %x, 1\n  %b = mul i64 %a, 2\n'
@@ -1644,8 +1647,8 @@ def count_cfg_opportunities(text):
 # refusée en aval — jamais convertie en silence.
 
 _INTRINSIC_CALL_RE = re.compile(
-    r"^(\s*)(%[\w.$]+)\s*=\s*call\s+i64\s+"
-    r"@llvm\.(fshl|fshr|bswap|bitreverse|umin|umax|smin|smax)\.i64"
+    r"^(\s*)(%[\w.$]+)\s*=\s*call\s+i(\d+)\s+"
+    r"@llvm\.(fshl|fshr|bswap|bitreverse|umin|umax|smin|smax|cttz|ctlz)\.i\3"
     r"\s*\((.*)\)\s*$")
 
 # (masque, shift) des étapes classiques ; bswap = dernières étapes.
@@ -1672,20 +1675,80 @@ def _ll_split_args(s):
     return args
 
 
-def _ll_arg(arg):
-    m = re.match(r"^i64\s+(?:(%[\w.$]+)|(-?\d+))$", arg.strip())
+def _ll_arg(arg, width=64):
+    m = re.match(rf"^i{width}\s+(?:(%[\w.$]+)|(-?\d+))$", arg.strip())
     if not m:
         return None
     return (m.group(1)[1:] if m.group(1) else None,
             int(m.group(2)) if m.group(2) else None)
 
 
-def _lower_one_intrinsic(name, args, dst, fresh):
+def _ll_i1_arg(arg):
+    m = re.match(r"^i1\s+(true|false)$", arg.strip())
+    return m.group(1) == "true" if m else None
+
+
+def _lower_ctz_ctlz(name, width, args, dst, fresh):
+    """Abaisse @llvm.cttz.iN / @llvm.ctlz.iN en IR pur (recherche
+    dichotomique avec select, sans branchement). Pour x == 0 le résultat
+    est N (conforme à is_zero_undef=false ; raffinement valide pour true).
+
+    cttz : masque les k bits de poids FAIBLE, décale à DROITE (lshr).
+    ctlz : masque les k bits de poids FORT, décale à GAUCHE (shl).
+    Étapes k = N/2, N/4, ..., 1. Coût : 7 instructions par étape."""
+    if width not in (8, 16, 32, 64) or len(args) != 2:
+        return None
+    val = _ll_arg(args[0], width)
+    if val is None:
+        return None
+    _ll_i1_arg(args[1])  # flag is_zero_undef : ignoré (N pour x=0 valide dans
+    # les deux modes — raffinement de l'indéfini)
+    src = f"%{val[0]}" if val[0] is not None else str(val[1] & ((1 << width) - 1))
+    m = (1 << width) - 1
+    iszero = fresh(dst)
+    lines = [f"%{iszero} = icmp eq i{width} {src}, 0"]
+    cur = src
+    count_reg = None
+    k = width // 2
+    shift_op = "lshr" if name == "cttz" else "shl"
+    while k >= 1:
+        if name == "cttz":
+            mask = (1 << k) - 1
+        else:
+            mask = ((1 << k) - 1) << (width - k)
+        mk = fresh(dst)
+        zk = fresh(dst)
+        sk = fresh(dst)
+        ck = fresh(dst)
+        ak = fresh(dst)
+        lines.append(f"%{mk} = and i{width} {cur}, {mask}")
+        lines.append(f"%{zk} = icmp eq i{width} %{mk}, 0")
+        lines.append(f"%{sk} = {shift_op} i{width} {cur}, {k}")
+        lines.append(f"%{ck} = select i1 %{zk}, i{width} %{sk}, i{width} {cur}")
+        lines.append(f"%{ak} = select i1 %{zk}, i{width} {k}, i{width} 0")
+        if count_reg is None:
+            count_reg = ak
+        else:
+            nk = fresh(dst)
+            lines.append(f"%{nk} = add i{width} %{count_reg}, %{ak}")
+            count_reg = nk
+        cur = f"%{ck}"
+        k //= 2
+    lines.append(f"%{dst} = select i1 %{iszero}, i{width} {width}, "
+                 f"i{width} %{count_reg}")
+    return lines
+
+
+def _lower_one_intrinsic(name, args, dst, fresh, width=64):
     """Lignes LLVM pures remplaçant l'appel — None si non supporté."""
+    if name in ("cttz", "ctlz"):
+        return _lower_ctz_ctlz(name, width, args, dst, fresh)
+    if width != 64:
+        return None  # les autres intrinsèques ne sont supportés qu'en i64
     if name in ("fshl", "fshr"):
         if len(args) != 3:
             return None
-        a, b, c = (_ll_arg(x) for x in args)
+        a, b, c = (_ll_arg(x, width) for x in args)
         if a is None or b is None or c is None or a != b:
             return None
         if c[1] is None:
@@ -1704,7 +1767,7 @@ def _lower_one_intrinsic(name, args, dst, fresh):
     if name in ("bswap", "bitreverse"):
         if len(args) != 1:
             return None
-        a = _ll_arg(args[0])
+        a = _ll_arg(args[0], width)
         if a is None:
             return None
         src = f"%{a[0]}" if a[0] is not None else str(a[1])
@@ -1728,7 +1791,7 @@ def _lower_one_intrinsic(name, args, dst, fresh):
     if name in ("umin", "umax", "smin", "smax"):
         if len(args) != 2:
             return None
-        a, b = (_ll_arg(x) for x in args)
+        a, b = (_ll_arg(x, width) for x in args)
         if a is None or b is None:
             return None
 
@@ -1769,11 +1832,12 @@ def lower_llvm_intrinsics(text):
         if not m:
             out.append(line)
             continue
-        indent, dst, name, args_s = m.groups()
+        indent, dst, width_s, name, args_s = m.groups()
         args = _ll_split_args(args_s)
         repl = None
         try:
-            repl = _lower_one_intrinsic(name, args, dst[1:], fresh)
+            repl = _lower_one_intrinsic(name, args, dst[1:], fresh,
+                                        width=int(width_s))
         except Exception:
             repl = None
         if repl is None:
@@ -1787,17 +1851,18 @@ def lower_llvm_intrinsics(text):
 
 
 def count_lowerable_intrinsics(text):
-    """Nombre d'appels d'intrinsèques i64 abaissables — observabilité."""
+    """Nombre d'appels d'intrinsèques abaissables — observabilité."""
     n = 0
     for line in text.split("\n"):
         code = line.split(";")[0].rstrip()
         m = _INTRINSIC_CALL_RE.match(code)
         if not m:
             continue
-        _indent, dst, name, args_s = m.groups()
+        _indent, dst, width_s, name, args_s = m.groups()
         try:
             if _lower_one_intrinsic(name, _ll_split_args(args_s), dst[1:],
-                                    lambda _b: "_probe_") is not None:
+                                    lambda _b: "_probe_",
+                                    width=int(width_s)) is not None:
                 n += 1
         except Exception:
             continue

@@ -95,13 +95,23 @@ def classify_function(body):
     return None
 
 
-def extract_text(text, rel):
+def extract_text(text, rel, extract_loop_bodies=False):
     """Classification par fonction d'un texte LLVM. Retourne la liste de
-    dicts : name, line, reason (None = candidate), blocks, skips."""
+    dicts : name, line, reason (None = candidate), blocks, skips.
+
+    0.6.1 P1 — extract_loop_bodies : quand True, une fonction rejetée
+    pour « boucle » (back-edge à borne dynamique) n'est PAS rejetée :
+    on en extrait les segments purs à l'intérieur via l'AST
+    (ast_scan_blocks), en conservant le contrôle de flux intact —
+    seuls les segments de calcul pur sont optimisés."""
     from frontend import _ll_func_bodies, scan_ll_blocks
     out = []
+    loop_functions = set()
     for fname, _params, body, ob in _ll_func_bodies(text):
         reason = classify_function(body)
+        if reason == "boucle" and extract_loop_bodies:
+            reason = None  # ne plus rejeter : extraction des corps de boucle
+            loop_functions.add(fname)
         out.append({"name": fname, "file": rel,
                     "line": _line_of(text, ob), "reason": reason,
                     "blocks": [], "skips": []})
@@ -113,6 +123,27 @@ def extract_text(text, rel):
             e["blocks"].append({"index": b.get("index"),
                                 "prog": b["prog"], "consts": b["consts"],
                                 "n_inputs": b["n_inputs"]})
+    # 0.6.1 P1 : extraction des segments purs des fonctions à boucles
+    if loop_functions:
+        from ll_ast import ast_scan_blocks
+        try:
+            ast_blocks = ast_scan_blocks(text)
+        except Exception:
+            ast_blocks = []
+        seen = {(b["func"], b.get("index")) for f in out
+                for b in f["blocks"]}
+        for b in ast_blocks:
+            if b["func"] not in loop_functions:
+                continue
+            key = (b["func"], b.get("index"))
+            if key in seen:
+                continue
+            seen.add(key)
+            e = by_name.get(b["func"])
+            if e is not None:
+                e["blocks"].append({"index": b.get("index"),
+                                    "prog": b["prog"], "consts": b["consts"],
+                                    "n_inputs": b["n_inputs"]})
     for s in skipped:
         e = by_name.get(s.get("func"))
         if e is not None:
@@ -135,6 +166,7 @@ def run_prove(entry_blocks, name, plan, use_cache=False):
                            name=f"{nm}_{b['index']}",
                            smt_time_budget=plan["smt_budget"],
                            node_budget=plan["node_budget"],
+                           engine_timeout=plan.get("engine_timeout", 600),
                            engine_threads=plan["threads"],
                            use_cache=use_cache, verbose=False, lean="inline",
                            width=64)
@@ -275,15 +307,48 @@ def _prove_entry(entry, plan, use_cache):
 
 
 def _run_proofs(queue, plan, jobs, use_cache):
-    """Prouve la file d'attente, séquentiel ou N processus. L'ordre
-    d'entrée est préservé (ex.map) — le rapport reste déterministe."""
+    """Prouve la file d'attente, séquentiel ou N processus. 0.6.1 :
+    feedback en temps réel (⏳/✅ par entrée) pour que la CI n'affiche
+    plus un long silence pendant les preuves longues — l'ordre des
+    résultats reste préservé (rapport déterministe)."""
+    import sys as _sys
+    import time as _time
+    t0 = _time.time()
+    total = len(queue)
     if jobs > 1 and len(queue) > 1:
-        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        results = [None] * total
         with ProcessPoolExecutor(max_workers=jobs) as ex:
-            return list(ex.map(_prove_entry, queue,
-                               [plan] * len(queue),
-                               [use_cache] * len(queue)))
-    return [_prove_entry(e, plan, use_cache) for e in queue]
+            futs = {}
+            for i, e in enumerate(queue):
+                print(f"  ⏳ [{i + 1}/{total}] preuve : {e['name']} "
+                      f"({len(e['blocks'])} bloc(s))", file=_sys.stderr,
+                      flush=True)
+                futs[ex.submit(_prove_entry, e, plan, use_cache)] = (i, e)
+            done = 0
+            for fut in as_completed(futs):
+                i, e = futs[fut]
+                done += 1
+                try:
+                    results[i] = fut.result()
+                    dt = _time.time() - t0
+                    print(f"  ✅ [{done}/{total}] {e['name']} terminé "
+                          f"({dt:.1f}s écoulées)", file=_sys.stderr,
+                          flush=True)
+                except Exception as exc:
+                    results[i] = {"error": str(exc)}
+                    print(f"  ❌ [{done}/{total}] {e['name']} : {exc}",
+                          file=_sys.stderr, flush=True)
+        return results
+    results = []
+    for i, e in enumerate(queue):
+        print(f"  ⏳ [{i + 1}/{total}] preuve : {e['name']} "
+              f"({len(e['blocks'])} bloc(s))", file=_sys.stderr, flush=True)
+        results.append(_prove_entry(e, plan, use_cache))
+        dt = _time.time() - t0
+        print(f"  ✅ [{i + 1}/{total}] {e['name']} terminé ({dt:.1f}s)",
+              file=_sys.stderr, flush=True)
+    return results
 
 
 def dedup_key(block):
@@ -438,6 +503,11 @@ def main(argv=None):
                     choices=("csv", "sarif"),
                     help="formats additionnels : csv (table plate) et/ou "
                          "sarif (2.1.0, rejets explicites en results)")
+    ap.add_argument("--extract-loop-bodies", action="store_true",
+                    help="0.6.1 P1 : au lieu de rejeter les fonctions "
+                         "avec boucles (back-edge), extraire les segments "
+                         "purs à l'intérieur via l'AST et les optimiser "
+                         "en conservant le contrôle de flux intact")
     args = ap.parse_args(argv)
     if args.jobs == "auto":
         jobs = max(1, min(os.cpu_count() or 1, 8))
@@ -479,7 +549,8 @@ def main(argv=None):
                               else os.path.dirname(src))
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        for entry in extract_text(text, rel):
+        for entry in extract_text(text, rel,
+                                  extract_loop_bodies=args.extract_loop_bodies):
             if wanted and entry["name"] not in wanted:
                 continue
             if args.prove and entry["blocks"] and entry["reason"] is None \
