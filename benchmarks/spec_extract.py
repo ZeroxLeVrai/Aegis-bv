@@ -166,6 +166,7 @@ def run_prove(entry_blocks, name, plan, use_cache=False):
                            name=f"{nm}_{b['index']}",
                            smt_time_budget=plan["smt_budget"],
                            node_budget=plan["node_budget"],
+                           engine_timeout=plan.get("engine_timeout", 600),
                            engine_threads=plan["threads"],
                            use_cache=use_cache, verbose=False, lean="inline",
                            width=64)

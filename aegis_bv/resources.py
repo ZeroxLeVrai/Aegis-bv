@@ -36,14 +36,19 @@ PROFILES = ("eco", "balanced", "max", "extreme")
 DEFAULT_PROFILE = "balanced"
 
 _PROFILE_BASE = {
+    # 0.6.1 — engine_timeout ajouté : garde dure de la recherche Rust.
+    # 600 s par défaut était le pire cas CI (rust=TIMEOUT à 616 s) ;
+    # les profils bornent maintenant ce timeout de façon proportionnée.
     "eco": {"ram_frac": 0.25, "ram_cap": 256, "node_budget": 10_000_000,
-            "smt_budget": 15, "threads_cap": 2},
+            "smt_budget": 15, "threads_cap": 2, "engine_timeout": 30},
     "balanced": {"ram_frac": 0.35, "ram_cap": 512, "node_budget": 60_000_000,
-                 "smt_budget": 15, "threads_cap": None},
+                 "smt_budget": 15, "threads_cap": None,
+                 "engine_timeout": 60},
     "max": {"ram_frac": 0.60, "ram_cap": 4096, "node_budget": 500_000_000,
-            "smt_budget": 600, "threads_cap": None},
+            "smt_budget": 600, "threads_cap": None, "engine_timeout": 300},
     "extreme": {"ram_frac": 0.75, "ram_cap": 16384, "node_budget": 2_000_000_000,
-                "smt_budget": 1200, "threads_cap": None},
+                "smt_budget": 1200, "threads_cap": None,
+                "engine_timeout": 1200},
 }
 
 _SEEN_BITS_MIN = 10
@@ -161,6 +166,7 @@ def resolve_resource_plan(profile=DEFAULT_PROFILE, max_ram_mb=None, threads=None
         nb = node_budget_base
 
     sb = smt_budget if smt_budget is not None else base["smt_budget"]
+    et = base.get("engine_timeout", 600)
 
     env = {}
     if profile == "extreme":
@@ -170,6 +176,7 @@ def resolve_resource_plan(profile=DEFAULT_PROFILE, max_ram_mb=None, threads=None
     return {"profile": profile, "cpus": cpus, "avail_mb": avail_mb,
             "total_mb": total_mb, "threads": n_threads,
             "ram_cap_mb": ram_cap_mb, "node_budget": nb, "smt_budget": sb,
+            "engine_timeout": et,
             "seen_bits": seen_bits_for_ram(ram_cap_mb), "env": env}
 
 
