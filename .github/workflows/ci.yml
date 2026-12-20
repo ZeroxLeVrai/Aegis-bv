@@ -2,7 +2,13 @@ name: Aegis-bv CI
 
 on:
   push:
-    branches: ["**"]
+    # CI en push uniquement sur main : une PR n'a ainsi qu'UN SEUL run
+    # (pull_request). Auparavant `branches: ["**"]` lançait DEUX runs en
+    # parallèle (push + pull_request) sur le même commit, car le groupe de
+    # concurrence `aegis-ci-${{ github.ref }}` différait entre les deux
+    # événements — d'où contention CPU sur les runners qemu-riscv64 et
+    # riscv64-core qui traînait (28+ min au lieu de ~18 min).
+    branches: ["main"]
     paths:
       - "aegis_bv/**"
       - "benchmarks/**"
