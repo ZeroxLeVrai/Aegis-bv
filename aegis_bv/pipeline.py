@@ -333,11 +333,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if verbose:
             print(f"    {msg}")
 
-    # 0.6.1 — plafond SMT « mur multi-mul 64 bits » : une spec contenant
+    # 0.6.1 — plafond « mur multi-mul 64 bits » : une spec contenant
     # ≥ 2 multiplications par constantes impaires denses (non puissances
-    # de 2) fait bloquer Bitwuzla 600 s (profil max) avant UNKNOWN.
-    # On plafonne le budget SMT à 15 s dans ce cas — la recherche Rust
-    # et les oracles Lean restent inchangés (jamais affaiblis).
+    # de 2) fait bloquer Bitwuzla ET le moteur Rust 600 s (profils max /
+    # anytime désactivé) avant UNKNOWN/TIMEOUT. On plafonne LES DEUX
+    # budgets dans ce cas — les oracles Lean restent inchangés (jamais
+    # affaiblis) ; on perd au pire une optimisation, jamais une preuve.
     n_dense_mul = sum(
         1 for p in spec_prog if p[0] == "mul"
         and any(
@@ -347,11 +348,15 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             for r in (p[1], p[2]) if isinstance(r, int)
         )
     )
-    if width == 64 and n_dense_mul >= 2 and smt_time_budget > 15:
-        smt_time_budget = 15
-        stage_stats["smt_time_budget"] = 15
-        log(f"plafond SMT multi-mul dense : {n_dense_mul} mul → "
-            f"budget 15s (au lieu du profil)")
+    if width == 64 and n_dense_mul >= 2:
+        if smt_time_budget > 15:
+            smt_time_budget = 15
+            stage_stats["smt_time_budget"] = 15
+        if engine_timeout > 60:
+            engine_timeout = 60
+            stage_stats["engine_timeout"] = 60
+        log(f"plafond multi-mul dense : {n_dense_mul} mul → "
+            f"SMT 15s, Rust 60s (au lieu des profils)")
 
     def _tcb_gain_pct(cost, spec_cost):
         """Gain relatif pour la ligne [TCB] (reporting comparatif) — 'n/a'
