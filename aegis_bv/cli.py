@@ -653,25 +653,9 @@ def _run_prove_inverse(args):
         return 2
     enc_f = enc_mod.functions[0]
     dec_f = dec_mod.functions[0]
-    # Vérifications fail-closed : fonctions pures mono-bloc SSA
-    for f, label in ((enc_f, "encode"), (dec_f, "decode")):
-        if len(f.blocks) != 1:
-            print(f"erreur : {label} doit être mono-bloc SSA pur "
-                  f"(trouvé {len(f.blocks)} blocs)")
-            return 2
-        for b in f.blocks:
-            for inst in b.insts:
-                if inst.op not in ("add", "sub", "mul", "shl", "lshr",
-                                   "ashr", "and", "or", "xor", "icmp",
-                                   "select", "zext", "sext", "trunc",
-                                   "freeze", "ret"):
-                    print(f"erreur : {label} contient une instruction "
-                          f"non pure ({inst.op}) — refus fail-closed")
-                    return 2
-    # Construction du théorème Lean 4 : pour toute entrée x,
-    # decode(encode(x)) = x. On compose les deux programmes SSA.
-    # Les deux fonctions doivent avoir la même signature (mêmes
-    # nombre/types de paramètres et type de retour).
+    # Vérifications fail-closed essentielles : même signature, une
+    # entrée, largeur supportée. La composition DAG est validée par
+    # _prove_inverse_lean (refus si forme non supportée).
     enc_params = [t.kind for _n, t in enc_f.params]
     dec_params = [t.kind for _n, t in dec_f.params]
     if enc_params != dec_params or enc_f.ret_type.kind != dec_f.ret_type.kind:
@@ -681,20 +665,16 @@ def _run_prove_inverse(args):
     if width not in (8, 16, 32, 64):
         print(f"erreur : largeur {width} non supportée (8/16/32/64)")
         return 2
-    n_params = len(enc_f.params)
-    if n_params != 1:
-        print(f"erreur : exactement 1 paramètre requis (trouvé {n_params}) "
-              f"— les codecs unaires (x → x) sont le périmètre 0.6.1")
+    if len(enc_f.params) != 1:
+        print(f"erreur : exactement 1 paramètre requis (trouvé "
+              f"{len(enc_f.params)}) — les codecs unaires (x → x) sont "
+              f"le périmètre 0.6.1")
         return 2
-    # Génération du théorème Lean : on exprime encode et decode comme
-    # des fonctions BitVec et on prouve decode(encode(x)) = x.
-    # Pour rester dans le périmètre fail-closed, on requiert que les
-    # deux fonctions soient des séquences linéaires d'ops binaires
-    # sur un seul registre (chaîne SSA simple).
     code = _prove_inverse_lean(enc_f, dec_f, width)
     if code is None:
         print("erreur : impossible de composer encode/decode en "
-              "théorème Lean (formes non linéaires ou non supportées)")
+              "théorème Lean (multi-bloc, op non supportée, ou forme "
+              "non SSA — refus fail-closed)")
         return 2
     full = LEAN_HEADER + "\n" + code
     d = os.path.join(tempfile.gettempdir(), "aegis_inverse")
@@ -715,99 +695,89 @@ def _run_prove_inverse(args):
 def _prove_inverse_lean(enc_f, dec_f, width):
     """Compose encode/decode en un théorème Lean 4 bit-à-bit.
 
-    Périmètre 0.6.1 : les deux fonctions doivent être des chaînes
-    linéaires SSA pures sur un seul registre (chaque instruction
-    consomme le résultat de la précédente). Retourne le code Lean
-    ou None si les formes ne sont pas supportées (fail-closed)."""
-    def extract_chain(f):
-        """Extrait la chaîne d'ops SSA linéaire d'un bloc mono-bloc."""
-        if len(f.blocks) != 1:
-            return None
-        b = f.blocks[0]
-        insts = [i for i in b.insts if i.op != "ret"]
-        if not insts:
-            return None
-        param_name = f.params[0][0] if f.params else None
-        if param_name is None:
-            return None
-        chain = []
-        current = param_name
-        name_to_expr = {param_name: "x"}
-        for inst in insts:
-            if inst.dst is None:
-                return None
-            ops = inst.ops if isinstance(inst.ops, list) else [inst.ops]
-            if len(ops) < 2:
-                return None
-            first = ops[0].strip().lstrip("%")
-            if first != current:
-                return None  # pas une chaîne linéaire stricte
-            chain.append((inst.op, inst.dst, ops, dict(name_to_expr)))
-            name_to_expr[inst.dst] = f"s{len(chain)}"
-            current = inst.dst
-        ret = b.insts[-1]
-        if ret.op != "ret":
-            return None
-        ret_ops = ret.ops if isinstance(ret.ops, list) else [ret.ops]
-        ret_val = ret_ops[0].strip().lstrip("%") if ret_ops else ""
-        if ret_val != current:
-            return None
-        return chain
-
-    enc_chain = extract_chain(enc_f)
-    dec_chain = extract_chain(dec_f)
-    if enc_chain is None or dec_chain is None:
-        return None
-
+    Périmètre 0.6.1 : les deux fonctions doivent être mono-blocs SSA
+    purs (ops arithmétiques/logiques/shifts sur BitVec). Chaque fonction
+    est convertie en expression Lean, puis composée :
+    `decode (encode x) = x`. Retourne le code Lean ou None si les
+    formes ne sont pas supportées (fail-closed)."""
     SYM = {"add": "+", "sub": "-", "mul": "*", "and": "&&&",
            "or": "|||", "xor": "^^^"}
     SHIFT = {"shl": "<<<", "lshr": ">>>", "ashr": ">>>"}
 
-    def chain_to_lean(chain, prefix, input_expr):
-        """Convertit une chaîne SSA en lignes Lean + expression finale."""
-        expr = input_expr
-        lines = []
-        for k, (op, dst, ops, env) in enumerate(chain):
-            tmp = f"{prefix}{k}"
-            operands = []
-            for o in ops[:2]:
-                o = o.strip()
-                if o.startswith("%"):
-                    ref = o[1:]
-                    if ref in env:
-                        operands.append(env[ref])
-                    elif ref == "x":
-                        operands.append(input_expr)
-                    else:
-                        return None, None
-                else:
-                    try:
-                        operands.append(f"({int(o)} : BitVec {width})")
-                    except ValueError:
-                        return None, None
-            if op in SYM:
-                lines.append(f"let {tmp} : BitVec {width} := "
-                             f"({operands[0]} {SYM[op]} {operands[1]})")
-                expr = tmp
-            elif op in SHIFT:
-                amt = ops[1].strip()
-                if amt.startswith("%"):
-                    return None, None
-                try:
-                    lines.append(
-                        f"let {tmp} : BitVec {width} := "
-                        f"({expr} {SHIFT[op]} ({int(amt)} : Nat))")
-                except ValueError:
-                    return None, None
-                expr = tmp
-            else:
-                return None, None
-        return lines, expr
+    def func_to_lean(f, input_expr, prefix):
+        """Convertit une fonction mono-bloc SSA en (lignes Lean, expr).
 
-    enc_lines, enc_expr = chain_to_lean(enc_chain, "e", "x")
+        input_expr : expression Lean de l'unique paramètre.
+        Retourne (lignes, expression_de_retour) ou (None, None)."""
+        # Blocs non vides (le parseur ouvre un bloc `entry` fantôme)
+        blocks = [b for b in f.blocks if b.insts]
+        if len(blocks) != 1 or len(f.params) != 1:
+            return None, None
+        b = blocks[0]
+        env = {f.params[0][0]: input_expr}  # nom SSA → expr Lean
+        lines = []
+        counter = [0]
+
+        def fresh():
+            counter[0] += 1
+            return f"{prefix}{counter[0]}"
+
+        def operand_expr(tok):
+            tok = tok.strip()
+            # Retirer un éventuel préfixe de type (ex. "i64 %r")
+            m = re.match(r"^i\d+\s+(.*)$", tok)
+            if m:
+                tok = m.group(1).strip()
+            if tok.startswith("%"):
+                name = tok[1:]
+                if name in env:
+                    return env[name]
+                return None
+            try:
+                return f"({int(tok)} : BitVec {width})"
+            except ValueError:
+                return None
+
+        for inst in b.insts:
+            if inst.op == "ret":
+                ops = inst.ops if isinstance(inst.ops, list) else [inst.ops]
+                if not ops:
+                    return None, None
+                ret_expr = operand_expr(ops[0])
+                if ret_expr is None:
+                    return None, None
+                return lines, ret_expr
+            if inst.op not in SYM and inst.op not in SHIFT:
+                return None, None  # op non supportée (fail-closed)
+            if inst.dst is None:
+                return None, None
+            ops = inst.ops if isinstance(inst.ops, list) else [inst.ops]
+            if len(ops) < 2:
+                return None, None
+            a = operand_expr(ops[0])
+            bop = operand_expr(ops[1])
+            if a is None or bop is None:
+                return None, None
+            tmp = fresh()
+            if inst.op in SYM:
+                lines.append(f"let {tmp} : BitVec {width} := "
+                             f"({a} {SYM[inst.op]} {bop})")
+            else:  # shift : le 2e opérande doit être une constante
+                if ops[1].strip().startswith("%"):
+                    return None, None
+                m_amt = re.match(r"^(?:i\d+\s+)?(-?\d+)$", ops[1].strip())
+                if not m_amt:
+                    return None, None
+                amt = int(m_amt.group(1))
+                lines.append(f"let {tmp} : BitVec {width} := "
+                             f"({a} {SHIFT[inst.op]} ({amt} : Nat))")
+            env[inst.dst] = tmp
+        return None, None  # pas de ret trouvé
+
+    enc_lines, enc_expr = func_to_lean(enc_f, "x", "e")
     if enc_lines is None:
         return None
-    dec_lines, dec_expr = chain_to_lean(dec_chain, "d", enc_expr)
+    dec_lines, dec_expr = func_to_lean(dec_f, enc_expr, "d")
     if dec_lines is None:
         return None
     all_lines = enc_lines + dec_lines

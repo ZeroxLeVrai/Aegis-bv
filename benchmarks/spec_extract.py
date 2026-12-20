@@ -95,13 +95,23 @@ def classify_function(body):
     return None
 
 
-def extract_text(text, rel):
+def extract_text(text, rel, extract_loop_bodies=False):
     """Classification par fonction d'un texte LLVM. Retourne la liste de
-    dicts : name, line, reason (None = candidate), blocks, skips."""
+    dicts : name, line, reason (None = candidate), blocks, skips.
+
+    0.6.1 P1 — extract_loop_bodies : quand True, une fonction rejetée
+    pour « boucle » (back-edge à borne dynamique) n'est PAS rejetée :
+    on en extrait les segments purs à l'intérieur via l'AST
+    (ast_scan_blocks), en conservant le contrôle de flux intact —
+    seuls les segments de calcul pur sont optimisés."""
     from frontend import _ll_func_bodies, scan_ll_blocks
     out = []
+    loop_functions = set()
     for fname, _params, body, ob in _ll_func_bodies(text):
         reason = classify_function(body)
+        if reason == "boucle" and extract_loop_bodies:
+            reason = None  # ne plus rejeter : extraction des corps de boucle
+            loop_functions.add(fname)
         out.append({"name": fname, "file": rel,
                     "line": _line_of(text, ob), "reason": reason,
                     "blocks": [], "skips": []})
@@ -113,6 +123,27 @@ def extract_text(text, rel):
             e["blocks"].append({"index": b.get("index"),
                                 "prog": b["prog"], "consts": b["consts"],
                                 "n_inputs": b["n_inputs"]})
+    # 0.6.1 P1 : extraction des segments purs des fonctions à boucles
+    if loop_functions:
+        from ll_ast import ast_scan_blocks
+        try:
+            ast_blocks = ast_scan_blocks(text)
+        except Exception:
+            ast_blocks = []
+        seen = {(b["func"], b.get("index")) for f in out
+                for b in f["blocks"]}
+        for b in ast_blocks:
+            if b["func"] not in loop_functions:
+                continue
+            key = (b["func"], b.get("index"))
+            if key in seen:
+                continue
+            seen.add(key)
+            e = by_name.get(b["func"])
+            if e is not None:
+                e["blocks"].append({"index": b.get("index"),
+                                    "prog": b["prog"], "consts": b["consts"],
+                                    "n_inputs": b["n_inputs"]})
     for s in skipped:
         e = by_name.get(s.get("func"))
         if e is not None:
@@ -471,6 +502,11 @@ def main(argv=None):
                     choices=("csv", "sarif"),
                     help="formats additionnels : csv (table plate) et/ou "
                          "sarif (2.1.0, rejets explicites en results)")
+    ap.add_argument("--extract-loop-bodies", action="store_true",
+                    help="0.6.1 P1 : au lieu de rejeter les fonctions "
+                         "avec boucles (back-edge), extraire les segments "
+                         "purs à l'intérieur via l'AST et les optimiser "
+                         "en conservant le contrôle de flux intact")
     args = ap.parse_args(argv)
     if args.jobs == "auto":
         jobs = max(1, min(os.cpu_count() or 1, 8))
@@ -512,7 +548,8 @@ def main(argv=None):
                               else os.path.dirname(src))
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        for entry in extract_text(text, rel):
+        for entry in extract_text(text, rel,
+                                  extract_loop_bodies=args.extract_loop_bodies):
             if wanted and entry["name"] not in wanted:
                 continue
             if args.prove and entry["blocks"] and entry["reason"] is None \
