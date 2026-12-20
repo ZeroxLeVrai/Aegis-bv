@@ -644,7 +644,9 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # à gain strict n'a été trouvé aux étages 0, aucune recherche
     # Rust/SMT ne peut produire un gain → arrêt immédiat (no_strict_gain).
     # Évite ~22 s par spec déjà optimale (ex. x+42 : coût 1 = borne 1).
-    if (lower_bound is not None and lower_bound >= spec_cost
+    # En mode --fast, on NE court-circuite PAS : fast tronque la recherche
+    # mais le forwarding des CEX à l'engine doit rester observable.
+    if (not fast and lower_bound is not None and lower_bound >= spec_cost
             and best_known is None):
         log(f"spec déjà optimale (coût {spec_cost} = borne {lower_bound}) "
             f"— Rust/SMT sautés")
