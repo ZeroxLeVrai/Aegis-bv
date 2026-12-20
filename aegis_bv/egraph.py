@@ -901,8 +901,11 @@ def _extract_fingerprint():
 
 
 def _compile_extract():
-    """Compile egraph_extract.rs si nécessaire. None si rustc absent ou
-    compilation échouée."""
+    """Compile egraph_extract.rs si nécessaire. None si rustc absent,
+    compilation échouée, ou sous qemu-user (AEGIS_EMULATED) : rustc émulé
+    est trop lent — repli sur extract_dag_exact Python (fail-soft)."""
+    if os.environ.get("AEGIS_EMULATED"):
+        return None
     with _EXTRACT_LOCK:
         try:
             os.makedirs(_EXTRACT_BUILD_DIR, exist_ok=True)

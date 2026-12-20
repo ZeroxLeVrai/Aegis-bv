@@ -261,7 +261,11 @@ def _parser_fingerprint():
 
 def _compile_parser():
     """Compile ll_parser.rs si nécessaire (cache par empreinte). None si
-    rustc est absent ou la compilation échoue."""
+    rustc est absent, la compilation échoue, ou si on est sous qemu-user
+    (AEGIS_EMULATED) : rustc émulé est trop lent pour compiler les kernels
+    à la volée — on retombe sur _parse_module_py (fail-soft, référence)."""
+    if _EMULATED:
+        return None
     with _PARSER_LOCK:
         try:
             os.makedirs(_PARSER_BUILD_DIR, exist_ok=True)
