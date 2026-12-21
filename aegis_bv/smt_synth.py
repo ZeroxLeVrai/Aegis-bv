@@ -321,17 +321,16 @@ def _bz_vinsert32(ctx, a, b, width, lane):
 
 
 def _bz_vperm32(ctx, a, b, width):
-    """Permutation intra-vecteur (miroir ir_eval vperm32) : la voie k de
-    la sortie est la voie `(b >> 2k) & 3` de a. L'indice source est un
-    champ de 2 bits (< 4) : encodable dès que lanes ≥ 4 (128/256/512) ;
-    lanes < 4 (64) → ir_eval lèverait, on lève aussi (fail-closed)."""
+    """Permutation de voies 32 bits, miroir de `ir.vperm32_indices`."""
+    if width not in (128, 256, 512):
+        raise ValueError(f"vperm32 : largeur non vectorielle : {width}")
     lanes = width // 32
-    if lanes < 4:
-        raise ValueError(f"vperm32 : {lanes} voies — indice 2 bits hors "
-                         "vecteur (fail-closed)")
+    index_bits = (lanes - 1).bit_length()
+    field_mask = (1 << index_bits) - 1
     out = ctx.zero()
     for k in range(lanes):
-        src = ctx.and_(ctx.shr(b, ctx.val(2 * k)), ctx.val(3))
+        src = ctx.and_(ctx.shr(b, ctx.val(index_bits * k)),
+                       ctx.val(field_mask))
         acc = ctx.and_(ctx.shr(a, ctx.val(32 * (lanes - 1))),
                        ctx.val(0xFFFFFFFF))
         for s in range(lanes - 2, -1, -1):
