@@ -1531,7 +1531,7 @@ def _ll_line_uses(line):
     return re.findall(r"%([\w.]+)", rhs)
 
 
-def scan_ll_blocks(text):
+def scan_ll_blocks(text, upstream=True):
     """Découpe un .ll COMPLET en blocs purs certifiables. Retourne
     (blocks, skipped). Chaque bloc : mini-fonction reconstruite et repassée
     dans parse_ll (validation intégrale réutilisée). Les variables libres
@@ -1541,8 +1541,23 @@ def scan_ll_blocks(text):
     (début, fin) de chaque ligne du segment dans le texte source (sans le
     retour à la ligne) — et "defs" (noms SSA définis dans le segment).
     Ces métadonnées alimentent la réécriture in-place fail-closed
-    (--rewrite-ir) ; elles restent sans effet pour les usages existants."""
+    (--rewrite-ir) ; elles restent sans effet pour les usages existants.
+
+    0.6.4 : `upstream=True` active la levée fail-closed des loads noalias
+    en lecture seule. Le load reste dans le source ; son type permet seulement
+    de typer une entrée fraîche du bloc pur en aval. `AEGIS_UPSTREAM=0`
+    désactive ce comportement.
+    """
     blocks, skipped = [], []
+    lifted_loads = {}
+    if upstream:
+        import os as _os
+        if _os.environ.get("AEGIS_UPSTREAM", "1") != "0":
+            try:
+                from upstream import noalias_readonly_load_types
+                lifted_loads = noalias_readonly_load_types(text)
+            except Exception:
+                lifted_loads = {}
     for fname, params, body, ob in _ll_func_bodies(text):
         gtypes = {}
         for p in params.split(","):
@@ -1550,6 +1565,8 @@ def scan_ll_blocks(text):
             if mp:
                 tm = re.search(r"(i(?:8|16|32|64|128)|<[^>]+>)", p)
                 gtypes[mp.group(1)] = tm.group(1) if tm else "i64"
+        lifted_types = lifted_loads.get(fname, {})
+        gtypes.update(lifted_types)
         seg = []
         seg_defs = {}
 
@@ -1618,12 +1635,16 @@ def scan_ll_blocks(text):
             except ValueError as e:
                 skipped.append({"func": fname, "reason": str(e)[:160]})
                 return
-            blocks.append({"func": fname, "index": len(
+            block = {"func": fname, "index": len(
                 [b for b in blocks if b["func"] == fname]),
                 "prog": prog, "consts": consts, "n_inputs": n,
                 "inputs": free, "value": target,
                 "spans": [(s, e) for _ln, s, e in lines],
-                "defs": list(defs)})
+                "defs": list(defs)}
+            lifted_free = [u for u in free if u in lifted_types]
+            if lifted_free:
+                block["memory_lifted"] = lifted_free
+            blocks.append(block)
 
         # V23 : parcours avec offsets absolus. body commence à ob + 1 ;
         # split("\n") conserve les \r éventuels (CRLF) dans raw : le span

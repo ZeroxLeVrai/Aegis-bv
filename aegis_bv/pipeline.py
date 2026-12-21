@@ -540,6 +540,20 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     cexs = []
     candidates = []
 
+    try:
+        from upstream import reduce_polynomial_program
+        poly_reduction = reduce_polynomial_program(
+            spec_prog, consts, n_inputs, width=width)
+    except Exception:
+        poly_reduction = None
+    if poly_reduction is not None:
+        poly_prog, poly_consts, poly_report = poly_reduction
+        poly_cost = prog_cost(poly_prog)
+        if poly_cost < spec_cost:
+            candidates.append(("poly", poly_prog, poly_consts, poly_cost))
+            log(f"étage poly : coût {spec_cost} → {poly_cost} "
+                f"({poly_report['runs']} run(s))")
+
     # ── 0.4.7 : étage CT-branchless — la spec à select est réécrite en
     # forme masque arithmétique (générateur : Lean re-prouve l'équivalence
     # comme pour tout autre candidat ; un select qui résiste → aucun
@@ -912,7 +926,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # constdiv) — un seul programme = une seule vérification : un
         # doublon n'apporte rien au Top-3 et doublerait les preuves.
         oracle_class = (stage if stage not in
-                        ("egraph", "constmul", "rust", "bitwuzla", "lean_db")
+                        ("egraph", "constmul", "rust", "bitwuzla", "lean_db",
+                         "poly")
                         else "generic")
         semantic_key = (oracle_class, _candidate_key(cand, cconsts))
         if semantic_key in proved_semantic_keys \
