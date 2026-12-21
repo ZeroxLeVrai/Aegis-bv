@@ -730,6 +730,12 @@ def _run_lean_process(args, timeout, env=None):
             proc.kill()
         proc.communicate()
         raise
+    finally:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
     return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
 

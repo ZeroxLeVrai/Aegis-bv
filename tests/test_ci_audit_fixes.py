@@ -158,6 +158,45 @@ class TestProcessGroupCleanup(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "inspection POSIX via /proc")
+    def test_lean_completion_kills_its_child_process_group(self):
+        tmp = tempfile.mkdtemp(prefix="aegis_lean_complete_")
+        pidfile = os.path.join(tmp, "child.pid")
+        child_pid = None
+        script = (
+            "import subprocess, sys; "
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(120)'], stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL); "
+            "open(sys.argv[1], 'w').write(str(child.pid))"
+        )
+        try:
+            lean_judge._run_lean_process(
+                [sys.executable, "-c", script, pidfile], 5)
+            with open(pidfile, encoding="ascii") as handle:
+                child_pid = int(handle.read())
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    with open(f"/proc/{child_pid}/stat",
+                              encoding="ascii") as handle:
+                        state = handle.read().split()[2]
+                except FileNotFoundError:
+                    break
+                if state == "Z":
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("le processus enfant Lean a survécu à sa completion")
+        finally:
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, 9)
+                except (OSError, ProcessLookupError):
+                    pass
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "inspection POSIX via /proc")
     def test_lean_timeout_kills_its_child_process_group(self):
         tmp = tempfile.mkdtemp(prefix="aegis_lean_process_group_")
         pidfile = os.path.join(tmp, "child.pid")
