@@ -3,6 +3,33 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.3 — workflows communauté et intégrations fail-soft
+
+- **Patchs et diagnostic source.** `--emit-patch` génère un unified diff Git
+  depuis une fonction C/Rust pure prouvée, avec commentaire de preuve ;
+  `--suggest-assumes` analyse les CEX (fichier ou banque persistante) et
+  propose des hypothèses conditionnelles ; `--audit-rewrite` compare deux
+  implémentations pures et retourne un certificat ou un CEX exact.
+- **Ciblage et recherche.** `--hot-only` filtre les fonctions marquées hot en
+  C/Rust/LLVM ; `--smt-portfolio` ajoute une course CNF Kissat/CaDiCaL
+  multi-graines configurable avec repli Bitwuzla ; `--ai-propose` et l’adaptateur
+  Omega `ai` acceptent un modèle local opt-in (`AEGIS_AI_COMMAND`), dont les
+  sorties restent `CANDIDATE`/`UNPROVED` jusqu’aux oracles.
+- **Règles et compilateurs.** `--sync-lean-db official` valide un pack local
+  `AEGIS_OFFICIAL_DB_PATH` uniquement si chaque entrée porte `LEAN_OK` et un
+  `lean_sha` ; aucun pack de 5 000 règles n’est fabriqué à la volée.
+  `--export-compiler-rule` expose les templates InstCombine/ISLE/Cranelift.
+- **Workflows et frontend.** `aegis-watch` surveille localement les sources ;
+  `--deobfuscate-mba` réduit les motifs MBA supportés après vérification ;
+  le frontend WAT accepte le sous-ensemble SIMD128 déjà certifié (`i32x4.add/sub`,
+  bitwise `v128`, `i8x16.swizzle`) ; `--energy-report` documente le modèle
+  analytique pJ et `--emit-edge-tests` exporte des tests C/Rust après preuve.
+- **Fail-soft explicite.** Les modèles, solveurs et packs externes absents
+  retournent `UNAVAILABLE` ; aucune preuve, aucun CEX incomplet et aucun
+  artefact non certifié ne sont inventés. Les patchs source sont limités aux
+  fonctions à expression et aux paramètres entiers à largeur fixe ; le
+  portfolio valide chaque modèle SAT contre l'évaluateur IR avant de le rendre.
+
 ## 0.6.2 — empreinte toolchain, mémo Lean audité et CLI CI
 
 ### Chaîne de preuve, cache et performance

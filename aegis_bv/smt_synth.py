@@ -719,6 +719,19 @@ def symbolic_equiv_ir_status(cand_prog, spec_prog, consts, n_inputs,
 
     Chemin privilégié : processus Bitwuzla isolé (watchdog, kill au
     deadline) ; repli in-process sur CRASH ou AEGIS_SMT_INPROC=1."""
+    if os.environ.get("AEGIS_SMT_PORTFOLIO") == "1":
+        try:
+            try:
+                from .solver_portfolio import equivalence as portfolio_equivalence
+            except ImportError:
+                from solver_portfolio import equivalence as portfolio_equivalence
+            status, cex = portfolio_equivalence(
+                cand_prog, spec_prog, consts, n_inputs, spec_consts,
+                width, timeout_s)
+        except Exception:
+            status, cex = "UNAVAILABLE", None
+        if status != "UNAVAILABLE":
+            return (status, cex)
     if os.environ.get("AEGIS_SMT_INPROC") != "1":
         wd = _get_watchdog()
         if wd is not None:

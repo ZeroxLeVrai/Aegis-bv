@@ -98,9 +98,9 @@ def eval_ll_module(text, env):
 
 class TestVersion051(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.6.2")
+        self.assertEqual(aegis_bv.__version__, "0.6.3")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.6.2"', f.read())
+            self.assertIn('version = "0.6.3"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.1", f.read())
         # La doc doit référencer la version COURANTE (lue dynamiquement,

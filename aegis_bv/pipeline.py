@@ -1879,6 +1879,18 @@ def _omega_gen_sliced(source, width, limit, rng, hints):
     return [_omega_envelope(prog, cconsts, n, w)]
 
 
+def _omega_gen_ai(source, width, limit, rng, hints):
+    try:
+        from .ai_propose import propose
+    except ImportError:
+        from ai_propose import propose
+    spec, consts, n, w = _omega_decode(source)
+    report = propose(spec, consts, n, w, limit=limit,
+                     command=os.environ.get("AEGIS_AI_COMMAND"))
+    return [_omega_envelope(candidate["prog"], candidate["consts"], n, w)
+            for candidate in report.get("candidates", [])]
+
+
 def _omega_diagnose(source, width):
     from diagnose import diagnose_failure
     try:
@@ -1920,10 +1932,12 @@ def run_omega_brain(source_ir, width, *, max_rounds=None, max_candidates=None,
     if max_wall_seconds is not None:
         overrides["max_wall_seconds"] = max_wall_seconds
     budget, _ = _ob.budget_from_mapping(overrides, base)
+    generators = {"egraph": _omega_gen_egraph, "smt": _omega_gen_smt,
+                  "sliced": _omega_gen_sliced}
+    if os.environ.get("AEGIS_AI_COMMAND"):
+        generators["ai"] = _omega_gen_ai
     adapters = _ob.AdapterSet(
-        judge=_omega_judge_text,
-        generators={"egraph": _omega_gen_egraph, "smt": _omega_gen_smt,
-                    "sliced": _omega_gen_sliced},
+        judge=_omega_judge_text, generators=generators,
         diagnose=_omega_diagnose, slicer=_omega_slicer, budget_provider=None)
     brain = _ob.OmegaBrain(adapters, budget=budget, memory_path=memory_path,
                            seed=seed)

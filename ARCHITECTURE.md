@@ -1,4 +1,4 @@
-# ARCHITECTURE — Aegis-bv 0.6.2 (1 page)
+# ARCHITECTURE — Aegis-bv 0.6.3 (1 page)
 
 ## Flux de données
 `frontend.py` (LLVM `.ll` / WAT / C-expr / spec IR → IR SSA 5-tuples) →
@@ -159,6 +159,18 @@
   `aegis-pcc-multi`) : mode compilateur drop-in — clang -O1 -S
   -emit-llvm, îlots purs optimisés puis certifiés un à un (îlot non
   prouvé = inchangé), émission C + pack PCC scellé SHA-256.
+
+## Modules 0.6.3 — workflows communauté
+- `source_tools.py` : parsing strict des fonctions C/Rust pures, patchs Git,
+  suggestions d’hypothèses CEX, audit de réécriture et filtrage hot ; les formes
+  ambiguës sont refusées plutôt que traduites approximativement.
+- `solver_portfolio.py` : encodage CNF borné des opérations scalaires et course
+  externe Kissat/CaDiCaL ; toute indisponibilité retombe sur Bitwuzla.
+- `ai_propose.py` / `watch.py` / `official_db.py` : adaptateurs opt-in pour un
+  modèle local, un watcher de fichiers et un pack Lean officiel validé ; aucun
+  asset absent n’est simulé.
+- `wasm_simd.py` / `mba.py` / `impact.py` : frontend SIMD128 certifié limité,
+  réécriture MBA vérifiée et exports énergie/tests aux limites fail-closed.
 
 ## Largeurs
 Scalaire 8/16/32/64 (mulhu ≤ 64) ; SIMD 128/256/512 via garde `logic`
