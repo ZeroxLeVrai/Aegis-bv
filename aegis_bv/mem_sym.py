@@ -144,6 +144,78 @@ def _ptr_base(ptr, bases, noalias_params):
     return bases.get(name)
 
 
+def _block_geps(block):
+    geps = {}
+    for inst in block.insts:
+        if inst.op != "getelementptr" or not inst.dst:
+            continue
+        if inst.dst in geps:
+            geps[inst.dst] = None
+        else:
+            geps[inst.dst] = inst
+    return geps
+
+
+def _gep_ptr_name(inst):
+    if not inst.ops:
+        return None
+    op = inst.ops[0].strip()
+    if not op.startswith("ptr "):
+        return None
+    name = op[4:].strip()
+    if not re.fullmatch(r"%[-\w.$]+", name):
+        return None
+    return name[1:]
+
+
+def _gep_constant_offset(inst):
+    if inst.type.kind != "int" or inst.type.size is None \
+            or inst.type.size <= 0 or inst.type.size % 8:
+        return None
+    if len(inst.ops) != 2:
+        return None
+    m = re.fullmatch(r"i\d+\s+([+-]?(?:0x[0-9a-fA-F]+|\d+))",
+                     inst.ops[1].strip())
+    if not m:
+        return None
+    text = m.group(1)
+    try:
+        index = int(text, 0)
+    except ValueError:
+        try:
+            index = int(text, 10)
+        except ValueError:
+            return None
+    return index * (inst.type.size // 8)
+
+
+def _pointer_address_key(ptr, geps, param_names, memo, visiting):
+    name = ptr[1:] if ptr.startswith("%") else ptr
+    if not name or name in geps and name in param_names:
+        return None
+    if name in param_names:
+        return name, 0
+    if name in memo:
+        return memo[name]
+    if name in visiting:
+        return None
+    inst = geps.get(name)
+    if inst is None:
+        return None
+    visiting.add(name)
+    try:
+        base = _gep_ptr_name(inst)
+        offset = _gep_constant_offset(inst)
+        base_key = _pointer_address_key(
+            base, geps, param_names, memo, visiting) if base else None
+        key = (base_key[0], base_key[1] + offset) \
+            if base_key is not None and offset is not None else None
+        memo[name] = key
+        return key
+    finally:
+        visiting.remove(name)
+
+
 def memory_candidates(func):
     """Candidats de réécriture mémoire d'une fonction (un bloc à la fois,
     aucune hypothèse inter-blocs) : store-load forwarding et élimination de
@@ -157,12 +229,22 @@ def memory_candidates(func):
     AUTRE base `noalias`, ni les accès à base inconnue ; il n'invalide donc
     ni le forwarding vers ces pointeurs, ni (réciproquement) le sien face
     à un store d'une autre base `noalias`. Toute autre combinaison (base
-    inconnue, même base) reste conservative : invalidation."""
+    inconnue, même base) reste conservative : invalidation.
+
+    Les GEP scalaires à un seul indice entier constant sont canonicalisés
+    en `(racine, offset_en_octets)`, y compris en chaîne. Cette clé prouve
+    uniquement l'égalité d'adresse : indices symboliques, indices multiples,
+    types agrégés ou vectoriels et bases inconnues restent sans clé et ne
+    peuvent pas débloquer de forwarding."""
     out = []
     for b in func.blocks:
         valid_stores = []
         valid_load = None
         bases = _block_ptr_bases(b, func.noalias_params)
+        geps = _block_geps(b)
+        param_names = {name for name, ty in func.params
+                       if name and ty.kind == "ptr"}
+        address_memo = {}
         for inst in b.insts:
             if inst.op == "load":
                 if inst.line_first != inst.line_last:
@@ -176,9 +258,12 @@ def memory_candidates(func):
                     valid_load = None
                     continue
                 dst, w, ptr = m.group(1), m.group(2), m.group(3)
+                ptr_key = _pointer_address_key(
+                    ptr, geps, param_names, address_memo, set())
                 fwd = None
-                for q, val, sw, _base in reversed(valid_stores):
-                    if q == ptr and sw == w:
+                for q, val, sw, _base, store_key in reversed(valid_stores):
+                    if sw == w and (q == ptr or ptr_key is not None
+                                    and ptr_key == store_key):
                         fwd = (val, w)
                         break
                 if fwd:
@@ -186,16 +271,18 @@ def memory_candidates(func):
                                 "line": inst.line_first, "dst": dst,
                                 "repl": fwd[0], "ptr": ptr,
                                 "w": w})
-                    valid_load = (ptr, dst, w)
+                    valid_load = (ptr, dst, w, ptr_key)
                     continue
-                if valid_load and valid_load[0] == ptr and valid_load[2] == w:
+                if valid_load and valid_load[2] == w and (
+                        valid_load[0] == ptr or ptr_key is not None
+                        and valid_load[3] == ptr_key):
                     out.append({"kind": "redundant",
                                 "line": inst.line_first, "dst": dst,
                                 "repl": "%" + valid_load[1], "ptr": ptr,
                                 "w": w})
-                    valid_load = (ptr, dst, w)
+                    valid_load = (ptr, dst, w, ptr_key)
                     continue
-                valid_load = (ptr, dst, w)
+                valid_load = (ptr, dst, w, ptr_key)
             elif inst.op == "store":
                 norm = re.sub(r"\s+", " ", inst.text).strip()
                 m = _STORE_RE.match(norm)
@@ -206,13 +293,16 @@ def memory_candidates(func):
                 new_ptr, new_val, new_w = (m.group(3), m.group(2),
                                            m.group(1))
                 new_base = _ptr_base(new_ptr, bases, func.noalias_params)
+                new_key = _pointer_address_key(
+                    new_ptr, geps, param_names, address_memo, set())
                 if new_base is not None:
                     valid_stores = [s for s in valid_stores
                                     if s[3] is not None
                                     and s[3] != new_base]
                 else:
                     valid_stores = []
-                valid_stores.append((new_ptr, new_val, new_w, new_base))
+                valid_stores.append(
+                    (new_ptr, new_val, new_w, new_base, new_key))
                 valid_load = None
             elif inst.op in _MEM_BARRIERS:
                 valid_stores = []

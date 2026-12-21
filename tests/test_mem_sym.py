@@ -63,6 +63,60 @@ class TestMemoryCandidates(unittest.TestCase):
         self.assertEqual([x["kind"] for x in c], ["forward", "forward"])
         self.assertEqual([x["repl"] for x in c], ["%x", "%x"])
 
+    def test_gep_equal_constant_offset_forwards(self):
+        c = candidates("  %p = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  store i64 %x, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  %v = load i64, ptr %q, align 8\n"
+                       "  ret i64 %v\n", params="ptr %data, i64 %x")
+        self.assertEqual([x["kind"] for x in c], ["forward"])
+        self.assertEqual(c[0]["repl"], "%x")
+
+    def test_gep_offset_uses_element_size(self):
+        c = candidates("  %p = getelementptr inbounds i32, ptr %data, i64 1\n"
+                       "  store i64 %x, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  %v = load i64, ptr %q, align 8\n"
+                       "  ret i64 %v\n", params="ptr %data, i64 %x")
+        self.assertEqual([x["kind"] for x in c], ["forward"])
+        self.assertEqual(c[0]["repl"], "%x")
+
+    def test_gep_equal_address_redundant_load(self):
+        c = candidates("  %p = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  %a = load i64, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  %b = load i64, ptr %q, align 8\n"
+                       "  %r = add i64 %a, %b\n"
+                       "  ret i64 %r\n", params="ptr %data")
+        self.assertEqual([x["kind"] for x in c], ["redundant"])
+        self.assertEqual(c[0]["repl"], "%a")
+
+    def test_gep_different_constant_offset_refused(self):
+        c = candidates("  %p = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  store i64 %x, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %data, i64 8\n"
+                       "  %v = load i64, ptr %q, align 8\n"
+                       "  ret i64 %v\n", params="ptr %data, i64 %x")
+        self.assertEqual(c, [])
+
+    def test_gep_chain_equal_offset_forwards(self):
+        c = candidates("  %p = getelementptr inbounds i8, ptr %data, i64 4\n"
+                       "  store i64 %x, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %p, i64 0\n"
+                       "  %v = load i64, ptr %q, align 8\n"
+                       "  ret i64 %v\n", params="ptr %data, i64 %x")
+        self.assertEqual([x["kind"] for x in c], ["forward"])
+        self.assertEqual(c[0]["repl"], "%x")
+
+    def test_gep_symbolic_index_refused(self):
+        c = candidates("  %p = getelementptr inbounds i8, ptr %data, i64 %idx\n"
+                       "  store i64 %x, ptr %p, align 8\n"
+                       "  %q = getelementptr inbounds i8, ptr %data, i64 %idx\n"
+                       "  %v = load i64, ptr %q, align 8\n"
+                       "  ret i64 %v\n",
+                       params="ptr %data, i64 %x, i64 %idx")
+        self.assertEqual(c, [])
+
     def test_call_barrier_blocks_forward(self):
         c = candidates("  store i64 %x, ptr %p, align 8\n"
                        "  call void @ext()\n"
@@ -144,6 +198,23 @@ class TestRewriteMemory(unittest.TestCase):
         self.assertEqual(applied, [("f", "forward"), ("f", "forward")])
         self.assertNotIn("load i64", new)
         self.assertIn("add i64 %x, %x", new)
+
+    def test_gep_forward_rewrite_end_to_end(self):
+        text = ("define i64 @f(ptr %data, i64 %x) {\n"
+                "  %p = getelementptr inbounds i8, ptr %data, i64 4\n"
+                "  store i64 %x, ptr %p, align 8\n"
+                "  %q = getelementptr inbounds i8, ptr %data, i64 4\n"
+                "  %v = load i64, ptr %q, align 8\n"
+                "  ret i64 %v\n"
+                "}\n")
+        f = func_of(text)
+        cands = mem_sym.memory_candidates(f)
+        new, applied = mem_sym.rewrite_memory(
+            text, {"f": (f.line_first, f.line_last, cands)})
+        self.assertEqual(applied, [("f", "forward")])
+        self.assertNotIn("load i64", new)
+        self.assertIn("store i64 %x, ptr %p", new)
+        self.assertIn("ret i64 %x", new)
 
     def test_comment_in_function_refused(self):
         text = ("define i64 @f(ptr %p, i64 %x) {\n"
