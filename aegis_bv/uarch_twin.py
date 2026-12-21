@@ -57,7 +57,7 @@ __all__ = [
     "ARCHES", "CLASSES", "DEFAULT_WEIGHTS", "NATIVE_ARCHES",
     "bench_before_after", "compile_native", "disable_native", "emit_llvm",
     "emit_asm", "evaluate", "evaluate_bulk", "mca_metrics",
-    "native_available", "pareto_front", "parse_mca_output",
+    "native_available", "op_uarch_latency", "pareto_front", "parse_mca_output",
     "rank_key_fn", "refine_with_mca", "score_candidate", "self_test",
     "sha256_text",
 ]
@@ -270,6 +270,42 @@ def sha256_text(text: str) -> str:
 def _table(ai: int, cls: int) -> Tuple[int, int, int, int, int]:
     ov = _OVERRIDES.get((ai, CLASSES[cls]))
     return ov if ov is not None else _BASE[cls]
+
+
+_UARCH_OP_CLASSES = {
+    "add": "add", "sub": "sub", "xor": "logic", "and": "logic",
+    "or": "logic", "shl": "shift", "lshr": "shift", "ashr": "shift",
+    "rotl": "shift", "rotr": "shift", "mul": "mul", "mulhu": "mulhu",
+    "udiv": "div", "urem": "rem", "icmpeq": "cmp", "icmpult": "cmp",
+    "icmpslt": "cmp", "select": "cmov", "zext": "movreg",
+    "sext": "movreg", "trunc": "movreg", "pext": "shift",
+    "pdep": "shift", "bzhi": "logic", "vadd32": "add", "vsub32": "sub",
+    "vadd8": "add", "vsub8": "sub", "vadd16": "add", "vsub16": "sub",
+    "vxor128": "vlogic", "vxor256": "vlogic", "vxor512": "vlogic",
+    "vshl32": "vshift", "vpshufb": "shuffle", "vperm32": "shuffle",
+    "vextract32": "shuffle", "vinsert32": "shuffle", "pmaddwd": "pmadd",
+    "vpmovmskb": "movmask", "lut3": "ternlog", "vpcmpgtb": "vlogic",
+    "vselect32": "cmov", "vhadd32": "add", "vhxor32": "vlogic",
+    "vsaddsat32": "add", "vssubsat32": "sub", "vsaddsat8": "add",
+    "vssubsat8": "sub", "vsaddsat16": "add", "vssubsat16": "sub",
+}
+
+
+def op_uarch_latency(op, arch=DEFAULT_ARCH):
+    """Latence approximative d'un opcode selon le modèle uarch_twin.
+
+    Cette fonction ne mesure rien sur le silicium et ne produit aucun
+    candidat : elle fournit seulement un poids heuristique à l'extraction.
+    `None` signifie que l'opcode n'a pas de correspondance fail-closed.
+    """
+    try:
+        arch = resolve_arch(arch)
+    except (TypeError, ValueError):
+        return None
+    cls = _UARCH_OP_CLASSES.get(op)
+    if cls is None:
+        return None
+    return _table(ARCHES.index(arch), _CLS[cls])[0]
 
 
 def _is_vec(width: int) -> bool:

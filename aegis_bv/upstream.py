@@ -8,16 +8,18 @@ sont revérifiés contre la spécification originale par le pipeline.
 import random
 import re
 
-from ir import (prog_cost, prog_on_tests, prog_on_tests_generic,
+from ir import (op_cost, prog_cost, prog_on_tests, prog_on_tests_generic,
                 validate_regs)
 from ll_ast import parse_module
 
 _ARITH = frozenset(("add", "sub", "mul"))
 _WRITE_OPS = frozenset(("store", "call", "atomicrmw", "cmpxchg", "fence",
                         "va_arg", "invoke", "landingpad"))
-_PTR_RE = re.compile(r"^ptr\s+%([\w.]+)(?:\s*,.*)?$")
+_PTR_RE = re.compile(r"^ptr\s+%([\w.$]+)(?:\s*,.*)?$")
 _CONST_RE = re.compile(r"^i\d+\s+(-?(?:0x[0-9a-fA-F]+|\d+))$")
-_LOAD_PTR_RE = re.compile(r"^ptr\s+%([\w.]+)(?:\s*,.*)?$")
+_LOAD_PTR_RE = re.compile(r"^ptr\s+%([\w.$]+)(?:\s*,.*)?$")
+_TYPED_INDEX_RE = re.compile(
+    r"^(i\d+)\s+(%[\w.$]+|-?(?:0x[0-9a-fA-F]+|\d+))$")
 _MAX_TERMS = 32
 _MAX_DEGREE = 16
 _MAX_EXPR_NODES = 160
@@ -52,6 +54,68 @@ def _constant_gep(inst):
     return base
 
 
+def _integer_value(text):
+    try:
+        return int(text, 0)
+    except ValueError:
+        try:
+            return int(text, 10)
+        except ValueError:
+            return None
+
+
+def _typed_index_key(operand, defined_types):
+    match = _TYPED_INDEX_RE.match(operand.strip())
+    if match is None:
+        return None
+    type_name, value = match.groups()
+    if value.startswith("%"):
+        name = value[1:]
+        defined = defined_types.get(name)
+        if defined is None or repr(defined) != type_name:
+            return None
+        return type_name, ("var", name)
+    number = _integer_value(value)
+    if number is None:
+        return None
+    return type_name, ("const", number)
+
+
+def _pointer_address_key(name, geps, safe_params, defined_types, visiting):
+    if name in safe_params:
+        return "param", name
+    if name in visiting:
+        return None
+    inst = geps.get(name)
+    if inst is None or len(inst.ops) < 2:
+        return None
+    base = _ptr_name(inst.ops[0])
+    if base is None:
+        return None
+    base_key = _pointer_address_key(
+        base, geps, safe_params, defined_types, visiting | {name})
+    if base_key is None:
+        return None
+    indices = []
+    for operand in inst.ops[1:]:
+        index = _typed_index_key(operand, defined_types)
+        if index is None:
+            return None
+        indices.append(index)
+    return (base_key, repr(inst.type), tuple(sorted(inst.flags)),
+            tuple(indices))
+
+
+def _load_address_key(inst, geps, safe_params, defined_types):
+    if not inst.ops:
+        return None
+    pointer = _LOAD_PTR_RE.match(inst.ops[0].strip())
+    if pointer is None:
+        return None
+    return _pointer_address_key(
+        pointer.group(1), geps, safe_params, defined_types, set())
+
+
 def _has_write(func):
     for block in func.blocks:
         for inst in block.insts:
@@ -64,20 +128,17 @@ def _has_write(func):
     return False
 
 
-def noalias_readonly_load_types(text):
-    """Retourne `{fonction: {résultat_load: type_entier}}` fail-closed.
-
-    Un load est admissible si son pointeur descend d'un paramètre `noalias`,
-    si la fonction ne contient aucune écriture/appel et si tous les indices
-    des GEP sont constants. Le type est uniquement scalaire i8/i16/i32/i64.
-    """
+def noalias_readonly_load_plan(text):
+    """Construit les types levés et les alias d'adresse par bloc."""
+    empty_types, empty_aliases = {}, {}
     try:
         if "noalias" not in text or "load" not in text:
-            return {}
+            return empty_types, empty_aliases
         module = parse_module(text)
     except Exception:
-        return {}
+        return empty_types, empty_aliases
     result = {}
+    aliases_result = {}
     for func in module.functions:
         if _has_write(func):
             continue
@@ -85,24 +146,20 @@ def noalias_readonly_load_types(text):
                        if name in func.noalias_params and ty.kind == "ptr"}
         if not safe_params:
             continue
+        defined_types = func.def_types()
         geps = {}
         for block in func.blocks:
             for inst in block.insts:
                 if inst.op == "getelementptr" and inst.dst:
-                    geps[inst.dst] = _constant_gep(inst)
-
-        def safe_ptr(name, seen=None):
-            if name in safe_params:
-                return True
-            if name in seen:
-                return False
-            base = geps.get(name)
-            if base is None:
-                return False
-            return safe_ptr(base, (seen or set()) | {name})
-
+                    if inst.dst in geps:
+                        geps[inst.dst] = None
+                    else:
+                        geps[inst.dst] = inst
         lifted = {}
+        aliases_by_block = {}
         for block in func.blocks:
+            seen_addresses = {}
+            block_aliases = {}
             for inst in block.insts:
                 if inst.op != "load" or not inst.dst or not inst.ops:
                     continue
@@ -110,12 +167,41 @@ def noalias_readonly_load_types(text):
                     continue
                 if re.search(r"\b(?:volatile|atomic)\b", inst.text):
                     continue
-                pointer = _LOAD_PTR_RE.match(inst.ops[0].strip())
-                if pointer and safe_ptr(pointer.group(1), set()):
-                    lifted[inst.dst] = repr(inst.type)
+                address = _load_address_key(
+                    inst, geps, safe_params, defined_types)
+                if address is None:
+                    continue
+                type_name = repr(inst.type)
+                lifted[inst.dst] = type_name
+                address_key = address, type_name
+                if address_key in seen_addresses:
+                    block_aliases[inst.dst] = seen_addresses[address_key]
+                else:
+                    seen_addresses[address_key] = inst.dst
+            if block_aliases:
+                aliases_by_block[block.label] = block_aliases
         if lifted:
             result[func.name] = lifted
-    return result
+        if aliases_by_block:
+            aliases_result[func.name] = aliases_by_block
+    return result, aliases_result
+
+
+def noalias_readonly_load_types(text):
+    """Retourne `{fonction: {résultat_load: type_entier}}` fail-closed.
+
+    Un load est admissible si son pointeur descend d'un paramètre `noalias`,
+    si la fonction ne contient aucune écriture/appel et si les indices des
+    GEP sont typés et connus. Les indices symboliques identiques sont
+    admis ; les alias ne sont construits qu'entre loads du même bloc et de
+    même type. Le type est uniquement scalaire i8/i16/i32/i64.
+    """
+    return noalias_readonly_load_plan(text)[0]
+
+
+def noalias_readonly_load_aliases(text):
+    """Retourne les alias `{fonction: {bloc: {load: load_canonique}}`."""
+    return noalias_readonly_load_plan(text)[1]
 
 
 def lift_noalias_readonly_loads(text):
@@ -252,6 +338,44 @@ def _horner(poly, variables, mask, memo=None):
     return expr
 
 
+def _expr_cost(expr):
+    operations = {}
+
+    def visit(current):
+        if current[0] in ("const", "var") or current in operations:
+            return
+        operations[current] = op_cost(current[0])
+        visit(current[1])
+        visit(current[2])
+
+    visit(expr)
+    return sum(operations.values())
+
+
+def _monomial_expr(monomial, mask):
+    expr = _const(1)
+    for register in monomial:
+        expr = _expr_mul(expr, _var(register), mask)
+    return expr
+
+
+def _factor_polynomial(poly, mask):
+    groups = {}
+    for monomial, coefficient in poly.items():
+        groups.setdefault(coefficient, []).append(monomial)
+    result = _const(0)
+    for coefficient in sorted(groups):
+        terms = [_monomial_expr(monomial, mask)
+                 for monomial in sorted(groups[coefficient])]
+        grouped = _const(0)
+        for term in terms:
+            grouped = _expr_add(grouped, term, mask)
+        if coefficient != 1:
+            grouped = _expr_mul(_const(coefficient), grouped, mask)
+        result = _expr_add(result, grouped, mask)
+    return result
+
+
 def _expr_constants(expr, out):
     if expr[0] == "const":
         if expr[1] not in out:
@@ -349,9 +473,17 @@ def reduce_polynomial_program(prog, consts, n_inputs, width=64):
                                       for register in monomial}))
             if len(variables) > _MAX_VARIABLES:
                 continue
-            expr = _horner(poly, variables, (1 << width) - 1)
-            if _expr_size(expr) > _MAX_EXPR_NODES:
+            mask = (1 << width) - 1
+            candidates = []
+            for expr in (_horner(poly, variables, mask),
+                         _factor_polynomial(poly, mask)):
+                if _expr_size(expr) <= _MAX_EXPR_NODES:
+                    candidates.append(expr)
+            if not candidates:
                 continue
+            expr = min(candidates,
+                       key=lambda item: (_expr_cost(item), _expr_size(item),
+                                         repr(item)))
             expressions[(start, end)] = expr
             _expr_constants(expr, extra_constants)
         if not expressions:

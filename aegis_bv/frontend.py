@@ -1531,6 +1531,16 @@ def _ll_line_uses(line):
     return re.findall(r"%([\w.]+)", rhs)
 
 
+def _rename_ll_uses(line, names):
+    if "=" not in line:
+        return line
+    lhs, rhs = line.split("=", 1)
+    return lhs + "=" + re.sub(
+        r"%([\w.]+)",
+        lambda match: "%" + names.get(match.group(1), match.group(1)),
+        rhs)
+
+
 def scan_ll_blocks(text, upstream=True):
     """Découpe un .ll COMPLET en blocs purs certifiables. Retourne
     (blocks, skipped). Chaque bloc : mini-fonction reconstruite et repassée
@@ -1550,14 +1560,16 @@ def scan_ll_blocks(text, upstream=True):
     """
     blocks, skipped = [], []
     lifted_loads = {}
+    lifted_aliases = {}
     if upstream:
         import os as _os
         if _os.environ.get("AEGIS_UPSTREAM", "1") != "0":
             try:
-                from upstream import noalias_readonly_load_types
-                lifted_loads = noalias_readonly_load_types(text)
+                from upstream import noalias_readonly_load_plan
+                lifted_loads, lifted_aliases = noalias_readonly_load_plan(text)
             except Exception:
                 lifted_loads = {}
+                lifted_aliases = {}
     for fname, params, body, ob in _ll_func_bodies(text):
         gtypes = {}
         for p in params.split(","):
@@ -1569,6 +1581,7 @@ def scan_ll_blocks(text, upstream=True):
         gtypes.update(lifted_types)
         seg = []
         seg_defs = {}
+        current_label = "entry"
 
         def flush(ret_name=None):
             nonlocal seg, seg_defs
@@ -1576,6 +1589,12 @@ def scan_ll_blocks(text, upstream=True):
             seg, seg_defs = [], {}
             if not lines:
                 return
+            block_aliases = lifted_aliases.get(fname, {}).get(
+                current_label, {})
+            if block_aliases:
+                lines = [(_rename_ll_uses(ln, block_aliases), s, e)
+                         for ln, s, e in lines]
+                ret_name = block_aliases.get(ret_name, ret_name)
             narrow = ll_unfaithful_reason(
                 "\n".join(ln for ln, _s, _e in lines))
             if narrow:
@@ -1658,7 +1677,12 @@ def scan_ll_blocks(text, upstream=True):
             line = raw.split(";")[0].strip()
             if not line:
                 continue
-            if _LL_LABEL_RE.match(line) or _LL_BREAK_RE.match(line):
+            label_match = _LL_LABEL_RE.match(line)
+            if label_match:
+                flush()
+                current_label = line.split(":", 1)[0].strip()
+                continue
+            if _LL_BREAK_RE.match(line):
                 flush()
                 continue
             mret = _LL_RET_RE.match(line)

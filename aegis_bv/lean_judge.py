@@ -239,6 +239,11 @@ def _bound_name(k):
     return "hlt" if k == 0 else f"hlt{k + 1}"
 
 
+def _bound_haves(names, width):
+    return [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width} := {n}.isLt"
+            for k, n in enumerate(names)]
+
+
 def _aux_thms(name, sig, width, arity, cand_nat):
     """P0.1 piste (c) : chaque strip `have hstN := by omega` devient un
     THÉORÈME AUXILIAIRE EXPORTÉ. POURQUOI : « kernel deep recursion
@@ -395,8 +400,7 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
                  "  apply BitVec.eq_of_toNat_eq",
                  f"  show ({_zeta_expand(cand_nat)}).toNat ="
                  f" ({_zeta_expand(targ_nat)}).toNat"]
-        block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width}"
-                 f" := {n}.isLt" for k, n in enumerate(names)]
+        block = _bound_haves(names, width)
         block.extend("  " + ln for ln in
                      _rw_endgame_lines(cand_nat, targ_nat, width))
         for i, (var, _mul, _div) in enumerate(_auto_strip_terms(cand_nat)):
@@ -419,8 +423,7 @@ def _nat_thm(name, sig, call_c, call_t, width, arity, cand_nat, nat_facts,
         block.append("  try omega")
         lines.extend(block)
         return "\n".join(lines) + "\n"
-    block = [f"  have {_bound_name(k)} : {n}.toNat < 2 ^ {width} := {n}.isLt"
-             for k, n in enumerate(names)]
+    block = _bound_haves(names, width)
     if mode == "split":
         # P0.1 (c) : strips prouvés par auxiliaires exportés (cf. _aux_thms).
         for i, (var, _mul, _div) in enumerate(_auto_strip_terms(cand_nat)):

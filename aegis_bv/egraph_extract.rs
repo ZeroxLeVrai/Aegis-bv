@@ -23,6 +23,9 @@
 //   puis n_enodes lignes : <cid> <node_idx> <op_cost> <n_children> <child_cid>...
 //   (op_cost = 0 pour les feuilles var/const ; les enfants sont triés et
 //   dédupliqués en interne au parsing)
+// Avec l'argument --uarch-extract, chaque ligne contient en plus
+// <uarch_cost> entre <op_cost> et <n_children>. Le coût uarch est une
+// heuristique de latence fournie par uarch_twin, jamais un oracle de preuve.
 //
 // Protocole stdout :
 //   OK <cost> <n_chosen>\n puis n_chosen lignes <cid> <node_idx>\n
@@ -196,6 +199,14 @@ impl<'a> Extractor<'a> {
 }
 
 fn main() {
+    let mut uarch_extract = false;
+    for arg in std::env::args().skip(1) {
+        if arg == "--uarch-extract" {
+            uarch_extract = true;
+        } else {
+            bail();
+        }
+    }
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
         bail();
@@ -226,12 +237,20 @@ fn main() {
         if p.len() < 4 { bail(); }
         let cid: usize = p[0].parse().unwrap_or_else(|_| bail());
         let idx: usize = p[1].parse().unwrap_or_else(|_| bail());
-        let cost: u64 = p[2].parse().unwrap_or_else(|_| bail());
-        let n_children: usize = p[3].parse().unwrap_or_else(|_| bail());
-        if p.len() != 4 + n_children || cid >= n_classes { bail(); }
+        let abstract_cost: u64 = p[2].parse().unwrap_or_else(|_| bail());
+        let (cost, n_children, kids_start) = if uarch_extract {
+            if p.len() < 5 { bail(); }
+            let cost: u64 = p[3].parse().unwrap_or_else(|_| bail());
+            let n_children: usize = p[4].parse().unwrap_or_else(|_| bail());
+            (cost, n_children, 5)
+        } else {
+            let n_children: usize = p[3].parse().unwrap_or_else(|_| bail());
+            (abstract_cost, n_children, 4)
+        };
+        if p.len() != kids_start + n_children || cid >= n_classes { bail(); }
         let mut kids = Vec::with_capacity(n_children);
         for i in 0..n_children {
-            let c: usize = p[4 + i].parse().unwrap_or_else(|_| bail());
+            let c: usize = p[kids_start + i].parse().unwrap_or_else(|_| bail());
             if c >= n_classes { bail(); }
             kids.push(c);
         }

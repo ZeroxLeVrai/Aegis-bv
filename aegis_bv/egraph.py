@@ -927,9 +927,34 @@ def _compile_extract():
             return None
 
 
-def _serialize_egraph(g, root, max_states):
+def _uarch_costs(g, arch=None):
+    """Poids de latence uarch_twin par opcode, ou None si incomplet."""
+    try:
+        import uarch_twin
+    except Exception:
+        return None
+    arch = arch or os.environ.get("AEGIS_UARCH_ARCH") \
+        or uarch_twin.DEFAULT_ARCH
+    costs = {}
+    for nodes in g.classes.values():
+        for node in nodes:
+            op = node[0]
+            if op in ("var", "const") or op in costs:
+                continue
+            try:
+                cost = uarch_twin.op_uarch_latency(op, arch=arch)
+            except Exception:
+                return None
+            if cost is None or cost <= 0:
+                return None
+            costs[op] = cost
+    return costs
+
+
+def _serialize_egraph(g, root, max_states, uarch_costs=None):
     """Sérialise l'e-graph accessible depuis root au protocole texte Rust.
-    Retourne (payload_str, cid_map) où cid_map mappe l'id Rust → cid Python."""
+    Retourne (payload_str, cid_map, rel_list). Si uarch_costs est fourni,
+    chaque e-nœud porte aussi son poids de latence approximatif."""
     root = g.find(root)
     # Fermeture descendante
     rel = set()
@@ -951,26 +976,41 @@ def _serialize_egraph(g, root, max_states):
         rcid = cid_map[cid]
         for idx, node in enumerate(g.classes.get(cid, ())):
             if node[0] in ("var", "const"):
-                enodes.append(f"{rcid} {idx} 0 0")
+                if uarch_costs is None:
+                    enodes.append(f"{rcid} {idx} 0 0")
+                else:
+                    enodes.append(f"{rcid} {idx} 0 0 0")
             else:
                 kids = [cid_map[g.find(k)] for k in node[1:]]
-                enodes.append(
-                    f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
-                    + " ".join(str(k) for k in kids))
+                if uarch_costs is None:
+                    enodes.append(
+                        f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
+                        + " ".join(str(k) for k in kids))
+                else:
+                    if node[0] not in uarch_costs:
+                        raise ValueError("coût uarch manquant")
+                    enodes.append(
+                        f"{rcid} {idx} {op_cost(node[0])} "
+                        f"{uarch_costs[node[0]]} {len(kids)} "
+                        + " ".join(str(k) for k in kids))
     lines.append(str(len(enodes)))
     lines.extend(enodes)
     return "\n".join(lines) + "\n", cid_map, rel_list
 
 
-def _run_extract_rust(g, root, max_states):
-    """Exécute le kernel d'extraction Rust. Retourne l'arbre Python ou None
-    (fail-soft : BUDGET_EXHAUSTED, erreur, sortie malformée)."""
+def _run_extract_rust(g, root, max_states, uarch=False, arch=None):
+    """Exécute le kernel Rust, avec poids uarch optionnels et repli fail-soft."""
     binary = _compile_extract()
     if binary is None:
         return None
     try:
-        payload, cid_map, rel_list = _serialize_egraph(g, root, max_states)
-        r = subprocess.run([binary], input=payload.encode("utf-8"),
+        costs = _uarch_costs(g, arch) if uarch else None
+        if uarch and costs is None:
+            return None
+        payload, cid_map, rel_list = _serialize_egraph(
+            g, root, max_states, uarch_costs=costs)
+        command = [binary] + (["--uarch-extract"] if uarch else [])
+        r = subprocess.run(command, input=payload.encode("utf-8"),
                            capture_output=True, timeout=60)
     except Exception:
         return None
@@ -1031,21 +1071,21 @@ def _run_extract_rust(g, root, max_states):
         return None
 
 
-def extract_dag_exact(g, root, max_states=4096):
-    """Extraction DAG-aware bornée (nom conservé pour compatibilité).
+def extract_dag_exact(g, root, max_states=4096, uarch=False, arch=None):
+    """Extraction DAG-aware bornée, avec pondération uarch optionnelle.
 
-    0.6.1 : avec `AEGIS_RUST_EXTRACT=1` et len(g.classes) >= 12, le kernel
-    Rust egraph_extract.rs est tentée en premier (branch-and-bound avec
-    bitset). Toute défaillance bascule sur l'implémentation Python
-    d'origine (fail-soft, repli glouton inclus)."""
+    `uarch=True` utilise les latences approximatives de `uarch_twin` comme
+    poids de recherche. Lean 4 reste l'unique juge des candidats ; tout
+    échec du modèle ou du kernel rétablit le coût abstrait fail-soft."""
+    costs = _uarch_costs(g, arch) if uarch else None
     if _EXTRACT_OPT_IN and len(g.classes) >= _EXTRACT_MIN_CLASSES:
-        tree = _run_extract_rust(g, root, max_states)
+        tree = _run_extract_rust(g, root, max_states, uarch=uarch, arch=arch)
         if tree is not None:
             return tree
-    return _extract_dag_exact_py(g, root, max_states)
+    return _extract_dag_exact_py(g, root, max_states, uarch_costs=costs)
 
 
-def _extract_dag_exact_py(g, root, max_states=4096):
+def _extract_dag_exact_py(g, root, max_states=4096, uarch_costs=None):
     """Extraction DAG-aware bornée — implémentation Python de référence
     (ex-`extract_dag_exact`, renommé en 0.6.1 pour le branchement Rust P1).
 
@@ -1060,6 +1100,13 @@ def _extract_dag_exact_py(g, root, max_states=4096):
 
     class _Budget(Exception):
         pass
+
+    def node_cost(node):
+        if node[0] in ("var", "const"):
+            return 0
+        if uarch_costs is not None:
+            return uarch_costs[node[0]]
+        return op_cost(node[0])
 
     # Fermeture descendante des classes atteignables.
     rel = set()
@@ -1103,7 +1150,7 @@ def _extract_dag_exact_py(g, root, max_states=4096):
             child_max[ref] = max(child_max[ref], cost)
             if pending[ref] == 0:
                 node = g.classes[parent][index]
-                candidate = op_cost(node[0]) + child_max[ref]
+                candidate = node_cost(node) + child_max[ref]
                 if candidate < lb[parent]:
                     lb[parent] = candidate
                     heapq.heappush(ready, (candidate, parent))
@@ -1137,7 +1184,7 @@ def _extract_dag_exact_py(g, root, max_states=4096):
                 if any(lb.get(c, float("inf")) == float("inf")
                        for c in child_ids):
                     continue
-                total = op_cost(node[0])
+                total = node_cost(node)
                 ok = True
                 for c in child_ids:
                     ccost = solve(c)
