@@ -169,7 +169,7 @@ class TestProcessGroupCleanup(unittest.TestCase):
                         with open(f"/proc/{child_pid}/stat",
                                   encoding="ascii") as handle:
                             state = handle.read().split()[2]
-                    except FileNotFoundError:
+                    except (FileNotFoundError, ProcessLookupError):
                         break
                     if state == "Z":
                         break
@@ -210,7 +210,7 @@ class TestProcessGroupCleanup(unittest.TestCase):
                     with open(f"/proc/{child_pid}/stat",
                               encoding="ascii") as handle:
                         state = handle.read().split()[2]
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 if state == "Z":
                     break
@@ -250,7 +250,7 @@ class TestProcessGroupCleanup(unittest.TestCase):
                     with open(f"/proc/{child_pid}/stat",
                               encoding="ascii") as handle:
                         state = handle.read().split()[2]
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 if state == "Z":
                     break
