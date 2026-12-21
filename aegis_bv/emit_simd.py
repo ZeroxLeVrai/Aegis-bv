@@ -140,20 +140,23 @@ def _extract_scalar(width, name, lane):
 
 
 def _perm_indices(mask, lanes):
-    """Indices de voies (2 bits chacun) d'un masque vperm32 — fail-closed."""
-    idx = [(mask >> (2 * k)) & 3 for k in range(lanes)]
-    if any(i >= lanes for i in idx):
-        raise SimdEmitRefused(
-            f"vperm32 : indice de voie hors vecteur ({lanes} voies)")
-    return idx
+    """Indices compacts d'un masque vperm32 pour 4, 8 ou 16 voies."""
+    if lanes not in (4, 8, 16):
+        raise SimdEmitRefused(f"vperm32 : nombre de voies invalide ({lanes})")
+    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
+        raise SimdEmitRefused("vperm32 : masque constant invalide")
+    index_bits = (lanes - 1).bit_length()
+    field_mask = (1 << index_bits) - 1
+    return [(mask >> (index_bits * k)) & field_mask
+            for k in range(lanes)]
 
 
 def _perm_control(width, idx, lang):
     """Vecteur de contrôle constant pour permutevar (ordre hi→lo).
 
-    256 : _mm256_set_epi32 (8 voies) ; 512 : _mm512_set_epi32 (16 voies).
-    Les indices 0..3 tiennent dans les 3/4 bits lus par
-    permutevar8x32/permutexvar — zéro extension implicite exacte."""
+    256 : _mm256_set_epi32 (8 voies, indices 0..7) ; 512 :
+    _mm512_set_epi32 (16 voies, indices 0..15). Les champs compacts sont
+    convertis en lanes 32 bits sans approximation."""
     fn = "_mm256_set_epi32" if width == 256 else "_mm512_set_epi32"
     args = ", ".join(str(i) for i in reversed(idx))
     return f"{fn}({args})"
@@ -387,9 +390,13 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
                             f"{a}, {mask & 0xFF});")
             else:
                 idx = _perm_indices(mask, width // 32)
-                body.append(f"    {I['ty']} {v} = "
-                            f"{'_mm256_permutevar8x32_epi32' if width == 256 else '_mm512_permutexvar_epi32'}"
-                            f"({a}, {_perm_control(width, idx, 'c')});")
+                control = _perm_control(width, idx, 'c')
+                if width == 256:
+                    body.append(f"    {I['ty']} {v} = "
+                                f"_mm256_permutevar8x32_epi32({a}, {control});")
+                else:
+                    body.append(f"    {I['ty']} {v} = "
+                                f"_mm512_permutexvar_epi32({control}, {a});")
         else:
             fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
                   else I["xor"] if op.startswith("vxor") else I["slli"])
@@ -576,9 +583,13 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
                             f"{a}, {mask & 0xFF});")
             else:
                 idx = _perm_indices(mask, width // 32)
-                body.append(f"    let {v} = "
-                            f"{'_mm256_permutevar8x32_epi32' if width == 256 else '_mm512_permutexvar_epi32'}"
-                            f"({a}, {_perm_control(width, idx, 'rust')});")
+                control = _perm_control(width, idx, 'rust')
+                if width == 256:
+                    body.append(f"    let {v} = "
+                                f"_mm256_permutevar8x32_epi32({a}, {control});")
+                else:
+                    body.append(f"    let {v} = "
+                                f"_mm512_permutexvar_epi32({control}, {a});")
         else:
             fn = (I["add"] if op == "vadd32" else I["sub"] if op == "vsub32"
                   else I["xor"] if op.startswith("vxor") else I["slli"])

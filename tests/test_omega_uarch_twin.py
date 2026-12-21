@@ -203,6 +203,36 @@ class TestRegisterAllocation(Base):
         self.assertTrue(r["ok"])
 
 
+class TestRegisterPressureProfile(Base):
+    def test_independent_values_reach_expected_peak(self):
+        prog = [("add", 0, 1, 0, 0), ("xor", 0, 1, 0, 0),
+                ("add", 3, 4, 0, 0)]
+        pressure = ut.register_pressure(prog, [0], 2)
+        self.assertTrue(pressure["ok"])
+        self.assertEqual(pressure["max_live"], 4)
+        self.assertEqual(pressure["timeline"], [3, 2, 1])
+        result = ut.evaluate(prog, [0], 2, 64, use_native=False)
+        self.assertEqual(result["register_pressure"], 4)
+        self.assertEqual(result["register_pressure_timeline"], [3, 2, 1])
+
+    def test_dependent_chain_releases_sources(self):
+        prog = [("add", 0, 2, 0, 0), ("xor", 3, 2, 0, 0),
+                ("and", 4, 2, 0, 0)]
+        pressure = ut.register_pressure(prog, [0, 1], 1)
+        self.assertEqual(pressure["max_live"], 3)
+        self.assertEqual(pressure["timeline"], [2, 2, 1])
+        self.assertEqual(pressure["final_live"], 1)
+
+    def test_invalid_forward_reference_is_refused(self):
+        with self.assertRaises(ValueError):
+            ut.register_pressure([("add", 4, 0, 0, 0)], [], 1)
+
+    def test_empty_program_has_zero_pressure(self):
+        self.assertEqual(ut.register_pressure([], [], 1),
+                         {"ok": True, "max_live": 0, "timeline": [],
+                          "final_live": 0})
+
+
 class TestParityNative(Base):
     @unittest.skipUnless(HAVE_RUSTC, "rustc indisponible")
     def test_native_compiles(self):

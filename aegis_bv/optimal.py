@@ -81,15 +81,45 @@ def prove_optimal_in_space(spec, consts, n_inputs, best_cost, width=64,
     return "PROVED_OPTIMAL_IN_SPACE", cert
 
 
-def check_lrat_external(path, checker=None):
-    """EXPERIMENTAL (non exercé en CI — aucun checker LRAT installé).
-    Plomberie optionnelle, FAIL-CLOSED : sans checker binaire vérifié,
-    on ne renforce JAMAIS un statut."""
+def _certificate_error(path):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(1024 * 1024)
+    except OSError as exc:
+        return str(exc)
+    if not data.strip():
+        return "certificat vide"
+    if b"\x00" in data:
+        return "certificat binaire ou tronqué"
+    return None
+
+
+def check_lrat_external(path, checker=None, timeout=1800):
+    """Vérifie un certificat LRAT/DRAT avec un checker externe fail-closed.
+
+    ``checker`` peut être un exécutable ou une liste de commande ; pour
+    ``drat-trim``, passer la formule CNF dans cette liste avant le chemin du
+    certificat. Aucun résultat externe ne renforce un statut Lean.
+    """
     checker = checker or shutil.which("lrat-check") or shutil.which("drat-trim")
-    if checker is None or not os.path.exists(path):
+    if checker is None or not os.path.isfile(path):
         return "NO_CHECKER", None
-    r = subprocess.run([checker, path], capture_output=True, text=True,
-                       timeout=1800)
-    if r.returncode != 0:
-        return "LRAT_REJECTED", (r.stdout or "") + (r.stderr or "")
-    return "LRAT_CHECKED", (r.stdout or "")[-400:]
+    command = list(checker) if isinstance(checker, (list, tuple)) else [checker]
+    if not command or not all(isinstance(part, str) for part in command):
+        return "NO_CHECKER", None
+    name = os.path.basename(command[0]).lower()
+    kind = "DRAT" if "drat" in name or path.lower().endswith(".drat") else "LRAT"
+    problem = _certificate_error(path)
+    if problem is not None:
+        return kind + "_INVALID", problem
+    try:
+        result = subprocess.run(command + [path], capture_output=True,
+                                text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return kind + "_TIMEOUT", "checker externe expiré"
+    except OSError as exc:
+        return kind + "_ERROR", str(exc)
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0:
+        return kind + "_REJECTED", output
+    return kind + "_CHECKED", (result.stdout or "")[-400:]

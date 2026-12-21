@@ -257,5 +257,58 @@ class TestLaneSynth041(unittest.TestCase):
                                            3, width=256))
 
 
+class TestLaneCrossingPermutation(unittest.TestCase):
+    @staticmethod
+    def _mask(indices, width):
+        index_bits = (width // 32 - 1).bit_length()
+        return sum(index << (index_bits * k)
+                   for k, index in enumerate(indices))
+
+    def test_reverse_permutation_crosses_128_bit_lanes(self):
+        for width in (128, 256, 512):
+            lanes = width // 32
+            a = sum((0x10203040 + k) << (32 * k)
+                    for k in range(lanes))
+            indices = list(reversed(range(lanes)))
+            mask = self._mask(indices, width)
+            got = ir_eval("vperm32", a, mask, width=width)
+            expected = sum(((a >> (32 * src)) & 0xFFFFFFFF) << (32 * k)
+                           for k, src in enumerate(indices))
+            self.assertEqual(got, expected, msg=f"width={width}")
+
+    def test_lean_emission_uses_all_wide_lanes(self):
+        for width in (256, 512):
+            lanes = width // 32
+            mask = self._mask(list(reversed(range(lanes))), width)
+            code = prog_to_lean([("vperm32", 0, 1, 0, 0)], [mask], 1,
+                                width=width)
+            self.assertEqual(code.count("BitVec.extractLsb'"), lanes)
+
+    def test_native_permutation_argument_order(self):
+        from emit_simd import emit_simd_c, emit_simd_rust
+        for width in (128, 256, 512):
+            lanes = width // 32
+            mask = self._mask(list(reversed(range(lanes))), width)
+            res = {"status": "PROVED", "width": width, "hypotheses": [],
+                   "prog": [("vperm32", 0, 1, 0, 0)], "consts": [mask],
+                   "lean": "cert"}
+            c = emit_simd_c(res, 1)
+            rust = emit_simd_rust(res, 1)
+            if width == 256:
+                self.assertIn("_mm256_permutevar8x32_epi32(x, "
+                              "_mm256_set_epi32", c)
+                self.assertIn("_mm256_permutevar8x32_epi32(x, "
+                              "_mm256_set_epi32", rust)
+            elif width == 512:
+                self.assertIn("_mm512_permutexvar_epi32(_mm512_set_epi32",
+                              c)
+                self.assertIn("_mm512_permutexvar_epi32(_mm512_set_epi32",
+                              rust)
+
+    def test_negative_permutation_mask_is_refused(self):
+        with self.assertRaises(ValueError):
+            ir_eval("vperm32", 0, -1, width=256)
+
+
 if __name__ == "__main__":
     unittest.main()

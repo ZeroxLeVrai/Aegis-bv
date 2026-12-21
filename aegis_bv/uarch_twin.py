@@ -58,8 +58,8 @@ __all__ = [
     "bench_before_after", "compile_native", "disable_native", "emit_llvm",
     "emit_asm", "evaluate", "evaluate_bulk", "mca_metrics",
     "native_available", "op_uarch_latency", "pareto_front", "parse_mca_output",
-    "rank_key_fn", "refine_with_mca", "score_candidate", "self_test",
-    "sha256_text",
+    "rank_key_fn", "register_pressure", "refine_with_mca", "score_candidate",
+    "self_test", "sha256_text",
 ]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1039,6 +1039,61 @@ def _schedule(mops, ai: int, use_ports: bool) -> Tuple[int, List[int]]:
     return total, busy
 
 
+def register_pressure(prog, consts=(), n_inputs=1):
+    """Profil SSA des ranges de vie et du pic de registres nécessaires.
+
+    Le timeline compte les valeurs vivantes après chaque instruction IR ;
+    ``max_live`` inclut aussi la destination pendant son instruction. Les
+    constantes de shift immédiat ne sont pas comptées comme registres.
+    """
+    if not isinstance(n_inputs, int) or isinstance(n_inputs, bool) \
+            or n_inputs < 0:
+        raise ValueError("n_inputs invalide")
+    consts = list(consts)
+    n_base = n_inputs + len(consts)
+    if not prog:
+        return {"ok": True, "max_live": 0, "timeline": [], "final_live": 0}
+    count = n_base + len(prog)
+    last = [-1] * count
+    reads = []
+    for index, inst in enumerate(prog):
+        if len(inst) != 5:
+            raise ValueError("instruction IR mal formée")
+        op = inst[0]
+        if op in _IMM_SHIFT:
+            refs = (inst[1],)
+        elif op in _ARITY3:
+            refs = (inst[1], inst[2], inst[3])
+        elif _ir.EXT_ARITY.get(op) == 1:
+            refs = (inst[1],)
+        else:
+            refs = (inst[1], inst[2])
+        for value in refs:
+            if not isinstance(value, int) or isinstance(value, bool) \
+                    or not 0 <= value < n_base + index:
+                raise ValueError("référence SSA invalide")
+            last[value] = index
+        reads.append(refs)
+    final = count - 1
+    last[final] = len(prog)
+    live = {value for value in range(n_base) if last[value] >= 0}
+    timeline = []
+    max_live = 0
+    for index, refs in enumerate(reads):
+        dest = n_base + index
+        needed = last[dest] >= index
+        during = len(live) + int(needed and dest not in live)
+        max_live = max(max_live, during)
+        for value in refs:
+            if last[value] == index:
+                live.discard(value)
+        if needed:
+            live.add(dest)
+        timeline.append(len(live))
+    return {"ok": True, "max_live": max_live, "timeline": timeline,
+            "final_live": len(live)}
+
+
 def _analyse(prog, consts, n_inputs, width, arch) -> Dict[str, Any]:
     if arch not in ARCHES:
         return {"ok": False, "codes": ["arch_unknown"], "arch": arch}
@@ -1049,6 +1104,7 @@ def _analyse(prog, consts, n_inputs, width, arch) -> Dict[str, Any]:
                 "arch": arch, "width": width}
     cycles, busy = _schedule(be.mops, ai, True)
     crit, _ = _schedule(be.mops, ai, False)
+    pressure = register_pressure(prog, consts, n_inputs)
     uops = len(be.mops)
     energy = sum(_table(ai, m[0])[3] for m in be.mops)
     nbytes = sum(_table(ai, m[0])[4] for m in be.mops)
@@ -1059,6 +1115,8 @@ def _analyse(prog, consts, n_inputs, width, arch) -> Dict[str, Any]:
         "ipc_milli": (uops * 1000) // cycles if cycles else 0,
         "code_bytes": nbytes, "energy_pj": energy,
         "max_regs": be.max_regs, "spills": be.spills,
+        "register_pressure": pressure["max_live"],
+        "register_pressure_timeline": pressure["timeline"],
         "port_busy": busy, "asm_sha256": sha256_text(text),
         "ir_cost": _ir.prog_cost(prog), "asm": text,
         "engine": "python",
@@ -1086,7 +1144,8 @@ def port_pressure(prog, consts, n_inputs, width=64, arch=DEFAULT_ARCH):
             "bottleneck": worst,
             "bottleneck_cycles": busy[worst],
             "cycles": ref["cycles"],
-            "uops": ref["uops"]}
+            "uops": ref["uops"],
+            "register_pressure": ref["register_pressure"]}
 
 
 # ─────────────────────────────── Noyau natif ─────────────────────────────────

@@ -174,6 +174,24 @@ def simd_width_ok(op, width):
     return False
 
 
+def vperm32_indices(mask, width):
+    """Indices compacts d'une permutation de voies 32 bits.
+
+    Deux bits pour 128 bits, trois pour 256 et quatre pour 512. Les bits
+    de remplissage au-dessus du masque utile sont ignorés, comme les bits
+    de contrôle inutilisés des intrinsèques x86.
+    """
+    if width not in (128, 256, 512):
+        raise ValueError(f"vperm32 : largeur non vectorielle : {width}")
+    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
+        raise ValueError("vperm32 : masque constant entier non négatif requis")
+    lanes = width // 32
+    index_bits = (lanes - 1).bit_length()
+    field_mask = (1 << index_bits) - 1
+    return [(mask >> (index_bits * k)) & field_mask
+            for k in range(lanes)]
+
+
 @lru_cache(maxsize=None)
 def mask_for(width):
     if width not in WIDTHS:
@@ -470,15 +488,8 @@ def ir_eval(op, a, b, c=0, width=64, imm=0):
             lane = int(imm) & (width // 32 - 1)
             return _lane_put(a, width, lane, b)
         if op == "vperm32":
-            lanes = width // 32
             out = 0
-            for k in range(lanes):
-                src = (b >> (2 * k)) & 3
-                if src >= lanes:
-                    raise ValueError(
-                        f"vperm32 : indice de voie {src} hors vecteur "
-                        f"({lanes} voies) — permutation intra-vecteur "
-                        "uniquement (fail-closed)")
+            for k, src in enumerate(vperm32_indices(b, width)):
                 out |= _lane_get(a, width, src) << (32 * k)
             return out
         if op == "vsaddsat32":
@@ -936,7 +947,8 @@ def prog_to_lean(prog, consts, n_inputs, cfg=None, width=64, width_sym=None):
             e = _lean_concat(parts)
         elif op == "vperm32":
             mask = consts[r2 - n_inputs]
-            parts = [_lean_lanes(a, width, 32 * ((mask >> (2 * k)) & 3), 32)
+            indices = vperm32_indices(mask, width)
+            parts = [_lean_lanes(a, width, 32 * indices[k], 32)
                      for k in range(width // 32 - 1, -1, -1)]
             e = _lean_concat(parts)
         elif op in ("vsaddsat32", "vssubsat32"):
