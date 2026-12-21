@@ -20,20 +20,40 @@ No Mathlib, no `sorry`.
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.6.4 — unified architectural pivot
+## Aegis-bv 0.6.4 — Final Release: Unified Architectural Pivot
 
-- **Polynomial reduction.** Modular Horner normalization and equal-coefficient
-  factorization reduce dense arithmetic before SMT/Lean; the `poly → constmul`
-  chain also turns constant multiplications into shifts when profitable.
+### What's new
+
+- **Polynomial and arithmetic reduction.** Modular Horner normalization,
+  equal-coefficient factorization and the `poly → constmul` chain reduce dense
+  arithmetic before SMT/Lean. Constant multiplications become shifts whenever
+  this gives a strict cost improvement.
 - **Memory lifting.** Read-only `noalias` loads with constant or typed symbolic
-  GEP indices become fresh typed inputs, with same-block/same-type aliasing and
-  the original loads preserved in LLVM IR.
-- **Proof routing.** Linear polynomial candidates with 1–6 inputs use the
-  `toNat + omega` path (including batch certification), while nonlinear and
-  bitwise-unsupported cases remain fail-closed.
-- **Optional uarch extraction.** `egraph_extract.rs --uarch-extract` can use
-  approximate `uarch_twin` latencies as a heuristic; Lean 4 remains the only
-  final judge.
+  GEP indices become fresh typed inputs. Aliasing is restricted to the same
+  block and the same load type; the original LLVM loads remain unchanged.
+- **Multi-input proof routing.** `hlt`…`hlt6` bounds cover signatures with 1–6
+  inputs. Linear polynomial candidates use `toNat + omega`, including batch
+  certification; nonlinear and unsupported bitwise cases remain fail-closed.
+- **Optional micro-architectural extraction.** `egraph_extract.rs
+  --uarch-extract` can use approximate `uarch_twin` latencies as a heuristic.
+  Lean 4 remains the only final judge.
+- **Consistent release metadata.** The package, `pyproject.toml`, README,
+  changelog and release tests are aligned on `0.6.4`.
+
+### PyPI
+
+```bash
+pip install aegis-bv==0.6.4
+```
+
+### Verification
+
+- 1332 tests pass locally, with 61 environment-dependent skips.
+- Golden verdicts are conform.
+- Lean 4 and Bitwuzla integration checks remain required in CI.
+
+All transformations remain generators re-verified against the original
+specification. Lean 4, the TCB and the proof/oracle chain are not weakened.
 
 ## Aegis-bv 0.6.3 — community workflows & fail-soft integrations
 

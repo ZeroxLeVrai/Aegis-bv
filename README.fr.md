@@ -20,21 +20,43 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.6.4 — pivot architectural unifié
+## Aegis-bv 0.6.4 — Release finale : pivot architectural unifié
 
-- **Réduction polynomiale.** Normalisation modulaire de Horner et factorisation
-  des coefficients égaux avant SMT/Lean ; la chaîne `poly → constmul` transforme
-  aussi les multiplications constantes en shifts quand c’est profitable.
+### Nouveautés
+
+- **Réduction polynomiale et arithmétique.** Normalisation modulaire de Horner,
+  factorisation des coefficients égaux et chaînage `poly → constmul` réduisent
+  les calculs denses avant SMT/Lean. Les multiplications par constante deviennent
+  des shifts lorsque cela apporte un gain strict de coût.
 - **Levage mémoire.** Les loads `noalias` en lecture seule avec indices GEP
-  constants ou symboliques typés deviennent des entrées fraîches typées, avec
-  aliasing limité au même bloc et au même type ; les loads LLVM d’origine sont
+  constants ou symboliques typés deviennent des entrées fraîches typées. L’aliasing
+  est limité au même bloc et au même type de load ; les loads LLVM d’origine sont
   conservés.
-- **Routage des preuves.** Les candidats polynomiaux linéaires à 1–6 entrées
-  utilisent `toNat + omega`, y compris en certification par lot ; les cas non
-  linéaires ou bit-à-bit non supportés restent fail-closed.
-- **Extraction uarch optionnelle.** `egraph_extract.rs --uarch-extract` peut
-  utiliser les latences approximatives de `uarch_twin` comme heuristique ; Lean 4
-  reste le seul juge final.
+- **Routage des preuves multi-entrées.** Les bornes `hlt`…`hlt6` couvrent les
+  signatures de 1 à 6 entrées. Les candidats polynomiaux linéaires utilisent
+  `toNat + omega`, y compris en certification par lot ; les cas non linéaires ou
+  bit-à-bit non supportés restent fail-closed.
+- **Extraction micro-architecturale optionnelle.** `egraph_extract.rs
+  --uarch-extract` peut utiliser les latences approximatives de `uarch_twin`
+  comme heuristique. Lean 4 reste le seul juge final.
+- **Métadonnées de release cohérentes.** Le paquet, `pyproject.toml`, les README,
+  le changelog et les tests de release sont alignés sur `0.6.4`.
+
+### PyPI
+
+```bash
+pip install aegis-bv==0.6.4
+```
+
+### Vérification
+
+- 1332 tests passent localement, avec 61 skips dépendants de l’environnement.
+- Les verdicts dorés sont conformes.
+- Les validations d’intégration Lean 4 et Bitwuzla restent requises en CI.
+
+Toutes les transformations restent des générateurs revérifiés contre la
+spécification originale. Lean 4, le TCB et la chaîne de preuve/oracles ne sont
+pas affaiblis.
 
 ## Aegis-bv 0.6.3 — workflows communauté et intégrations fail-soft
 
