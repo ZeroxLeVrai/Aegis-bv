@@ -43,6 +43,10 @@ No Mathlib, no `sorry`.
 - External models, official packs and solver binaries are optional. Missing
   dependencies produce explicit `UNAVAILABLE` diagnostics; no unproved artifact
   or certificate is invented.
+- **Performance without weakening proofs.** The Rust engine and frontend retain
+  `-O3` with fat LTO, native binaries are stripped, IR variants differing only
+  in an unused immediate field are proved once, and the Colab menu initializes
+  only once.
 
 For the optional adapters, set `AEGIS_AI_COMMAND` to a local JSON-producing
 model command, `AEGIS_OFFICIAL_DB_PATH` to a validated pack, and

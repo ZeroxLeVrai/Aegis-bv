@@ -213,7 +213,7 @@ def main():
         sys.argv.remove("--menu")
         sys.argv[0] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "menu.py")
         import menu
-        return menu.main()
+        return menu.main(initialized=True)
     install_all()
     if len(sys.argv) > 1:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis_bv"))

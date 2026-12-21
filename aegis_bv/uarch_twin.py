@@ -67,7 +67,8 @@ _BUILD_DIR = os.path.join(_HERE, ".build")
 _BIN = os.path.join(_BUILD_DIR, "aegis_uarch_twin")
 _KERNEL_SRC = os.path.join(_HERE, "uarch_twin_kernel.rs")
 _STAMP = os.path.join(_BUILD_DIR, "uarch_twin.stamp")
-_FLAGS = ("-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1")
+_FLAGS = ("-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1",
+          "-C", "strip=symbols")
 
 ARCHES = ("x86_64_zen4", "x86_64_golden_cove", "arm64_neoverse_v2", "riscv64_u74")
 DEFAULT_ARCH = "x86_64_zen4"

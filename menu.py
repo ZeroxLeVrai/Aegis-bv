@@ -324,11 +324,12 @@ MODES = {"1": mode_optimize, "2": mode_analyze, "3": mode_scan,
          "4": mode_demo, "5": mode_scan_consts, "6": mode_about}
 
 
-def main():
+def main(initialized=False):
     # Langue AU TOUT DÉBUT (avant l'installation de l'environnement).
-    select_language_interactive()
-    from colab_setup import install_all
-    install_all()
+    if not initialized:
+        select_language_interactive()
+        from colab_setup import install_all
+        install_all()
     while True:
         print(_menu_box())
         choice = input(tr("menu.choice_prompt")).strip().lower()

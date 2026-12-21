@@ -59,7 +59,7 @@ _EXTRACT_STAMP = os.path.join(_EXTRACT_BUILD_DIR, "extract.stamp")
 _EXTRACT_FLAGS = (["-C", "opt-level=0"]
                   if os.environ.get("AEGIS_EMULATED") else
                   ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                   "-C", "panic=abort"])
+                   "-C", "panic=abort", "-C", "strip=symbols"])
 _EXTRACT_LOCK = threading.Lock()
 # 0.6.1 : kernel Rust ON par défaut (fallback fail-soft vers Python).
 # Désactiver avec AEGIS_RUST_EXTRACT=0.

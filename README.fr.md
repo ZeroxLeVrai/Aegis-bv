@@ -46,6 +46,10 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 - Les modèles externes, packs officiels et solveurs sont optionnels. Une
   dépendance absente produit un diagnostic `UNAVAILABLE` explicite ; aucun
   artefact ou certificat non prouvé n'est inventé.
+- **Performance sans affaiblir les preuves.** Le moteur Rust et le frontend
+  conservent `-O3` avec LTO fat, les binaires natifs sont strippés, les variantes
+  IR ne différant que par un champ immédiat inutilisé ne sont prouvées qu’une
+  fois, et le menu Colab s’initialise une seule fois.
 
 Pour les adaptateurs optionnels, définir `AEGIS_AI_COMMAND` vers une commande
 locale produisant du JSON, `AEGIS_OFFICIAL_DB_PATH` vers un pack validé, et
