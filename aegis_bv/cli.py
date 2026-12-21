@@ -41,6 +41,68 @@ def _auto_name(spec_prog):
     return "aegis_" + "".join(ch for ch in ops if ch.isalpha())[:16]
 
 
+def _toolchain_fingerprint():
+    try:
+        try:
+            from toolchain import fingerprint
+        except ImportError:
+            from aegis_bv.toolchain import fingerprint
+        return fingerprint()
+    except Exception:
+        return {"available": False}
+
+
+def _with_toolchain(payload):
+    if not isinstance(payload, dict):
+        return payload
+    payload = dict(payload)
+    payload["toolchain"] = _toolchain_fingerprint()
+    return payload
+
+
+def _dump_json(path, payload, *, indent=2, ensure_ascii=True):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(_with_toolchain(payload), f, indent=indent,
+                  ensure_ascii=ensure_ascii, default=str)
+
+
+_PROVED_STATUSES = frozenset(("PROVED", "CACHED", "CACHED_EXHAUSTIVE"))
+_CANDIDATE_STATUSES = _PROVED_STATUSES | frozenset(("CANDIDATE",))
+_ANY_STATUSES = _CANDIDATE_STATUSES | frozenset(("FAILED", "BUDGET_EXHAUSTED"))
+
+
+def _require_exit(args, res, code, lean_status=None, artifact_written=False):
+    requirement = getattr(args, "require", None)
+    if requirement is None or code == 0:
+        return code
+    res = res or {}
+    status = "PROVED" if artifact_written or lean_status == "OK" else res.get("status")
+    if requirement == "proved":
+        return code
+    if requirement == "candidate":
+        if status in _CANDIDATE_STATUSES and res.get("prog") is not None:
+            return 0
+    elif requirement == "any" and status in _ANY_STATUSES:
+        return 0
+    return code
+
+
+def _scan_require_exit(args, report, code):
+    requirement = getattr(args, "require", None)
+    if requirement is None:
+        return code
+    if requirement == "any":
+        return 0 if code in (0, 2, 4) else code
+    statuses = [b.get("status") for b in (report.get("blocks") or [])]
+    if requirement == "candidate":
+        if any(status in _CANDIDATE_STATUSES for status in statuses):
+            return 0
+        return code if code else 2
+    proved = (code == 0 and report.get("artifact_written")
+              and report.get("lean_status") == "OK")
+    return 0 if proved else (code if code else 2)
+
+
 def _write_json(args, name, spec_cost, res, lean_status, artifact_written, artifact=None):
     if not args.json:
         return
@@ -49,8 +111,7 @@ def _write_json(args, name, spec_cost, res, lean_status, artifact_written, artif
                "lean_status": lean_status, "artifact_written": artifact_written}
     if artifact is not None:
         payload["artifact"] = artifact
-    with open(args.json, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, default=str)
+    _dump_json(args.json, payload)
 
 
 def _parse_demanded(text):
@@ -264,14 +325,14 @@ def _run_scan(args):
         print(tr("cli.scan_skipped", func=s["func"], reason=s["reason"]))
     if not blocks:
         print(tr("cli.scan_no_blocks"))
+        report = {"mode": "scan-file", "blocks": [], "skipped": skipped,
+                  "artifact_written": False, "lean_status": "NO_ARTIFACT"}
         if args.json:
-            with open(args.json, "w", encoding="utf-8") as f:
-                json.dump({"mode": "scan-file", "blocks": [], "skipped": skipped,
-                           "artifact_written": False, "lean_status": "NO_ARTIFACT"}, f, indent=2)
+            _dump_json(args.json, report)
         if vec_fused:
             print(tr("cli.vectorize_only_ok", n=len(vec_fused)))
-            return 0
-        return 2
+            return _scan_require_exit(args, report, 0)
+        return _scan_require_exit(args, report, 2)
     workers = max(1, min(4, plan_threads, len(blocks)))
     per_threads = max(1, plan_threads // workers)
 
@@ -348,12 +409,11 @@ def _run_scan(args):
     if not entries:
         print(tr("cli.scan_no_candidates"))
         if args.json:
-            with open(args.json, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2, default=str)
+            _dump_json(args.json, report)
         if vec_fused:
             print(tr("cli.vectorize_only_ok", n=len(vec_fused)))
-            return 0
-        return 2
+            return _scan_require_exit(args, report, 0)
+        return _scan_require_exit(args, report, 2)
 
     out_dir = os.path.dirname(os.path.abspath(out))
     import tempfile
@@ -377,9 +437,8 @@ def _run_scan(args):
             report["lean_status"] = "PARTIAL"
             report["unproved"] = missing
             if args.json:
-                with open(args.json, "w", encoding="utf-8") as f:
-                    json.dump(report, f, indent=2, default=str)
-            return 4
+                _dump_json(args.json, report)
+            return _scan_require_exit(args, report, 4)
 
         if used_fallback:
             # Les sous-lots ont été prouvés SÉPARÉMENT : la concaténation
@@ -402,9 +461,8 @@ def _run_scan(args):
                          info=str(info)[:300]))
                 report["lean_status"] = "PARTIAL"
                 if args.json:
-                    with open(args.json, "w", encoding="utf-8") as f:
-                        json.dump(report, f, indent=2, default=str)
-                return 4
+                    _dump_json(args.json, report)
+                return _scan_require_exit(args, report, 4)
 
         os.replace(tmp, out)
         tmp = None
@@ -460,9 +518,8 @@ def _run_scan(args):
             except Exception as e:
                 print(tr("cli.rewrite_error", e=e))
         if args.json:
-            with open(args.json, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2, default=str)
-        return 0
+            _dump_json(args.json, report)
+        return _scan_require_exit(args, report, 0)
     finally:
         if tmp and os.path.exists(tmp):
             os.remove(tmp)
@@ -979,6 +1036,12 @@ def main(argv=None):
                     help="0.5.0 : fichier de sortie (alias -o pour "
                          "--compile-c input.c -o output.c)")
     ap.add_argument("--json", default=None)
+    ap.add_argument("--self-test", action="store_true",
+                    help="0.6.2 : diagnostic de la chaîne d’outils, puis sortie")
+    ap.add_argument("--require", choices=("proved", "candidate", "any"),
+                    default=None,
+                    help="0.6.2 : filtre les codes de sortie CI selon le "
+                         "verdict (proved, candidate ou any)")
     ap.add_argument("--no-cache", action="store_true"); ap.add_argument("--fresh-cache", action="store_true")
     ap.add_argument("--trust-cache", action="store_true",
                     help="0.4.1 : mode confiance disque optionnelle — un "
@@ -1019,6 +1082,12 @@ def main(argv=None):
         os.environ["AEGIS_STRICT_TCB"] = "1"
     if args.proof_mode != "auto":
         os.environ["AEGIS_PROOF_MODE"] = args.proof_mode
+    if args.self_test:
+        try:
+            from toolchain import self_test
+        except ImportError:
+            from aegis_bv.toolchain import self_test
+        return self_test()
     # 0.4.8 : --verify-pcc — vérification d'un pack Proof-Carrying Code
     # (intégrité SHA-256 + rejeu du juge Lean 4), puis sortie immédiate
     # (code 0 = vérifié, 1 = refusé — fail-closed : sans Lean local le pack
@@ -1061,7 +1130,8 @@ def main(argv=None):
                                  max_rounds=None, max_candidates=None,
                                  max_wall_seconds=None,
                                  memory_path=None, seed=0)
-        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        print(json.dumps(_with_toolchain(report), ensure_ascii=False,
+                         indent=2, sort_keys=True))
         return omega_exit_code(report)
     # V24.1 : --sync-lean-db — import ON-DEMAND d'un pack JSON externe,
     # puis sortie immédiate (jamais appelé implicitement).
@@ -1284,7 +1354,8 @@ def main(argv=None):
     print(tr("cli.time_line", s=res["seconds"]))
     if res["status"] not in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE", "CANDIDATE") or res["prog"] is None:
         print(tr("cli.no_artifact", status=res["status"]))
-        _write_json(args, name, spec_cost, res, "NO_ARTIFACT", False); return 2
+        _write_json(args, name, spec_cost, res, "NO_ARTIFACT", False)
+        return _require_exit(args, res, 2, lean_status="NO_ARTIFACT")
     actual_cost = prog_cost(res["prog"])
     if actual_cost != res["cost"]:
         print(tr("cli.cost_mismatch", engine_cost=res["cost"], ir_cost=actual_cost))
@@ -1376,7 +1447,7 @@ def main(argv=None):
             print(tr("cli.artifact_refused", status=status,
                      info=_format_lean_info(info)))
             _write_json(args, name, spec_cost, res, status, False)
-            return 4
+            return _require_exit(args, res, 4, lean_status=status)
 
         # ── V20 : export C/Rust — génération EN MÉMOIRE avant toute écriture.
         # Lean vient d'être re-vérifié OK ci-dessus : le statut est PROVED

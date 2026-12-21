@@ -35,8 +35,14 @@ def proved_res(spec_cost=2, cost=1):
             "lean": "(théorème)", "lean_s": 0.1, "seconds": 1.0}
 
 
+def candidate_res(spec_cost=2, cost=1):
+    res = proved_res(spec_cost=spec_cost, cost=cost)
+    res["status"] = "CANDIDATE"
+    return res
+
+
 class CliCase(unittest.TestCase):
-    def _run_cli(self, tmp, res, lean_status="OK"):
+    def _run_cli(self, tmp, res, lean_status="OK", extra=()):
         out = os.path.join(tmp, "Optimized.lean")
         js = os.path.join(tmp, "report.json")
 
@@ -51,7 +57,8 @@ class CliCase(unittest.TestCase):
                 mock.patch.object(cli, "run_lean", side_effect=fake_run_lean), \
                 redirect_stdout(buf):
             code = cli.main(["--expr", "(x + x)", "--arity", "1",
-                             "--no-cache", "--out", out, "--json", js])
+                             "--no-cache", "--out", out, "--json", js]
+                            + list(extra))
         payload = None
         if os.path.exists(js):
             with open(js) as f:
@@ -136,6 +143,80 @@ class TestCostMismatch(CliCase):
     def test_correct_cost_matches_prog_cost(self):
         res = proved_res()
         self.assertEqual(prog_cost(res["prog"]), res["cost"])
+
+
+class TestRelease062Cli(CliCase):
+    def test_self_test_delegates_to_toolchain(self):
+        with mock.patch("toolchain.self_test", return_value=0) as self_test:
+            self.assertEqual(cli.main(["--self-test"]), 0)
+            self_test.assert_called_once_with()
+
+    def test_json_contains_toolchain_fingerprint(self):
+        tmp = tempfile.mkdtemp(prefix="v062_cli_")
+        try:
+            _code, _out, payload, _text = self._run_cli(tmp, proved_res())
+            self.assertIn("toolchain", payload)
+            self.assertIn("aegis", payload["toolchain"])
+            self.assertIn("python", payload["toolchain"])
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_candidate_accepts_unproved_candidate_without_artifact(self):
+        tmp = tempfile.mkdtemp(prefix="v062_cli_")
+        try:
+            code, out, payload, _text = self._run_cli(
+                tmp, candidate_res(), lean_status="FAIL",
+                extra=("--require", "candidate"))
+            self.assertEqual(code, 0)
+            self.assertFalse(os.path.exists(out))
+            self.assertFalse(payload["artifact_written"])
+            self.assertEqual(payload["lean_status"], "FAIL")
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_proved_still_refuses_unproved_candidate(self):
+        tmp = tempfile.mkdtemp(prefix="v062_cli_")
+        try:
+            code, out, _payload, _text = self._run_cli(
+                tmp, candidate_res(), lean_status="FAIL",
+                extra=("--require", "proved"))
+            self.assertEqual(code, 4)
+            self.assertFalse(os.path.exists(out))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_any_accepts_failed_pipeline_verdict(self):
+        tmp = tempfile.mkdtemp(prefix="v062_cli_")
+        try:
+            code, out, payload, _text = self._run_cli(
+                tmp, failed_res(), extra=("--require", "any"))
+            self.assertEqual(code, 0)
+            self.assertFalse(os.path.exists(out))
+            self.assertEqual(payload["result"]["status"], "FAILED")
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_any_does_not_hide_cost_mismatch(self):
+        tmp = tempfile.mkdtemp(prefix="v062_cli_")
+        try:
+            res = proved_res()
+            res["cost"] = 7
+            code, out, _payload, _text = self._run_cli(
+                tmp, res, extra=("--require", "any"))
+            self.assertEqual(code, 3)
+            self.assertFalse(os.path.exists(out))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_scan_requirement_filter(self):
+        args = mock.Mock(require="candidate")
+        report = {"blocks": [{"status": "CANDIDATE"}]}
+        self.assertEqual(cli._scan_require_exit(args, report, 4), 0)
+        args.require = "proved"
+        self.assertEqual(cli._scan_require_exit(args, report, 4), 4)
+        args.require = "any"
+        report["blocks"] = [{"status": "FAILED"}]
+        self.assertEqual(cli._scan_require_exit(args, report, 2), 0)
 
 
 @unittest.skipUnless(HAVE_ALL, "lean/rustc indisponibles")

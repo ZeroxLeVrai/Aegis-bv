@@ -3,6 +3,40 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.2 — empreinte toolchain, mémo Lean audité et CLI CI
+
+### Chaîne de preuve, cache et performance
+
+- **`toolchain.py`** : empreinte des versions du projet, de Python, Lean,
+  Bitwuzla, Rust et Clang, sel de cache dérivé des outils qui participent au
+  verdict, et diagnostic `--self-test`. Un changement de Lean ou de Bitwuzla
+  produit une nouvelle clé de cache : cache MISS, jamais de trust.
+- **`perf_trace.py`** : spans et compteurs opt-in avec
+  `AEGIS_PERF_TRACE=1`, pour attribuer le temps sans modifier les verdicts.
+- **Mémo Lean process-local** (`AEGIS_LEAN_MEMO=1`) : seules les preuves
+  réellement `OK` sont rejouées, avec audit `memo_replay` ; les CEX, FAIL et
+  timeouts ne sont jamais mémorisés et le mémo est désactivé en `--strict-tcb`.
+- **Course Rust ∥ SMT** : arrêt précoce lorsque `best_known <= lower_bound`,
+  sans affaiblir les oracles ni les preuves finales.
+- **Compilation Rust CI** : mode rapide `AEGIS_FAST_COMPILE`, correction du
+  panic `index out of bounds` pour les specs avec plus de deux entrées et
+  fermeture explicite du stamp d’extraction pour éviter les fuites de descripteurs.
+- **Lean/LSP et workers** : arrêt propre des processus, gestion des groupes
+  POSIX, diagnostics LSP fiabilisés et nettoyage des enfants Lean/SMT.
+
+### CLI et rapports
+
+- **`--self-test`** : diagnostic fail-soft de l’installation ; les outils
+  absents sont reportés `ABSENT`, seul un étage disponible mais cassé échoue.
+- **`--require {proved,candidate,any}`** : filtre les codes de sortie CI.
+  `proved` exige une preuve effective (y compris un cache prouvé),
+  `candidate` accepte aussi un candidat non prouvé **sans écrire d’artefact**,
+  et `any` accepte tout verdict pipeline. Les erreurs d’intégrité, de coût ou
+  d’export conservent leurs codes d’erreur.
+- Les rapports JSON du CLI contiennent désormais l’empreinte `toolchain`.
+- La fixture `benchmarks/golden_verdicts.json` est régénérée pour refléter le
+  passage de `feistel1` à un bloc.
+
 ## 0.6.1 — kernels Rust parser + extraction, durcissement
 
 ### Roadmap 0.6.1 — généralisations frontend & synthèse sur code réel
