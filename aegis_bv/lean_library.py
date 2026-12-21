@@ -370,7 +370,7 @@ def db_stats():
     return (len(builtin), len(db), len(db) - len(builtin))
 
 
-def sync_lean_db(path=None, verbose=False):
+def sync_lean_db(path=None, verbose=False, require_proved=False):
     """Import/synchronisation ON-DEMAND d'un pack JSON externe.
 
     path : fichier `lean_bitvec_db.json` (défaut : AEGIS_LEAN_DB_PATH).
@@ -378,6 +378,12 @@ def sync_lean_db(path=None, verbose=False):
     (écriture atomique). Retourne (accepted, rejected, out_path) ;
     chaque entrée rejetée est signalée, jamais servie."""
     path = path or os.environ.get("AEGIS_LEAN_DB_PATH")
+    if path == "official":
+        try:
+            from .official_db import sync_official_db
+        except ImportError:
+            from official_db import sync_official_db
+        return sync_official_db(verbose=verbose)
     if not path:
         raise ValueError("--sync-lean-db exige un chemin de pack "
                          "(--sync-lean-db CHEMIN ou AEGIS_LEAN_DB_PATH)")
@@ -394,6 +400,13 @@ def sync_lean_db(path=None, verbose=False):
             else "entrée non-objet"
         if reason is not None:
             rejected.append((eid, reason))
+            continue
+        proof_hash = raw.get("lean_sha") if require_proved else None
+        if require_proved and (
+                raw.get("proof_status") != "LEAN_OK"
+                or not isinstance(proof_hash, str) or len(proof_hash) != 64
+                or any(char not in "0123456789abcdefABCDEF" for char in proof_hash)):
+            rejected.append((eid, "preuve Lean officielle absente ou invalide"))
             continue
         fp_str, _entry = _build_db_entry(raw)
         if fp_str in builtin:

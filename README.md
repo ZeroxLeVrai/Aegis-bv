@@ -15,10 +15,40 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.2`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.3`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.3 — community workflows & fail-soft integrations
+
+- **Source workflows.** `--emit-patch` generates an unified Git patch from a
+  proven pure C/Rust function; `--suggest-assumes` turns CEX values into
+  conditional C/Rust/LLVM assumptions; `--audit-rewrite` compares two pure
+  implementations and returns either a formal result or an exact counterexample.
+- **Surgical search.** `--hot-only` filters C/Rust/LLVM functions marked hot;
+  `--smt-portfolio` races configurable Kissat/CaDiCaL seeds with the existing
+  Bitwuzla fallback; `--ai-propose` accepts only candidates from an explicitly
+  configured local model (`AEGIS_AI_COMMAND`) and keeps them `UNPROVED` until
+  the normal oracle chain certifies them.
+- **Official rules and compiler exports.** `--sync-lean-db official` accepts a
+  local pack configured by `AEGIS_OFFICIAL_DB_PATH`, but only entries carrying
+  `LEAN_OK` and a proof hash. `--export-compiler-rule` exports InstCombine/ISLE
+  templates from proved rules for human review.
+- **Developer workflows.** `aegis-watch` polls local C/Rust/LLVM/WAT sources;
+  `--deobfuscate-mba` reduces supported MBA patterns; the WAT frontend accepts
+  the certified SIMD128 subset (`i32x4.add/sub`, `v128` bitwise ops and
+  `i8x16.swizzle`); `--energy-report` exposes analytical pJ estimates and
+  `--emit-edge-tests` writes C/Rust edge tests only after a Lean proof.
+- External models, official packs and solver binaries are optional. Missing
+  dependencies produce explicit `UNAVAILABLE` diagnostics; no unproved artifact
+  or certificate is invented.
+
+For the optional adapters, set `AEGIS_AI_COMMAND` to a local JSON-producing
+model command, `AEGIS_OFFICIAL_DB_PATH` to a validated pack, and
+`AEGIS_KISSAT_CMD` / `AEGIS_CADICAL_CMD` to solver commands (`{seed}` is
+substituted when present). Source patches currently accept expression-bodied
+functions with fixed-width integer parameters; unsupported forms are refused.
 
 ## Aegis-bv 0.6.2 — verified toolchain, audited Lean memo & CI CLI
 
@@ -109,7 +139,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.2`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.3`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -323,7 +353,12 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.2 (current): verified toolchain fingerprint and cache salt, audited
+- 0.6.3 (current): source patches and counterexample-driven assumptions,
+  rewrite auditing, hot-only scanning, official-pack validation, SAT
+  portfolio, opt-in local AI proposals, local watch mode, compiler-rule
+  exports, MBA deobfuscation, certified Wasm SIMD subset, energy reports and
+  edge-test export; external assets remain fail-soft;
+- 0.6.2: verified toolchain fingerprint and cache salt, audited
   process-local Lean memo, early Rust/SMT race termination, opt-in
   `perf_trace`, `--self-test`, `--require {proved,candidate,any}`, toolchain
   fingerprints in JSON reports, faster Rust CI compilation and cleaner

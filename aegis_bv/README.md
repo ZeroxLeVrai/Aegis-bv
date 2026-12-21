@@ -10,6 +10,10 @@
 | `lean_judge.py` | Juge Lean bv_decide + audit axiomes, multi-largeur |
 | `frontend.py` | Frontends stricts + scanner multi-blocs |
 | `cli.py` | CLI (auto-PATH, --width/--free-consts/--demanded/--scan-file) |
+| `source_tools.py` | Sources C/Rust pures, patchs, CEX, audit et hot-only |
+| `solver_portfolio.py` | Portfolio SAT borné avec validation des modèles |
+| `ai_propose.py` / `watch.py` | Adaptateurs locaux opt-in pour modèles et fichiers |
+| `wasm_simd.py` / `mba.py` / `impact.py` | SIMD128, MBA et exports d'impact fail-soft |
 | `ci_smoke.py` | Gate CI from scratch + preuve en lot |
 
 Statuts moteur : FOUND / EXHAUSTED_NO_CANDIDATE / EXHAUSTED_WITH_HEURISTIC_DEDUP /

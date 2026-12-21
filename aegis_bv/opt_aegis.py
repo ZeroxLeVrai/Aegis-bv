@@ -162,7 +162,7 @@ _FLAG_RE = re.compile(
 
 
 def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
-                    width=64, verbose=True):
+                    width=64, verbose=True, hot_only=False):
     """Passe complète : scan → optimisation par bloc → réécriture in-place.
 
     optimize_fn : injectable (tests) ; défaut = pipeline.optimize (lean
@@ -201,6 +201,12 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
     except Exception:
         n_inlined = 0
     blocks, skipped = scan_ll_blocks(text)
+    if hot_only:
+        try:
+            from .source_tools import filter_hot_blocks
+        except ImportError:
+            from source_tools import filter_hot_blocks
+        blocks, skipped = filter_hot_blocks(blocks, skipped, text)
     ast_extra = 0
     n_islands = 0
     n_diamonds = 0
@@ -317,13 +323,13 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,
-             verbose=True):
+             verbose=True, hot_only=False):
     """Lit un module, applique la passe, écrit le résultat (atomique)."""
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     new_text, report = optimize_module(text, max_cost=max_cost,
                                        smt_instrs=smt_instrs, width=width,
-                                       verbose=verbose)
+                                       verbose=verbose, hot_only=hot_only)
     out = out or (path[:-3] + ".aegis.ll" if path.endswith(".ll")
                   else path + ".aegis.ll")
     if report["verify"] == "FAIL":
@@ -355,10 +361,12 @@ def main(argv=None):
     ap.add_argument("--max-cost", type=int, default=6)
     ap.add_argument("--smt-instrs", type=int, default=6)
     ap.add_argument("--width", type=int, default=64, choices=(8, 16, 32, 64))
+    ap.add_argument("--hot-only", action="store_true")
     args = ap.parse_args(argv)
     out, report = run_file(args.module, out=args.out,
                            max_cost=args.max_cost,
-                           smt_instrs=args.smt_instrs, width=args.width)
+                           smt_instrs=args.smt_instrs, width=args.width,
+                           hot_only=args.hot_only)
     if out is None:
         print(f"✗ opt-aegis : vérification SSA échouée "
               f"(opt -passes=verify) — module original conservé")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-bv"
-version = "0.6.2"
+version = "0.6.3"
 description = "Lean 4-certified bitvector & LLVM IR superoptimizer — discovery from scratch, proof-carrying output, zero dependencies (x86-64 / ARM64 / RISC-V)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -39,6 +39,7 @@ opt-aegis = "aegis_bv.opt_aegis:main"
 aegis-menu = "menu:main"
 cargo-aegis = "aegis_bv.cargo_aegis:main"
 aegis-playground = "app:main"
+aegis-watch = "aegis_bv.watch:main"
 
 [tool.setuptools]
 packages = ["aegis_bv"]

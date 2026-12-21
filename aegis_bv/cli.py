@@ -114,6 +114,57 @@ def _write_json(args, name, spec_cost, res, lean_status, artifact_written, artif
     _dump_json(args.json, payload)
 
 
+def _report_json(report, args):
+    if args.json:
+        _dump_json(args.json, report)
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True,
+                         default=str))
+
+
+def _run_audit(args):
+    from source_tools import audit_files
+    report = audit_files(args.audit_rewrite[0], args.audit_rewrite[1])
+    _report_json(report, args)
+    return {"PROVED": 0, "SMT_VERIFIED": 0, "CEX": 1}.get(report.get("status"), 2)
+
+
+def _run_watch(args):
+    try:
+        from .watch import watch
+    except ImportError:
+        from watch import watch
+    try:
+        result = watch(args.watch, hot_only=args.hot_only,
+                       once=getattr(args, "watch_once", False))
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"aegis-watch: {exc}")
+        return 2
+    return 0 if result is None or all(code == 0 for code in result) else 2
+
+
+def _run_compiler_export(args):
+    from rulepack import (export_instcombine, export_isle,
+                          load_proved_rules)
+    rules = load_proved_rules()
+    directory = args.export_rules or "aegis_compiler_rules"
+    os.makedirs(directory, exist_ok=True)
+    kind = args.export_compiler_rule
+    if kind == "instcombine":
+        filename, content = "aegis_instcombine.inc", export_instcombine(rules, None)
+    else:
+        filename = "aegis_rules.isle" if kind == "isle" else "aegis_rules.cranelift.isle"
+        content = export_isle(rules)
+    path = os.path.join(directory, filename)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    _report_json({"status": "TEMPLATE", "format": kind,
+                  "rules": len(rules), "path": path}, args)
+    return 0
+
+
 def _parse_demanded(text):
     if text is None:
         return None
@@ -251,7 +302,8 @@ def _run_llvm_pass(args):
         out, report = run_file(args.llvm_pass, out=args.rewrite_ir,
                                max_cost=args.max_cost,
                                smt_instrs=args.smt_instrs,
-                               width=args.width)
+                               width=args.width,
+                               hot_only=getattr(args, "hot_only", False))
     except Exception as e:
         print(tr("cli.llvm_pass_error", e=e))
         return 2
@@ -314,6 +366,11 @@ def _run_scan(args):
     out = args.out or "Certified_Project.lean"
     try:
         blocks, skipped = scan_file(args.scan_file)
+        if getattr(args, "hot_only", False):
+            from source_tools import filter_hot_blocks
+            with open(args.scan_file, encoding="utf-8") as source_handle:
+                blocks, skipped = filter_hot_blocks(
+                    blocks, skipped, source_handle.read())
     except (OSError, ValueError) as e:
         print(tr("cli.scan_impossible", e=e))
         return 0 if vec_fused else 2
@@ -578,6 +635,17 @@ def _compile_c_mode(args):
         n_loop = 0
     from frontend import scan_ll_blocks
     blocks, skipped = scan_ll_blocks(ll)
+    if getattr(args, "hot_only", False):
+        from source_tools import hot_function_names
+        with open(src, encoding="utf-8") as source_handle:
+            hot_names = hot_function_names(source_handle.read(), "c")
+        kept = []
+        for block in blocks:
+            if str(block.get("func", "")).lstrip("@") in hot_names:
+                kept.append(block)
+            else:
+                skipped.append(dict(block, reason="hot_only_filtered"))
+        blocks = kept
     print(f"--compile-c : {len(blocks)} îlot(s) pur(s) "
           f"({len(skipped)} ignoré(s), {n_lut} table(s) pliée(s), "
           f"{n_inl} appel(s) inliné(s), {n_loop} boucle(s) réduite(s))")
@@ -1042,6 +1110,38 @@ def main(argv=None):
                     default=None,
                     help="0.6.2 : filtre les codes de sortie CI selon le "
                          "verdict (proved, candidate ou any)")
+    ap.add_argument("--source", default=None, metavar="FICHIER",
+                    help="0.6.3 : source C/Rust pure pour --emit-patch")
+    ap.add_argument("--emit-patch", default=None, metavar="CHEMIN",
+                    help="0.6.3 : génère un patch Git après preuve Lean")
+    ap.add_argument("--suggest-assumes", action="store_true",
+                    help="0.6.3 : suggère des hypothèses depuis les CEX")
+    ap.add_argument("--cex", default=None, metavar="JSON",
+                    help="0.6.3 : fichier de contre-exemples pour --suggest-assumes")
+    ap.add_argument("--audit-rewrite", nargs=2, default=None,
+                    metavar=("AVANT", "APRES"),
+                    help="0.6.3 : compare deux fonctions et retourne un CEX ou un certificat")
+    ap.add_argument("--hot-only", action="store_true",
+                    help="0.6.3 : ne traite que les fonctions marquées hot")
+    ap.add_argument("--ai-propose", action="store_true",
+                    help="0.6.3 : propositions d’un modèle local opt-in, jamais prouvées implicitement")
+    ap.add_argument("--ai-command", default=None,
+                    help="0.6.3 : commande du modèle local (défaut : AEGIS_AI_COMMAND)")
+    ap.add_argument("--smt-portfolio", action="store_true",
+                    help="0.6.3 : course Kissat/CaDiCaL multi-graines avec repli Bitwuzla")
+    ap.add_argument("--watch", default=None, metavar="DIR",
+                    help="0.6.3 : surveille localement un dossier C/Rust/LLVM/WAT")
+    ap.add_argument("--watch-once", action="store_true",
+                    help="0.6.3 : avec --watch, analyse une seule passe puis quitte")
+    ap.add_argument("--export-compiler-rule", nargs="?", const="isle",
+                    default=None, choices=("instcombine", "isle", "cranelift"),
+                    help="0.6.3 : exporte les règles prouvées en template compilateur")
+    ap.add_argument("--deobfuscate-mba", action="store_true",
+                    help="0.6.3 : réduit les expressions Mixed Boolean-Arithmetic")
+    ap.add_argument("--energy-report", action="store_true",
+                    help="0.6.3 : rapport énergétique analytique avant/après")
+    ap.add_argument("--emit-edge-tests", default=None, metavar="CHEMIN",
+                    help="0.6.3 : exporte des tests C/Rust depuis une preuve OK")
     ap.add_argument("--no-cache", action="store_true"); ap.add_argument("--fresh-cache", action="store_true")
     ap.add_argument("--trust-cache", action="store_true",
                     help="0.4.1 : mode confiance disque optionnelle — un "
@@ -1073,6 +1173,10 @@ def main(argv=None):
                     help="0.4.8 : vérifier un pack PCC (intégrité SHA-256 "
                          "+ rejeu du juge Lean 4), puis sortir")
     args = ap.parse_args(argv)
+    if args.ai_command:
+        os.environ["AEGIS_AI_COMMAND"] = args.ai_command
+    if args.smt_portfolio:
+        os.environ["AEGIS_SMT_PORTFOLIO"] = "1"
     if args.lang:
         from i18n import set_lang as _set_lang
         _set_lang(args.lang)
@@ -1088,6 +1192,12 @@ def main(argv=None):
         except ImportError:
             from aegis_bv.toolchain import self_test
         return self_test()
+    if args.audit_rewrite:
+        return _run_audit(args)
+    if args.watch:
+        return _run_watch(args)
+    if args.export_compiler_rule:
+        return _run_compiler_export(args)
     # 0.4.8 : --verify-pcc — vérification d'un pack Proof-Carrying Code
     # (intégrité SHA-256 + rejeu du juge Lean 4), puis sortie immédiate
     # (code 0 = vérifié, 1 = refusé — fail-closed : sans Lean local le pack
@@ -1209,8 +1319,22 @@ def main(argv=None):
         return 2
     if args.prove_inverse:
         return _run_prove_inverse(args)
+    if args.source and (args.expr or args.spec or args.wat or args.ll
+                        or args.scan_file or getattr(args, "llvm_pass", None)):
+        print("--source ne peut pas être combiné avec une autre entrée")
+        return 2
+    if args.emit_patch and not args.source:
+        print("--emit-patch exige --source FICHIER.c ou FICHIER.rs")
+        return 2
+    if args.source and not args.source.lower().endswith((".c", ".rs", ".rust")):
+        print("--source attend un fichier C ou Rust")
+        return 2
+    if args.emit_edge_tests and not args.emit_edge_tests.lower().endswith(
+            (".c", ".rs", ".rust")):
+        print("--emit-edge-tests attend une extension .c, .rs ou .rust")
+        return 2
     if not (args.expr or args.spec or args.wat or args.ll or args.scan_file
-            or getattr(args, "llvm_pass", None)):
+            or getattr(args, "llvm_pass", None) or getattr(args, "source", None)):
         ap.error(tr("cli.source_required"))
     if getattr(args, "llvm_pass", None):
         return _run_llvm_pass(args)
@@ -1222,32 +1346,86 @@ def main(argv=None):
             print(tr("cli.simd_scanfile_warn"))
         elif args.width not in (128, 256, 512):
             print(tr("cli.simd_width_warn", width=args.width))
+    if args.scan_file and (args.emit_patch or args.energy_report
+                           or args.emit_edge_tests):
+        print("ces options demandent une optimisation scalaire unique")
+        return 2
     if args.scan_file:
         return _run_scan(args)
     out = args.out or "Optimized.lean"
-    mask = mask_for(args.width)
-    consts = [int(c, 0) & mask for c in args.consts.split(",") if c.strip()]
     demanded = _parse_demanded(args.demanded)
     cfg = None
+    args._source_program = None
     if args.expr:
         from frontend import parse_expr
+        mask = mask_for(args.width)
+        consts = [int(c, 0) & mask for c in args.consts.split(",") if c.strip()]
         spec_prog, consts, n_inputs = parse_expr(args.expr, args.arity, extra_consts=consts, width=args.width)
     elif args.spec:
         from ir import parse_spec_ir
         spec_prog = parse_spec_ir(args.spec); n_inputs = args.arity
+        mask = mask_for(args.width)
+        consts = [int(c, 0) & mask for c in args.consts.split(",") if c.strip()]
     elif args.wat:
-        from frontend import parse_wat
-        with open(args.wat) as f:
-            spec_prog, consts, n_inputs = parse_wat(f.read())
-    else:
+        try:
+            with open(args.wat, encoding="utf-8") as handle:
+                wat_text = handle.read()
+            if "v128" in wat_text:
+                from wasm_simd import parse_wasm_simd
+                spec_prog, consts, n_inputs = parse_wasm_simd(wat_text)
+                args.width = 128
+            else:
+                from frontend import parse_wat
+                spec_prog, consts, n_inputs = parse_wat(wat_text)
+        except (OSError, ValueError) as exc:
+            print(f"--wat: {exc}")
+            return 2
+    elif args.ll:
         from frontend import parse_ll
-        with open(args.ll) as f:
-            spec_prog, consts, n_inputs, cfg = parse_ll(f.read(),
-                                                        return_cfg=True)
+        try:
+            with open(args.ll, encoding="utf-8") as handle:
+                spec_prog, consts, n_inputs, cfg = parse_ll(handle.read(),
+                                                            return_cfg=True)
+        except (OSError, ValueError) as exc:
+            print(f"--ll: {exc}")
+            return 2
+    else:
+        from source_tools import program_from_path
+        try:
+            program = program_from_path(args.source, name=args.name,
+                                        hot_only=args.hot_only)
+        except (OSError, ValueError) as exc:
+            print(f"--source: {exc}")
+            return 2
+        spec_prog, consts, n_inputs = program["prog"], program["consts"], program["n_inputs"]
+        args.width = program["width"]
+        args._source_program = program
     if 0 not in consts:
         consts = [0] + consts
     if 1 not in consts:
         consts = [consts[0], 1] + consts[1:]
+    if args.suggest_assumes:
+        from source_tools import load_bank_cex, load_cex, suggest_assumptions
+        try:
+            cexs = (load_cex(args.cex, n_inputs, args.width) if args.cex
+                    else load_bank_cex(args.width, n_inputs))
+        except (OSError, ValueError) as exc:
+            print(f"--suggest-assumes: {exc}")
+            return 2
+        _report_json({"status": "OK" if cexs else "NO_CEX",
+                      "suggestions": suggest_assumptions(cexs, n_inputs, args.width)}, args)
+        return 0
+    if args.ai_propose:
+        from ai_propose import propose
+        report = propose(spec_prog, consts, n_inputs, args.width,
+                         command=args.ai_command)
+        _report_json(report, args)
+        return 0 if report.get("candidates") else 2
+    if args.deobfuscate_mba:
+        from mba import deobfuscate_program
+        report = deobfuscate_program(spec_prog, consts, n_inputs, args.width)
+        _report_json(report, args)
+        return 0 if report.get("status") in ("PROVED", "SMT_VERIFIED") else 2
     if args.emit_simd_c or args.emit_simd_rust:
         from emit_simd import SIMD_ALLOWED
         bad_ops = sorted({p[0] for p in spec_prog if p[0] not in SIMD_ALLOWED})
@@ -1296,6 +1474,14 @@ def main(argv=None):
                    use_lean_db=bool(args.lean_db),
                    trust_cache=bool(args.trust_cache))
     print(tr("cli.status_line", status=res["status"]))
+    if args.energy_report and res.get("prog") is not None:
+        from impact import energy_report
+        report = energy_report(spec_prog, consts, res["prog"], res["consts"],
+                               n_inputs, args.width, args.arch or "x86_64_zen4")
+        res["energy_report"] = report
+        if not args.json:
+            print(json.dumps(report, ensure_ascii=False, sort_keys=True,
+                             default=str))
     if res["status"] in ("PROVED", "CACHED", "CACHED_EXHAUSTIVE", "CANDIDATE"):
         gain = 100 * (1 - res["cost"] / spec_cost) if spec_cost else 0
         print(tr("cli.cost_line", spec_cost=spec_cost, cost=res["cost"],
@@ -1453,12 +1639,15 @@ def main(argv=None):
         # Lean vient d'être re-vérifié OK ci-dessus : le statut est PROVED
         # de fait. Tout refus (SIMD, shift non constant, SSA invalide)
         # n'écrit AUCUN fichier, pas même le .lean.
+        proved = dict(res)
+        proved["status"] = "PROVED"
+        proved["lean"] = code
+        proved["name"] = name
+        proved["width"] = args.width
+        proved["n_inputs"] = n_inputs
         emit_jobs = []
         if args.emit_c or args.emit_rust:
             from emitcode import EmitRefused, emit_c, emit_rust, write_emitted
-            proved = dict(res)
-            proved["status"] = "PROVED"
-            proved["lean"] = code
             try:
                 if args.emit_c:
                     emit_c(proved, n_inputs, name=name, width=args.width)
@@ -1496,9 +1685,40 @@ def main(argv=None):
             print(tr("cli.optimality_line", status=st_opt))
             res["optimality"] = {"status": st_opt, "certificate": cert_opt}
 
+        patch_report = None
+        if args.emit_patch:
+            from source_tools import make_patch
+            source_name = (args._source_program["function"].name
+                           if args._source_program else args.name)
+            try:
+                patch_report = make_patch(args.source, proved,
+                                          args.emit_patch, source_name)
+            except Exception as exc:
+                print(f"--emit-patch: {exc}")
+                _write_json(args, name, spec_cost, res, "PATCH_REFUSED", False)
+                return 2
+        edge_source = None
+        if args.emit_edge_tests:
+            from impact import edge_test_source
+            language = ("rust" if args.emit_edge_tests.lower().endswith((".rs", ".rust"))
+                        else "c")
+            try:
+                edge_source = edge_test_source(
+                    proved, n_inputs, args.width, language,
+                    cexs=res.get("cexs", []))
+            except Exception as exc:
+                print(f"--emit-edge-tests: {exc}")
+                _write_json(args, name, spec_cost, res, "EDGE_TESTS_REFUSED", False)
+                return 2
         os.replace(tmp_path, out)
         tmp_path = None
         print(tr("cli.artifact_ok", out=out))
+        if patch_report is not None:
+            print(json.dumps(patch_report, ensure_ascii=False, sort_keys=True))
+        if edge_source is not None:
+            from impact import write_edge_test_source
+            write_edge_test_source(edge_source, args.emit_edge_tests)
+            print(f"tests aux limites → {args.emit_edge_tests}")
         for path_emit, lang in emit_jobs:
             write_emitted(proved, path_emit, lang, n_inputs,
                           name=name, width=args.width)

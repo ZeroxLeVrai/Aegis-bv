@@ -15,10 +15,44 @@ un programme équivalent moins cher et **certifie** l'équivalence par
 vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 `#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.6.2`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.3`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
+
+## Aegis-bv 0.6.3 — workflows communauté et intégrations fail-soft
+
+- **Workflows source.** `--emit-patch` produit un patch Git unified diff depuis
+  une fonction C/Rust pure prouvée ; `--suggest-assumes` transforme les CEX en
+  hypothèses conditionnelles C/Rust/LLVM ; `--audit-rewrite` compare deux
+  implémentations pures et retourne soit un résultat formel, soit un
+  contre-exemple exact.
+- **Recherche chirurgicale.** `--hot-only` filtre les fonctions C/Rust/LLVM
+  marquées hot ; `--smt-portfolio` lance une course Kissat/CaDiCaL multi-graines
+  configurable avec repli Bitwuzla ; `--ai-propose` n'accepte que les propositions
+  d'un modèle local explicitement configuré (`AEGIS_AI_COMMAND`) et les conserve
+  `UNPROVED` jusqu'à la certification normale.
+- **Règles officielles et exports compilateur.** `--sync-lean-db official`
+  accepte un pack local désigné par `AEGIS_OFFICIAL_DB_PATH`, mais uniquement
+  les entrées portant `LEAN_OK` et une empreinte de preuve.
+  `--export-compiler-rule` exporte des templates InstCombine/ISLE depuis les
+  règles prouvées pour revue humaine.
+- **Workflows développeurs.** `aegis-watch` surveille localement les sources
+  C/Rust/LLVM/WAT ; `--deobfuscate-mba` réduit les motifs MBA supportés ; le
+  frontend WAT accepte le sous-ensemble SIMD128 certifié (`i32x4.add/sub`,
+  opérations bit à bit `v128` et `i8x16.swizzle`) ; `--energy-report` expose
+  des estimations analytiques en pJ et `--emit-edge-tests` écrit des tests
+  C/Rust uniquement après une preuve Lean.
+- Les modèles externes, packs officiels et solveurs sont optionnels. Une
+  dépendance absente produit un diagnostic `UNAVAILABLE` explicite ; aucun
+  artefact ou certificat non prouvé n'est inventé.
+
+Pour les adaptateurs optionnels, définir `AEGIS_AI_COMMAND` vers une commande
+locale produisant du JSON, `AEGIS_OFFICIAL_DB_PATH` vers un pack validé, et
+`AEGIS_KISSAT_CMD` / `AEGIS_CADICAL_CMD` vers les commandes de solveurs
+(`{seed}` est substitué lorsqu'il est présent). Les patchs source acceptent
+actuellement les fonctions à expression avec paramètres entiers à largeur
+fixe ; les formes non supportées sont refusées.
 
 ## Aegis-bv 0.6.2 — Toolchain vérifiée, mémo Lean audité et CLI CI
 
@@ -114,7 +148,7 @@ réutilisable, playground web temps réel, abaissage fidèle des largeurs
 `std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
 vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
-**Sur PyPI** (`0.6.2`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**Sur PyPI** (`0.6.3`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zéro dépendance runtime, kernels Rust et locales embarqués dans le wheel ;
 chaque release GitHub est publiée sur PyPI automatiquement (Trusted
 Publishing, aucun jeton stocké).
@@ -264,7 +298,12 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.2 (actuelle) : empreinte toolchain et sel de cache de verdict, mémo
+- 0.6.3 (actuelle) : patchs source et hypothèses guidées par CEX, audit de
+  réécriture, scan hot-only, validation du pack officiel, portfolio SAT, IA
+  locale opt-in, watch local, exports de règles compilateur, désobfuscation
+  MBA, sous-ensemble Wasm SIMD128 certifié, rapports énergie et tests aux
+  limites ; assets externes fail-soft ;
+- 0.6.2 : empreinte toolchain et sel de cache de verdict, mémo
   Lean process-local audité, arrêt précoce des courses Rust/SMT,
   `perf_trace` opt-in, `--self-test`, `--require {proved,candidate,any}`,
   empreintes toolchain dans les JSON, compilation Rust CI plus rapide et
