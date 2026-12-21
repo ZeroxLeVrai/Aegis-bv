@@ -160,6 +160,12 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
               BUDGET_EXHAUSTED, TIMEOUT, INVALID_SPEC, RESOURCE_LIMIT, ERROR}.
     Le coût transmis est RECALCULÉ côté Python avant d'être retourné.
     """
+    # 0.6.2 — le moteur Rust suppose n_inputs ≤ 2 (tests en paires, CEX en
+    # paires) : au-delà, refuser PROPREMENT ici (INVALID_SPEC → l'étage Rust
+    # est ignoré en fail-soft, repli sur les étages Python/SMT/Lean) au lieu
+    # de planter sur le unpacking des CEX ou de panicper côté Rust.
+    if n_inputs > 2:
+        return (None, 0, "INVALID_SPEC")
     if seen_bits is None:
         from resources import resolve_resource_plan
         plan = resolve_resource_plan("eco")

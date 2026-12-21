@@ -1394,10 +1394,16 @@ fn main() {
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
     }
-    // 0.6.1 : n_inputs porté de 2 à 4 (aligné sur le frontend LLVM) pour
-    // accepter les fonctions à 3-4 paramètres (ex. speck_round : x, y, k).
-    if !(1..=4).contains(&n_inputs) {
-        eprintln!("invalid --n-inputs (1 à 4 attendus)");
+    // 0.6.2 — FIXME : le moteur suppose n_inputs ≤ 2 partout (tests en
+    // paires (x,y), registres rx/ry uniquement, eval_spec/base_regs/
+    // CEX/symétrie). Accepter n_inputs > 2 sans refactor complet de ces
+    // chemins provoque des panics « index out of bounds » (constaté en CI
+    // sur fnv1a_2, 3 entrées). On refuse donc PROPREMENT n_inputs > 2
+    // (INVALID_SPEC → étage Rust ignoré en fail-soft, repli sur les
+    // étages Python/SMT/Lean) jusqu'au refactor des tests en tuples
+    // dynamiques. Ne pas relever cette borne sans ce refactor.
+    if !(1..=2).contains(&n_inputs) {
+        eprintln!("invalid --n-inputs (1 ou 2 attendus par le moteur Rust)");
         println!("STATUS {}", SearchStatus::InvalidSpec.name());
         std::process::exit(1);
     }
