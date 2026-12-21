@@ -60,11 +60,23 @@ Conséquences :
 puis réémis avec une forme de Horner bornée ou une factorisation des monômes
 de même coefficient. Le candidat de coût minimal est choisi, puis revérifié
 différentiellement. Les runs dont l'expression est trop grande ou dont le coût
-n'est pas strictement inférieur sont laissés intacts.
+n'est pas strictement inférieur sont laissés intacts. Le pipeline repasse ensuite
+ce candidat dans `optimize_ir` (`poly → constmul`) et n'ajoute le résultat que s'il
+réduit encore strictement le coût ; la spec originale reste la cible des oracles.
 
 Le pipeline ajoute le résultat comme candidat `poly`. Les oracles et le juge
 Lean reçoivent la spécification originale ; le candidat ne devient jamais un
 statut de preuve direct.
+
+## Routage `omega` en lot
+
+`build_suite` et `certify_batch` reconnaissent les expressions linéaires avec
+multiplications par constantes, y compris lorsque le candidat factorisé contient
+encore un `mul`. L'analyse syntaxique refuse les produits de deux expressions
+non constantes, les divisions, les shifts et les opérations bit-à-bit non
+supportées par cette analyse linéaire. Les signatures de 1 à 6 entrées émettent toutes les bornes
+`hlt`…`hlt6`; un échec du mode ring conserve l'escalade fail-closed vers les
+autres juges.
 
 ## Extraction micro-architecturale optionnelle
 

@@ -15,10 +15,26 @@ un programme équivalent moins cher et **certifie** l'équivalence par
 vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 `#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.6.3`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.4`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
+
+## Aegis-bv 0.6.4 — pivot architectural unifié
+
+- **Réduction polynomiale.** Normalisation modulaire de Horner et factorisation
+  des coefficients égaux avant SMT/Lean ; la chaîne `poly → constmul` transforme
+  aussi les multiplications constantes en shifts quand c’est profitable.
+- **Levage mémoire.** Les loads `noalias` en lecture seule avec indices GEP
+  constants ou symboliques typés deviennent des entrées fraîches typées, avec
+  aliasing limité au même bloc et au même type ; les loads LLVM d’origine sont
+  conservés.
+- **Routage des preuves.** Les candidats polynomiaux linéaires à 1–6 entrées
+  utilisent `toNat + omega`, y compris en certification par lot ; les cas non
+  linéaires ou bit-à-bit non supportés restent fail-closed.
+- **Extraction uarch optionnelle.** `egraph_extract.rs --uarch-extract` peut
+  utiliser les latences approximatives de `uarch_twin` comme heuristique ; Lean 4
+  reste le seul juge final.
 
 ## Aegis-bv 0.6.3 — workflows communauté et intégrations fail-soft
 
@@ -155,7 +171,7 @@ réutilisable, playground web temps réel, abaissage fidèle des largeurs
 `std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
 vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
-**Sur PyPI** (`0.6.3`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**Sur PyPI** (`0.6.4`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zéro dépendance runtime, kernels Rust et locales embarqués dans le wheel ;
 chaque release GitHub est publiée sur PyPI automatiquement (Trusted
 Publishing, aucun jeton stocké).
@@ -305,7 +321,10 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.3 (actuelle) : patchs source et hypothèses guidées par CEX, audit de
+- 0.6.4 (actuelle) : prétraitement mémoire/polynomial unifié, routage `omega`
+  linéaire pour les lots multi-entrées, chaînage `poly → constmul` et extraction
+  e-graph micro-architecturale optionnelle ; chaque candidat reste certifié Lean ;
+- 0.6.3 : patchs source et hypothèses guidées par CEX, audit de
   réécriture, scan hot-only, validation du pack officiel, portfolio SAT, IA
   locale opt-in, watch local, exports de règles compilateur, désobfuscation
   MBA, sous-ensemble Wasm SIMD128 certifié, rapports énergie et tests aux

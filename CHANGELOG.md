@@ -3,6 +3,24 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.4 — pivot architectural unifié
+
+- **Prétraitement amont fail-closed.** Levage des loads `noalias` en lecture
+  seule avec indices constants ou symboliques typés, aliasing limité au même
+  bloc et au même type, et conservation des loads dans le LLVM source.
+- **Polynômes modulaires.** Réduction de Horner, factorisation des coefficients
+  égaux et chaînage `poly → constmul` ; les candidats restent comparés à la spec
+  originale par les oracles habituels.
+- **Preuves multi-entrées.** Génération des bornes `hlt`…`hlt6` et routage des
+  expressions linéaires vers `toNat + omega`, y compris dans `certify_batch` ;
+  les expressions non linéaires ou non supportées par `omega` ne sont pas
+  aiguillées vers ce chemin.
+- **Extraction optionnelle.** `egraph_extract.rs --uarch-extract` accepte des
+  poids approximatifs de `uarch_twin`, avec repli fail-soft sur le coût
+  abstrait. Lean 4 reste le seul juge final.
+- **Version et documentation.** Paquet, métadonnées et README alignés sur
+  `0.6.4` ; les invariants TCB et `#print axioms` sont inchangés.
+
 ## 0.6.3 — workflows communauté et intégrations fail-soft
 
 - **Patchs et diagnostic source.** `--emit-patch` génère un unified diff Git

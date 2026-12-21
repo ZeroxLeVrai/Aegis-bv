@@ -11,6 +11,7 @@ Aucune variable globale mutable — LeanConfig immuable passée localement.
 width=64 : signatures et théorèmes identiques à la V13 (lean_sha du cache).
 """
 
+import ast
 import os
 import re
 import signal
@@ -201,9 +202,70 @@ def _is_const_mul_pair(targ, cand):
     return any(rx.search(targ) for rx in _MUL_LIT_RES)
 
 
+_TYPED_BITVEC_LITERAL_RE = re.compile(
+    r"\(\s*(-?\d+)\s*:\s*BitVec\s+\d+\s*\)")
+
+
+def _linear_arith_lean(side):
+    """Analyse une expression arithmétique linéaire sans l’exécuter."""
+    if not isinstance(side, str):
+        return False
+    converted = _TYPED_BITVEC_LITERAL_RE.sub(lambda match: match.group(1), side)
+    if "BitVec" in converted:
+        return False
+    try:
+        tree = ast.parse(converted, mode="eval")
+    except (SyntaxError, ValueError):
+        return False
+    variables = set(input_names(6))
+    has_mul = False
+
+    def analyse(node):
+        nonlocal has_mul
+        if isinstance(node, ast.Expression):
+            return analyse(node.body)
+        if isinstance(node, ast.Name) and node.id in variables:
+            return True, None
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            return True, node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            ok, value = analyse(node.operand)
+            return ok, -value if ok and value is not None else None
+        if isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Add, ast.Sub, ast.Mult)):
+            if isinstance(node.op, ast.Mult):
+                has_mul = True
+            left_ok, left_value = analyse(node.left)
+            right_ok, right_value = analyse(node.right)
+            if not left_ok or not right_ok:
+                return False, None
+            if isinstance(node.op, ast.Mult) \
+                    and left_value is None and right_value is None:
+                return False, None
+            if left_value is not None and right_value is not None:
+                if isinstance(node.op, ast.Add):
+                    value = left_value + right_value
+                elif isinstance(node.op, ast.Sub):
+                    value = left_value - right_value
+                else:
+                    value = left_value * right_value
+                return True, value
+            return True, None
+        return False, None
+
+    ok, _value = analyse(tree)
+    return ok and has_mul
+
+
+def _is_ring_pair(targ, cand):
+    return _is_const_mul_pair(targ, cand) \
+        or (_linear_arith_lean(targ) and _linear_arith_lean(cand))
+
+
 def _needs_nat_proof(targ, cand):
     return ("/" in targ or "%" in targ or ".toNat *" in cand
-            or _is_const_mul_pair(targ, cand))
+            or _is_ring_pair(targ, cand))
 
 
 def _auto_strip_terms(cand_nat):
@@ -506,8 +568,8 @@ def build_lean(name, target_lean, cand_lean, arity, width=64, boost=False,
     call_t = _lean_call(name, arity).replace("_cand", "_targ")
     if nat_mode != "bv" and (nat_facts or _needs_nat_proof(target_lean,
                                                            cand_lean)):
-        mode = nat_mode or ("ring" if _is_const_mul_pair(target_lean,
-                                                         cand_lean) else "nat")
+        mode = nat_mode or ("ring" if _is_ring_pair(target_lean,
+                                                     cand_lean) else "nat")
         targ_n, cand_n = _natize(target_lean), _natize(cand_lean)
         d_targ = f"def {name}_targ {sig} : BitVec {width} := {targ_n}"
         d_cand = f"def {name}_cand {sig} : BitVec {width} := {cand_n}"
@@ -645,7 +707,7 @@ def build_suite(entries, width=64, boost=False, nat_mode=None):
         call_c = _lean_call(name, arity)
         call_t = _lean_call(name, arity).replace("_cand", "_targ")
         if is_nat[i]:
-            mode = nat_mode or ("ring" if _is_const_mul_pair(targ, cand)
+            mode = nat_mode or ("ring" if _is_ring_pair(targ, cand)
                                 else "nat")
             targ_n, cand_n = _natize(targ), _natize(cand)
             aux = _aux_thms(name, sig, width, arity, cand_n) \
@@ -842,7 +904,7 @@ def certify_ex(name, target_lean, cand_lean, arity, path=None, timeout=300,
         proof_mode = env
 
     if nat:
-        const_mul_pair = _is_const_mul_pair(target_lean, cand_lean)
+        const_mul_pair = _is_ring_pair(target_lean, cand_lean)
         if proof_mode in ("nat", "split", "bv", "ring"):
             chain = [proof_mode]
         elif const_mul_pair:
@@ -1030,7 +1092,7 @@ def certify_batch(entries, path, timeout=600, width=64):
         total += sum(dt for _st, _info, dt in results.values())
         bad = [(n, st, info) for n, (st, info, _dt) in results.items()
                if st == "FAIL"]
-        ring_bad = any(_is_const_mul_pair(t, c)
+        ring_bad = any(_is_ring_pair(t, c)
                        for n, _st, _info in bad
                        for (m, t, c, _a, _meta) in built if m == n)
         if bad and (_is_kernel_deep_recursion(bad[0][2]) or ring_bad):
