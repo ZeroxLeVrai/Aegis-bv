@@ -22,7 +22,7 @@ import perf_trace
 import tcb_guard
 import uarch_twin
 from egraph import optimize_ir, record_rule
-from ir import (LeanConfig, MASK, OP_ARITY, SIMD_OPS, base_tests, op_cost,
+from ir import (LeanConfig, MASK, OP_ARITY, SIMD_OPS, EXT_OPS, base_tests, op_cost,
                 simd_width_ok,
                 parse_spec_ir, prog_on_tests, prog_to_lean, prog_cost,
                 prog_demanded_bits, prog_latency)
@@ -230,6 +230,16 @@ def diff_check(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs, cexs,
                 return (t[0], t[1] if n_inputs == 2 else 0)
             return tuple(t)[:n_inputs]
     return None
+
+
+def _candidate_key(prog, consts):
+    normalized = []
+    for inst in prog:
+        op = inst[0]
+        imm = inst[4] if len(inst) > 4 and (
+            op in EXT_OPS or op in ("vextract32", "vinsert32")) else 0
+        normalized.append(tuple(inst[:4]) + (imm,))
+    return tuple(normalized), tuple(consts)
 
 
 def verify_candidate(cand_prog, cand_consts, spec_prog, spec_consts, n_inputs,
@@ -858,6 +868,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     # Ω it.3 : candidats PROUVÉS collectés pour le classement uarch (--arch).
     proved_candidates = []
     proved_keys = set()
+    proved_semantic_keys = set()
     targ_lean = cand_lean = None
     # V20 (opt-in AEGIS_LATENCY_TIEBREAK=1) : à COÛT ÉGAL, préférer le DAG au
     # chemin critique le plus court (ILP). Le coût reste la clé PRIMAIRE :
@@ -900,7 +911,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         # présenter le MÊME programme par plusieurs étages (egraph ∥
         # constdiv) — un seul programme = une seule vérification : un
         # doublon n'apporte rien au Top-3 et doublerait les preuves.
-        if (tuple(cand), tuple(cconsts)) in proved_keys:
+        oracle_class = (stage if stage not in
+                        ("egraph", "constmul", "rust", "bitwuzla", "lean_db")
+                        else "generic")
+        semantic_key = (oracle_class, _candidate_key(cand, cconsts))
+        if semantic_key in proved_semantic_keys \
+                or (tuple(cand), tuple(cconsts)) in proved_keys:
             continue
         if (constant_time or certify_ct) and any(
                 p[0] in ("udiv", "urem") for p in cand):
@@ -1093,6 +1109,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     pass
         if status == "OK":
             proved_keys.add((tuple(cand), tuple(cconsts)))
+            proved_semantic_keys.add(semantic_key)
             proved = {"stage": stage, "prog": cand, "consts": cconsts, "cost": cost,
                       "lean": build_lean(name, targ_lean, cand_lean, n_inputs,
                                          width=width, nat_facts=nfacts,

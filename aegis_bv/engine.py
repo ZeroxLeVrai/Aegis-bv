@@ -22,8 +22,9 @@ ENGINE_RS = os.path.join(PKG_DIR, "engine.rs")
 BUILD_DIR = os.path.join(PKG_DIR, ".build")
 ENGINE_BIN = os.path.join(BUILD_DIR, "aegis_engine")
 
-# 0.6.1 — flags de compilation adaptatifs. Par défaut : -O3+LTO fat
-# (perf max du binaire, ~30 s de compilation). En CI (AEGIS_FAST_COMPILE=1)
+# 0.6.3 — flags de compilation adaptatifs. Par défaut : -O3+LTO fat et
+# symbols strippés (optimisation et ciblage natif conservés, binaire beaucoup
+# plus léger). En CI (AEGIS_FAST_COMPILE=1)
 # ou sous qemu (AEGIS_EMULATED=1) : -O1 sans LTO — le binaire reste
 # EXACTEMENT aussi correct (les flags n'affectent que la perf, jamais la
 # sémantique), mais compile 3-5× plus vite (~6-10 s au lieu de ~30 s).
@@ -32,7 +33,7 @@ _FAST_COMPILE = (os.environ.get("AEGIS_FAST_COMPILE") == "1"
 COMPILE_FLAGS = (["-C", "opt-level=1", "-C", "panic=abort"]
                  if _FAST_COMPILE else
                  ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                  "-C", "target-cpu=native", "-C", "panic=abort"])
+                  "-C", "target-cpu=native", "-C", "panic=abort", "-C", "strip=symbols"])
 
 _COMPILE_LOCK = threading.Lock()
 

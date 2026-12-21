@@ -24,6 +24,10 @@ Historique des versions. La version courante est documentée dans
   le frontend WAT accepte le sous-ensemble SIMD128 déjà certifié (`i32x4.add/sub`,
   bitwise `v128`, `i8x16.swizzle`) ; `--energy-report` documente le modèle
   analytique pJ et `--emit-edge-tests` exporte des tests C/Rust après preuve.
+- **Performance sans compromis.** Le moteur Rust et le frontend conservent
+  `-O3` avec LTO fat, les binaires natifs sont strippés, les variantes IR ne
+  différant que par un champ immédiat inutilisé ne sont prouvées qu’une fois,
+  et le menu Colab s’initialise une seule fois.
 - **Fail-soft explicite.** Les modèles, solveurs et packs externes absents
   retournent `UNAVAILABLE` ; aucune preuve, aucun CEX incomplet et aucun
   artefact non certifié ne sont inventés. Les patchs source sont limités aux

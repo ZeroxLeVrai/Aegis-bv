@@ -201,6 +201,45 @@ class TestLatencyTieBreak(unittest.TestCase):
         self.assertIn("spec_latency", res)
         self.assertEqual(res["spec_latency"], 3)
 
+    def test_equivalent_imm_variants_are_proved_once(self):
+        egraph = [("shl", 0, 1, 0, 3), ("add", 0, 3, 0, 0),
+                  ("shl", 0, 2, 0, 6), ("add", 4, 5, 0, 0)]
+        constmul = [("shl", 0, 1, 0, 0), ("add", 0, 3, 0, 0),
+                    ("shl", 0, 2, 0, 0), ("add", 4, 5, 0, 0)]
+        calls = []
+
+        def certify(*_args, **_kwargs):
+            calls.append(1)
+            return ("OK", "", 0.0, None)
+
+        with mock.patch.object(pipeline, "optimize_ir",
+                               return_value=(egraph, [3, 6], 4)), \
+             mock.patch.object(pipeline.const_mul, "synthesize",
+                               return_value=(constmul, [3, 6], 4)), \
+             mock.patch.object(pipeline.engine, "compile_engine", return_value=None), \
+             mock.patch.object(pipeline.engine, "run_engine",
+                               return_value=(None, 0, "EXHAUSTED_NO_CANDIDATE")), \
+             mock.patch.object(pipeline, "synthesize_with_consts",
+                               return_value=(None, None, None, "NO_SMT")), \
+             mock.patch.object(pipeline, "verify_candidate", return_value=(True, None)), \
+             mock.patch.object(pipeline, "certify_ex", side_effect=certify), \
+             mock.patch.object(pipeline, "record_rule", return_value=None), \
+             mock.patch.object(pipeline.cache_mod, "lookup", return_value=None), \
+             mock.patch.object(pipeline.cache_mod, "store", return_value=None), \
+             mock.patch("lean_judge.certify_polymorphic_ex",
+                        return_value=("NO_LEAN", "", None)):
+            res = pipeline.optimize(self.SPEC, self.CONSTS, 1, max_cost=4,
+                                    smt_instrs=4, use_cache=False, verbose=False)
+        self.assertEqual(res["status"], "PROVED")
+        self.assertEqual(len(calls), 1)
+
+    def test_meaningful_immediates_remain_distinct(self):
+        for op in ("lut3", "vextract32", "vinsert32"):
+            first = [(op, 0, 1, 2, 1)]
+            second = [(op, 0, 1, 2, 2)]
+            self.assertNotEqual(pipeline._candidate_key(first, [0, 1]),
+                                pipeline._candidate_key(second, [0, 1]))
+
 
 def _proved_res(prog, consts, cost=2, spec_cost=5):
     return {"status": "PROVED", "prog": prog, "consts": consts,

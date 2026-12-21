@@ -110,7 +110,7 @@ _LEXER_STAMP = os.path.join(_LEXER_BUILD_DIR, "lexer.stamp")
 _EMULATED = bool(os.environ.get("AEGIS_EMULATED"))
 _LEXER_FLAGS = (["-C", "opt-level=0"] if _EMULATED else
                 ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                 "-C", "panic=abort"])
+                 "-C", "panic=abort", "-C", "strip=symbols"])
 _LEXER_LOCK = threading.Lock()
 _LEXER_OPT_IN = bool(os.environ.get("AEGIS_RUST_LEX"))
 _LEXER_MIN_BYTES = 4096          # en dessous, le scanner Python est déjà rapide

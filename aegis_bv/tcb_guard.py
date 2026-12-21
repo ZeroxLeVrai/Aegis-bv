@@ -121,7 +121,8 @@ _BUILD_DIR = os.path.join(_HERE, ".build")
 _NATIVE_BIN = os.path.join(_BUILD_DIR, "aegis_tcb_guard")
 _KERNEL_SRC = os.path.join(_HERE, "tcb_guard_kernel.rs")
 _NATIVE_STAMP = os.path.join(_BUILD_DIR, "tcb_guard.stamp")
-_NATIVE_FLAGS = ("-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1")
+_NATIVE_FLAGS = ("-C", "opt-level=3", "-C", "panic=abort", "-C", "codegen-units=1",
+                 "-C", "strip=symbols")
 
 
 # ─────────────────────────────── Utilitaires purs ────────────────────────────
