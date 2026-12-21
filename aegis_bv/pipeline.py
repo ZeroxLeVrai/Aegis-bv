@@ -352,8 +352,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         )
     )
     n_xor_shift = sum(
-        1 for p in spec_prog if p[0] in ("xor", "shl", "lshr", "ashr",
-                                         "rotl", "rotr")
+        1 for p in spec_prog if p[0] in ("xor", "and", "or", "shl", "lshr",
+                                         "ashr", "rotl", "rotr")
     )
     dense_hard = (n_dense_mul >= 2
                   or (n_dense_mul >= 1 and n_xor_shift >= 3)

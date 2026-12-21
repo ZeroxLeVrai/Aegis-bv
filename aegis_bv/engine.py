@@ -28,6 +28,42 @@ COMPILE_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
 _COMPILE_LOCK = threading.Lock()
 
 
+class _ProcessCompileLock:
+    """0.6.1 — verrou de compilation INTER-processus (fcntl.flock).
+
+    Avec --jobs auto (ProcessPoolExecutor), chaque worker est un
+    processus séparé avec son propre threading.Lock : sans verrou
+    inter-processus, N workers compilent le moteur Rust EN PARALLÈLE
+    (~30 s gaspillés chacun en CI). Ce verrou fichier sérialise la
+    compilation : le premier worker compile, les autres voient le
+    stamp et réutilisent le binaire. Fail-soft : si fcntl est
+    indisponible (Windows), repli sur le verrou threading seul."""
+
+    def __init__(self):
+        self._fd = None
+        self._f = None
+
+    def __enter__(self):
+        os.makedirs(BUILD_DIR, exist_ok=True)
+        try:
+            import fcntl
+            self._f = open(os.path.join(BUILD_DIR, ".compile.lock"), "a+")
+            fcntl.flock(self._f.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            self._f = None
+        return self
+
+    def __exit__(self, *exc):
+        if self._f is not None:
+            try:
+                import fcntl
+                fcntl.flock(self._f.fileno(), fcntl.LOCK_UN)
+                self._f.close()
+            except (ImportError, OSError):
+                pass
+        return False
+
+
 def _flags_fingerprint():
     """A8 : empreinte des drapeaux (ordre inclus, tel que passé à rustc)."""
     import hashlib
@@ -51,8 +87,11 @@ def _src_fingerprint():
 
 def compile_engine(force=False, rustc="rustc"):
     """Compile si nécessaire ; cache par empreinte (source + drapeaux).
-    Thread-safe : double vérification sous verrou (course Rust ∥ SMT, A7)."""
-    with _COMPILE_LOCK:
+    Thread-safe ET process-safe : double vérification sous verrou
+    threading (course Rust ∥ SMT, A7) ET verrou fichier fcntl
+    (ProcessPoolExecutor --jobs auto, 0.6.1) — un seul worker compile,
+    les autres réutilisent le binaire via le stamp."""
+    with _COMPILE_LOCK, _ProcessCompileLock():
         os.makedirs(BUILD_DIR, exist_ok=True)
         fp = _src_fingerprint()
         stamp = os.path.join(BUILD_DIR, "engine.stamp")
