@@ -553,6 +553,18 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             candidates.append(("poly", poly_prog, poly_consts, poly_cost))
             log(f"étage poly : coût {spec_cost} → {poly_cost} "
                 f"({poly_report['runs']} run(s))")
+            try:
+                chained = optimize_ir(poly_prog, poly_consts, n_inputs,
+                                      width=width)
+            except Exception:
+                chained = None
+            if chained is not None:
+                chained_prog, chained_consts, chained_cost = chained
+                if chained_cost < poly_cost:
+                    candidates.append(("constmul", chained_prog,
+                                       chained_consts, chained_cost))
+                    log(f"étage poly → constmul : coût {poly_cost} → "
+                        f"{chained_cost}")
 
     # ── 0.4.7 : étage CT-branchless — la spec à select est réécrite en
     # forme masque arithmétique (générateur : Lean re-prouve l'équivalence

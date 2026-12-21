@@ -15,10 +15,25 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.3`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.4`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.4 — unified architectural pivot
+
+- **Polynomial reduction.** Modular Horner normalization and equal-coefficient
+  factorization reduce dense arithmetic before SMT/Lean; the `poly → constmul`
+  chain also turns constant multiplications into shifts when profitable.
+- **Memory lifting.** Read-only `noalias` loads with constant or typed symbolic
+  GEP indices become fresh typed inputs, with same-block/same-type aliasing and
+  the original loads preserved in LLVM IR.
+- **Proof routing.** Linear polynomial candidates with 1–6 inputs use the
+  `toNat + omega` path (including batch certification), while nonlinear and
+  bitwise-unsupported cases remain fail-closed.
+- **Optional uarch extraction.** `egraph_extract.rs --uarch-extract` can use
+  approximate `uarch_twin` latencies as a heuristic; Lean 4 remains the only
+  final judge.
 
 ## Aegis-bv 0.6.3 — community workflows & fail-soft integrations
 
@@ -146,7 +161,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.3`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.4`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -360,7 +375,10 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.3 (current): source patches and counterexample-driven assumptions,
+- 0.6.4 (current): unified memory/polynomial preprocessing, linear `omega`
+  routing for multi-input batches, `poly → constmul` chaining and optional
+  micro-architectural e-graph extraction; all candidates remain Lean-certified;
+- 0.6.3: source patches and counterexample-driven assumptions,
   rewrite auditing, hot-only scanning, official-pack validation, SAT
   portfolio, opt-in local AI proposals, local watch mode, compiler-rule
   exports, MBA deobfuscation, certified Wasm SIMD subset, energy reports and
