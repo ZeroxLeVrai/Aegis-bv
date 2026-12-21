@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -18,6 +19,7 @@ for _p in (ROOT, AEGIS):
 
 import ci_smoke  # noqa: E402
 import lean_judge  # noqa: E402
+import lean_server  # noqa: E402
 import ll_ast  # noqa: E402
 import pipeline  # noqa: E402
 from benchmarks.ci_corpus_check import check  # noqa: E402
@@ -103,6 +105,34 @@ class TestCiAuditFixes(unittest.TestCase):
         self.assertFalse(any("verdict=PROVED" in line for line in lines), lines)
         self.assertTrue(any("ct_certificate_failed" in line for line in lines),
                         lines)
+
+
+class TestLeanServerProtocol(unittest.TestCase):
+    def test_empty_initial_diagnostics_do_not_finish_proof(self):
+        server = lean_server.LeanServer()
+        uri = "file:///tmp/aegis_protocol.lean"
+        server.msgs.put({
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": uri, "diagnostics": []},
+        })
+
+        def finish_proof():
+            server.msgs.put({
+                "method": "textDocument/publishDiagnostics",
+                "params": {"uri": uri, "diagnostics": [{"message": "final"}]},
+            })
+            server.msgs.put({
+                "method": "$/lean/fileProgress",
+                "params": {"textDocument": {"uri": uri}, "processing": []},
+            })
+
+        timer = threading.Timer(0.7, finish_proof)
+        timer.start()
+        try:
+            diagnostics = server._drain(time.time() + 2, uri)
+        finally:
+            timer.join()
+        self.assertEqual(diagnostics, [{"message": "final"}])
 
 
 class TestProcessGroupCleanup(unittest.TestCase):

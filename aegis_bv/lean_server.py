@@ -146,7 +146,14 @@ class LeanServer:
                 p = m.get("params") or {}
                 if p.get("uri") == uri:
                     diags = list(p.get("diagnostics") or [])
-                    got_diag = True
+                    if diags:
+                        got_diag = True
+            elif m.get("method") == "$/lean/fileProgress":
+                p = m.get("params") or {}
+                text_document = p.get("textDocument") or {}
+                if text_document.get("uri") == uri and \
+                        "processing" in p and not p["processing"]:
+                    return diags
         return diags
 
     def _did_close(self, uri):
@@ -174,38 +181,60 @@ class LeanServer:
                                                     "version": 1,
                                                     "text": code}}})
             diags = self._drain(time.time() + timeout, uri)
-            self._did_close(uri)
             dt = time.time() - t0
             status, info = _diagnostics_status(diags)
             if status is None:
                 raise ServerUnavailable("aucun diagnostic exploitable")
+            self._did_close(uri)
             return status, info, dt
 
     def shutdown(self):
         with self.lock:
-            if self.proc is not None:
+            if self.proc is None:
+                return
+            proc = self.proc
+            try:
+                if proc.poll() is None:
+                    rid = self._next_id
+                    self._next_id += 1
+                    self._send({"jsonrpc": "2.0", "id": rid,
+                                "method": "shutdown", "params": None})
+                    deadline = time.time() + 5
+                    while time.time() < deadline:
+                        try:
+                            message = self.msgs.get(timeout=0.1)
+                        except queue.Empty:
+                            continue
+                        if message.get("id") == rid:
+                            break
+                    self._send({"jsonrpc": "2.0", "method": "exit"})
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
                 try:
                     if self._process_group and os.name == "posix":
-                        os.killpg(self.proc.pid, signal.SIGKILL)
+                        os.killpg(proc.pid, signal.SIGKILL)
                     else:
-                        self.proc.kill()
+                        proc.kill()
                 except Exception:
                     try:
-                        self.proc.kill()
+                        proc.kill()
                     except Exception:
                         pass
-                self._process_group = False
                 try:
-                    self.proc.wait(timeout=5)
+                    proc.wait(timeout=5)
                 except Exception:
                     pass
-                for pipe in (self.proc.stdin, self.proc.stdout):
-                    try:
-                        if pipe is not None:
-                            pipe.close()
-                    except Exception:
-                        pass
-                self.proc = None
+            self._process_group = False
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except Exception:
+                    pass
+            self.proc = None
 
 
 _SERVER = None
