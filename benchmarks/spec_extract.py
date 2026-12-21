@@ -158,18 +158,23 @@ def run_prove(entry_blocks, name, plan, use_cache=False):
     use_cache : opt-in — le lookup rejoue TOUJOURS la preuve Lean (jamais
     de livrable cru), le statut reste fail-closed."""
     from pipeline import optimize
+    import perf_trace
     results = []
     for b in entry_blocks:
         nm = "spec_" + re.sub(r"[^\w]", "_", name)[:40]
         try:
-            res = optimize(b["prog"], b["consts"], b["n_inputs"],
-                           name=f"{nm}_{b['index']}",
-                           smt_time_budget=plan["smt_budget"],
-                           node_budget=plan["node_budget"],
-                           engine_timeout=plan.get("engine_timeout", 600),
-                           engine_threads=plan["threads"],
-                           use_cache=use_cache, verbose=False, lean="inline",
-                           width=64)
+            # 0.6.2 — attribution de temps par spec (AEGIS_PERF_TRACE=1)
+            # pour diagnostiquer les goulots restants (ex. diamond_0,
+            # fmix64) sans modifier le chemin de production.
+            with perf_trace.span(f"prove:{nm}_{b['index']}"):
+                res = optimize(b["prog"], b["consts"], b["n_inputs"],
+                               name=f"{nm}_{b['index']}",
+                               smt_time_budget=plan["smt_budget"],
+                               node_budget=plan["node_budget"],
+                               engine_timeout=plan.get("engine_timeout", 600),
+                               engine_threads=plan["threads"],
+                               use_cache=use_cache, verbose=False, lean="inline",
+                               width=64)
             results.append({"index": b["index"],
                             "status": res.get("status"),
                             "cost": res.get("cost"),

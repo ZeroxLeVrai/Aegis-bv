@@ -18,6 +18,7 @@ import cache as cache_mod
 import const_div
 import const_mul
 import engine
+import perf_trace
 import tcb_guard
 import uarch_twin
 from egraph import optimize_ir, record_rule
@@ -703,6 +704,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         sketch = list(eg[0])
         log(f"esquisse SMT : {len(sketch)} instr. verrouillées (e-graph)")
 
+    def _traced(label, fn, *args):
+        """0.6.2 — attribution de temps par étage (AEGIS_PERF_TRACE=1).
+        Observation pure : ne décide de rien, ne masque aucune exception."""
+        with perf_trace.span(label):
+            return fn(*args)
+
     def rust_job():
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
@@ -813,18 +820,48 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             # preuve affaiblie).
             smt_budget = (smt_time_budget if best_known is None
                           else min(smt_time_budget, smt_bonus_s))
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=2) as ex:
-                fr = ex.submit(rust_job)
-                fs = ex.submit(smt_job, smt_cap, smt_budget)
-                take_rust(fr.result())
-                take_smt(fs.result())
+            from concurrent.futures import (ThreadPoolExecutor, wait,
+                                            FIRST_COMPLETED)
+            # 0.6.2 — arrêt précoce de la course : dès que le meilleur
+            # candidat connu atteint la borne inférieure prouvée
+            # (best_known <= lower_bound), aucune recherche supplémentaire
+            # ne peut produire de gain strict — on cesse d'ATTENDRE
+            # l'autre étage. Justification mathématique identique à
+            # l'arrêt `lower_bound_reached` du plan adaptatif ; aucun
+            # statut n'est affaibli (les oracles Lean restent les juges).
+            # shutdown(wait=False) : un future abandonné ne bloque pas le
+            # pipeline — son watchdog borne sa durée de vie, son résultat
+            # tardif est ignoré.
+            ex = ThreadPoolExecutor(max_workers=2)
+            try:
+                fr = ex.submit(_traced, "rust", rust_job)
+                fs = ex.submit(_traced, "smt", smt_job, smt_cap, smt_budget)
+                pending = {fr, fs}
+                while pending:
+                    done, pending = wait(pending, timeout=0.05,
+                                         return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        if fut is fr:
+                            take_rust(fut.result())
+                        else:
+                            take_smt(fut.result())
+                    bk = min((c for _, _, _, c in candidates), default=None)
+                    if (lower_bound is not None and bk is not None
+                            and bk <= lower_bound):
+                        log(f"course écourtée : borne {lower_bound} "
+                            f"atteinte (coût {bk})")
+                        stage_stats["race_stopped_early"] = True
+                        for fut in pending:
+                            fut.cancel()
+                        break
+            finally:
+                ex.shutdown(wait=False)
         else:
             do_rust = False
     if not raced:
         if do_rust:
             if _compile_engine_soft():
-                take_rust(rust_job())
+                take_rust(_traced("rust", rust_job))
             else:
                 do_rust = False
         elif not rust_ok:
@@ -835,7 +872,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             if cap >= 1:
                 budget = smt_time_budget if known is None \
                     else min(smt_time_budget, smt_bonus_s)
-                take_smt(smt_job(cap, budget))
+                take_smt(_traced("smt", smt_job, cap, budget))
 
     # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
     # 0.4.1 — optimalité dans l'espace : la Phase B Rust a ÉPUISÉ l'espace
@@ -1391,6 +1428,46 @@ _tcb_orig_run_lean = run_lean
 _tcb_orig_certify_ex = certify_ex
 _tcb_hooks_installed = False
 _OMEGA_PROOF_DIR = None
+
+# ── Mémo process-local des preuves Lean OK (0.6.2, opt-in) ───────────────
+# AEGIS_LEAN_MEMO=1 active la réutilisation d'un verdict OK déjà obtenu ET
+# audité dans CE processus pour des entrées strictement identiques (même
+# théorème Lean construit de façon déterministe). Désactivé sous
+# AEGIS_STRICT_TCB=1 (le strict exige une exécution Lean fraîche).
+# Jamais persisté sur disque, jamais de CEX/FAIL/TIMEOUT mémorisés.
+# Chaque hit émet sa ligne [TCB] étiquetée `memo_replay` et incrémente le
+# compteur d'audits — aucune ligne mensongère, aucun bypass d'enveloppe.
+_LEAN_MEMO = {}
+_LEAN_MEMO_MAX = 256
+
+
+def _lean_memo_enabled():
+    return (os.environ.get("AEGIS_LEAN_MEMO") == "1"
+            and os.environ.get("AEGIS_STRICT_TCB") != "1")
+
+
+def _lean_memo_key(name, target_lean, cand_lean, arity, width, nat_facts,
+                   proof_mode):
+    import hashlib
+    payload = repr((name, target_lean, cand_lean, arity, width,
+                    nat_facts, proof_mode))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _lean_memo_get(key):
+    if not _lean_memo_enabled():
+        return None
+    return _LEAN_MEMO.get(key)
+
+
+def _lean_memo_put(key, entry):
+    if not _lean_memo_enabled():
+        return
+    if len(_LEAN_MEMO) >= _LEAN_MEMO_MAX:
+        _LEAN_MEMO.pop(next(iter(_LEAN_MEMO)))  # FIFO simple
+    _LEAN_MEMO[key] = entry
+
+
 # Contrat d'observabilité TCB : compteur + dernier audit. Sans trace par
 # invocation, trois états produisent le même « PROVED » externe —
 # (1) TCB exécuté, oracles OK ; (2) fallback silencieux ; (3) bypass.
@@ -1510,9 +1587,23 @@ def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
     lui-même l'artefact conservé. Si l'artefact manque quand même (cas
     défensif), l'audit est émis `PENDING(artifact_absent)` — non final, il
     ne retourne JAMAIS le statut : REJECT reste une décision négative
-    définitive."""
+    définitive.
+
+    0.6.2 — mémo process-local (AEGIS_LEAN_MEMO=1, hors strict TCB) : un
+    verdict OK déjà obtenu ET audité pour des entrées identiques est
+    rejoué sans ré-exécution Lean, avec ligne [TCB] `memo_replay` tracée
+    (compteur d'audits incrémenté — jamais de bypass silencieux).
+    """
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
+    memo_key = _lean_memo_key(name, target_lean, cand_lean, arity, width,
+                              nat_facts, proof_mode)
+    memo_hit = _lean_memo_get(memo_key)
+    if memo_hit is not None:
+        m_status, m_info, m_dt, m_mode = memo_hit
+        _tcb_record_audit("certify_ex", name, m_status, True,
+                          ["memo_replay"], 0.0)
+        return m_status, m_info, m_dt, m_mode
     status, info, dt, mode = _tcb_orig_certify_ex(
         name, target_lean, cand_lean, arity, path=path, timeout=timeout,
         width=width, nat_facts=nat_facts, proof_mode=proof_mode, keep=True)
@@ -1543,6 +1634,10 @@ def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
                 os.remove(path)
         except OSError:
             pass
+    # 0.6.2 — ne mémoriser que le verdict OK FINAL (après audit TCB) ;
+    # CEX/FAIL/TIMEOUT ne sont jamais mémorisés.
+    if status == "OK":
+        _lean_memo_put(memo_key, (status, info, dt, mode))
     return status, info, dt, mode
 
 
