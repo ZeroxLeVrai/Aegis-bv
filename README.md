@@ -395,7 +395,10 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.4 (current): unified memory/polynomial preprocessing, linear `omega`
+- 0.6.5 (planned): five research horizons covering mutable memory and loops,
+  IEEE-754, massive SIMD, algebraic/SAT hybrid solvers and native backends;
+  see the [0.6.5 roadmap](docs/ROADMAP-0.6.5.md);
+- 0.6.4: unified memory/polynomial preprocessing, linear `omega`
   routing for multi-input batches, `poly → constmul` chaining and optional
   micro-architectural e-graph extraction; all candidates remain Lean-certified;
 - 0.6.3: source patches and counterexample-driven assumptions,

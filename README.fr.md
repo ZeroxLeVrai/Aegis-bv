@@ -343,7 +343,10 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.4 (actuelle) : prétraitement mémoire/polynomial unifié, routage `omega`
+- 0.6.5 (planifiée) : cinq horizons de recherche couvrant la mémoire mutable
+  et les boucles, IEEE-754, le SIMD massif, les solveurs algébriques/SAT hybrides
+  et les backends natifs ; voir la [roadmap 0.6.5](docs/ROADMAP-0.6.5.md) ;
+- 0.6.4 : prétraitement mémoire/polynomial unifié, routage `omega`
   linéaire pour les lots multi-entrées, chaînage `poly → constmul` et extraction
   e-graph micro-architecturale optionnelle ; chaque candidat reste certifié Lean ;
 - 0.6.3 : patchs source et hypothèses guidées par CEX, audit de
