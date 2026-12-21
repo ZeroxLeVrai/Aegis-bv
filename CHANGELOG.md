@@ -28,6 +28,9 @@ Historique des versions. La version courante est documentée dans
   `-O3` avec LTO fat, les binaires natifs sont strippés, les variantes IR ne
   différant que par un champ immédiat inutilisé ne sont prouvées qu’une fois,
   et le menu Colab s’initialise une seule fois.
+- **Métadonnées de version.** `--version` utilise `_version.py` aussi lors de
+  l’exécution directe du script, et les rapports `bench_compare` ne contiennent
+  plus d’ancienne version codée en dur.
 - **Fail-soft explicite.** Les modèles, solveurs et packs externes absents
   retournent `UNAVAILABLE` ; aucune preuve, aucun CEX incomplet et aucun
   artefact non certifié ne sont inventés. Les patchs source sont limités aux

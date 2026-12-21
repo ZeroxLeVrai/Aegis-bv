@@ -47,6 +47,9 @@ No Mathlib, no `sorry`.
   `-O3` with fat LTO, native binaries are stripped, IR variants differing only
   in an unused immediate field are proved once, and the Colab menu initializes
   only once.
+- **Consistent release metadata.** `--version` and benchmark JSON reports read
+  the package version from `aegis_bv/_version.py`, including direct-script
+  execution.
 
 For the optional adapters, set `AEGIS_AI_COMMAND` to a local JSON-producing
 model command, `AEGIS_OFFICIAL_DB_PATH` to a validated pack, and

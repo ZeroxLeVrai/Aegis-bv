@@ -251,7 +251,7 @@ def main(argv=None):
     print("─" * 78)
     print(f" total mural : {total}s   (minimalité non établie)")
 
-    payload = {"version": "aegis-bv-0.5.0", "metadata": meta,
+    payload = {"version": f"aegis-bv-{__version__}", "metadata": meta,
                "lean": bool(args.lean), "runs": args.runs,
                "total_wall_s": total, "rows": rows,
                "minimality_established": False}

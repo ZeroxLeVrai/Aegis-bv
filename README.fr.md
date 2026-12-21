@@ -50,6 +50,9 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
   conservent `-O3` avec LTO fat, les binaires natifs sont strippés, les variantes
   IR ne différant que par un champ immédiat inutilisé ne sont prouvées qu’une
   fois, et le menu Colab s’initialise une seule fois.
+- **Métadonnées de version cohérentes.** `--version` et les rapports JSON des
+  benchmarks lisent la version du paquet dans `aegis_bv/_version.py`, y compris
+  lors de l’exécution directe du script.
 
 Pour les adaptateurs optionnels, définir `AEGIS_AI_COMMAND` vers une commande
 locale produisant du JSON, `AEGIS_OFFICIAL_DB_PATH` vers un pack validé, et
