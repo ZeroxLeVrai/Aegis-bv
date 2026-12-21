@@ -22,8 +22,17 @@ ENGINE_RS = os.path.join(PKG_DIR, "engine.rs")
 BUILD_DIR = os.path.join(PKG_DIR, ".build")
 ENGINE_BIN = os.path.join(BUILD_DIR, "aegis_engine")
 
-COMPILE_FLAGS = ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
-                 "-C", "target-cpu=native", "-C", "panic=abort"]
+# 0.6.1 — flags de compilation adaptatifs. Par défaut : -O3+LTO fat
+# (perf max du binaire, ~30 s de compilation). En CI (AEGIS_FAST_COMPILE=1)
+# ou sous qemu (AEGIS_EMULATED=1) : -O1 sans LTO — le binaire reste
+# EXACTEMENT aussi correct (les flags n'affectent que la perf, jamais la
+# sémantique), mais compile 3-5× plus vite (~6-10 s au lieu de ~30 s).
+_FAST_COMPILE = (os.environ.get("AEGIS_FAST_COMPILE") == "1"
+                 or os.environ.get("AEGIS_EMULATED") == "1")
+COMPILE_FLAGS = (["-C", "opt-level=1", "-C", "panic=abort"]
+                 if _FAST_COMPILE else
+                 ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
+                  "-C", "target-cpu=native", "-C", "panic=abort"])
 
 _COMPILE_LOCK = threading.Lock()
 
@@ -129,7 +138,7 @@ def compile_engine(force=False, rustc="rustc"):
                     except OSError:
                         pass
         print(f"  ▸ Moteur Rust Aegis-bv compilé "
-              f"({time.time() - t0:.1f}s, -O3+LTO fat, native, panic=abort)")
+              f"({time.time() - t0:.1f}s, {' '.join(COMPILE_FLAGS)})")
         return ENGINE_BIN
 
 
@@ -151,6 +160,12 @@ def run_engine(spec_prog, consts, n_inputs, max_cost, cexs=(),
               BUDGET_EXHAUSTED, TIMEOUT, INVALID_SPEC, RESOURCE_LIMIT, ERROR}.
     Le coût transmis est RECALCULÉ côté Python avant d'être retourné.
     """
+    # 0.6.2 — le moteur Rust suppose n_inputs ≤ 2 (tests en paires, CEX en
+    # paires) : au-delà, refuser PROPREMENT ici (INVALID_SPEC → l'étage Rust
+    # est ignoré en fail-soft, repli sur les étages Python/SMT/Lean) au lieu
+    # de planter sur le unpacking des CEX ou de panicper côté Rust.
+    if n_inputs > 2:
+        return (None, 0, "INVALID_SPEC")
     if seen_bits is None:
         from resources import resolve_resource_plan
         plan = resolve_resource_plan("eco")
