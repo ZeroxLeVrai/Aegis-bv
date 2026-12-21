@@ -17,7 +17,8 @@ from frontend import parse_ll, scan_ll_blocks  # noqa: E402
 from ir import (prog_cost, prog_on_tests, prog_on_tests_generic,
                 prog_to_lean, validate_regs)  # noqa: E402
 from slicer import rewrite_ll_blocks  # noqa: E402
-from upstream import (noalias_readonly_load_types,  # noqa: E402
+from upstream import (noalias_readonly_load_aliases,  # noqa: E402
+                      noalias_readonly_load_types,  # noqa: E402
                       reduce_polynomial_program)
 
 MASK = (1 << 64) - 1
@@ -38,6 +39,18 @@ entry:
   %v = load i64, ptr %p, align 8
   %a = add i64 %v, %x
   %r = add i64 %a, 0
+  ret i64 %r
+}
+"""
+
+SYMBOLIC_LOAD_LL = """define i64 @f(ptr noalias readonly %data, i64 %i, i64 %x) {
+entry:
+  %p = getelementptr inbounds i8, ptr %data, i64 %i
+  %v = load i64, ptr %p, align 8
+  %q = getelementptr inbounds i8, ptr %data, i64 %i
+  %w = load i64, ptr %q, align 8
+  %s = add i64 %v, %w
+  %r = add i64 %s, %x
   ret i64 %r
 }
 """
@@ -81,7 +94,7 @@ class TestNoaliasLift064(unittest.TestCase):
         cases = {
             "plain": LOAD_LL.replace("ptr noalias readonly", "ptr"),
             "volatile": LOAD_LL.replace("load i64", "volatile load i64"),
-            "dynamic": LOAD_LL.replace("i64 4", "i64 %x"),
+            "dynamic": LOAD_LL.replace("i64 4", "i64 %missing"),
             "store": LOAD_LL.replace(
                 "  %a =", "  store i64 %x, ptr %data\n  %a ="),
         }
@@ -90,6 +103,58 @@ class TestNoaliasLift064(unittest.TestCase):
                 self.assertEqual(noalias_readonly_load_types(text), {})
                 _blocks, _skipped = scan_ll_blocks(text)
                 self.assertFalse(any("memory_lifted" in b for b in _blocks))
+
+    def test_symbolic_same_address_shares_one_fresh_input(self):
+        self.assertEqual(noalias_readonly_load_aliases(SYMBOLIC_LOAD_LL),
+                         {"f": {"entry": {"w": "v"}}})
+        blocks, skipped = scan_ll_blocks(SYMBOLIC_LOAD_LL)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(blocks), 1)
+        block = blocks[0]
+        self.assertEqual(block["inputs"], ["v", "x"])
+        self.assertEqual(block["n_inputs"], 2)
+        self.assertEqual(block["memory_lifted"], ["v"])
+        tests = [(11, 7), (0, MASK), (MASK, 1)]
+        got = prog_on_tests(block["prog"], block["consts"], 2, tests)
+        want = [(2 * v + x) & MASK for v, x in tests]
+        self.assertEqual(got, want)
+        new_text, rewritten = rewrite_ll_blocks(
+            SYMBOLIC_LOAD_LL,
+            {("f", 0): {"prog": block["prog"],
+                        "consts": block["consts"],
+                        "n_inputs": block["n_inputs"]}},
+            blocks=blocks)
+        self.assertEqual(rewritten, [("f", 0)])
+        self.assertIn("%v = load i64, ptr %p", new_text)
+        self.assertIn("%w = load i64, ptr %q", new_text)
+
+    def test_symbolic_different_addresses_do_not_alias(self):
+        text = SYMBOLIC_LOAD_LL.replace(
+            "ptr %data, i64 %i\n  %w", "ptr %data, i64 9\n  %w")
+        self.assertEqual(noalias_readonly_load_aliases(text), {})
+        blocks, _ = scan_ll_blocks(text)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["n_inputs"], 3)
+        self.assertEqual(blocks[0]["inputs"], ["v", "w", "x"])
+
+    def test_alias_requires_same_type_and_same_block(self):
+        different_type = SYMBOLIC_LOAD_LL.replace(
+            "%w = load i64", "%w = load i32")
+        self.assertEqual(noalias_readonly_load_aliases(different_type), {})
+        cross_block = """define i64 @f(ptr noalias readonly %data, i64 %i, i1 %c) {
+entry:
+  %p = getelementptr inbounds i8, ptr %data, i64 %i
+  %v = load i64, ptr %p
+  br i1 %c, label %then, label %else
+then:
+  %q = getelementptr inbounds i8, ptr %data, i64 %i
+  %w = load i64, ptr %q
+  ret i64 %w
+else:
+  ret i64 %v
+}
+"""
+        self.assertEqual(noalias_readonly_load_aliases(cross_block), {})
 
     def test_upstream_opt_out(self):
         with mock.patch.dict(os.environ, {"AEGIS_UPSTREAM": "0"}):
