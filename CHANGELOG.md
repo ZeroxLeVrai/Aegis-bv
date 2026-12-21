@@ -82,8 +82,38 @@ Historique des versions. La version courante est documentée dans
   `push` du workflow est restreint à `main` pour éliminer le doublon de
   runs push + pull_request en parallèle sur une PR (contention CPU qemu).
 - **Fail-closed inchangé** : aucun kernel n'est dans la TCB — le juge
-  reste Lean 4 `bv_decide` + `#print axioms`. Tous les portages sont
-  opt-in, défaut OFF, fallback Python silencieux.
+  reste Lean 4 `bv_decide` + `#print axioms`. Les portages sont
+  **activés par défaut en 0.6.1** (`AEGIS_RUST_PARSE` / `AEGIS_RUST_EXTRACT`
+  ON, désactivables avec `=0`), fallback Python silencieux en cas
+  d'échec — la référence Python reste le juge de parité.
+
+### Correctifs de performance CI (0.6.1, PR #94/#95)
+
+- **Court-circuit « spec déjà optimale »** (`pipeline.py`) : si la borne
+  inférieure prouvée ≥ coût de la spec et qu'aucun candidat à gain
+  strict n'existe, Rust/SMT sont sautés → `no_strict_gain` en **0.0 s**
+  au lieu de ~22 s (ex. `x+42`). Désactivé en mode `--fast` pour
+  préserver le forwarding des CEX à l'engine (tests CEGIS).
+- **Plafond specs denses 64 bits** (`pipeline.py`) : specs avec ≥2 mul
+  par constantes impaires denses, OU 1 mul dense + ≥3 ops bit
+  (xor/and/or/shift/rot), OU ≥5 ops bit chaînés → budgets plafonnés à
+  **15 s SMT / 60 s Rust** au lieu de 600 s. Couvre fmix64, xxh64,
+  splitmix64, fnv1a, xorshift_mix (608 s → 26 s).
+- **`engine_timeout` par profil de ressources** (`resources.py`) :
+  eco 30 s / balanced 60 s / max 300 s / extreme 1200 s au lieu de
+  600 s fixe — le pire cas CI est borné proportionnellement.
+- **`MAX_INPUTS` Rust 2 → 4** (`engine.rs`) : les fonctions à 3-4
+  paramètres (ex. `speck_round` : x, y, k) ne sont plus rejetées en
+  `INVALID_SPEC`.
+- **Feedback CI temps réel** (`spec_extract.py`) : progression ⏳/✅ par
+  fonction avec temps écoulé — fini le long silence pendant les preuves.
+- **Verrou de compilation Rust inter-processus** (`engine.py`) :
+  `fcntl.flock` sérialise la compilation entre workers
+  ProcessPoolExecutor — finit les doubles compilations ~60 s avec
+  `--jobs auto`.
+
+**Impact mesuré CI clang-corpus** : **11 min 31 s → 1 min 55 s (÷6)**,
+temps total oracles réels 670 s → 169 s (×4).
 
 ## 0.6.0 — chantier Python→Rust : fondation et premier kernel
 

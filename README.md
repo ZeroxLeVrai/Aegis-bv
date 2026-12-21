@@ -306,13 +306,20 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.1 (current): Rust parser + e-graph extraction kernels (P0/P1) —
-  `ll_parser.rs` (×1.9 end-to-end on large .ll, opt-in
-  `AEGIS_RUST_PARSE=1`) and `egraph_extract.rs` (measured 256-class
-  threshold, opt-in `AEGIS_RUST_EXTRACT=1`); hardening (unique version
-  source, playground 413/429 guards, Windows RAM detection, PyPI wheel
-  kernels); CI: no on-the-fly Rust compilation under qemu, push trigger
-  restricted to main; [changelog](CHANGELOG.md);
+- 0.6.1 (current): frontend generalization & synthesis on real code —
+  numeric anonymous labels (Clang 18+ `-O0`), `llvm.cttz`/`llvm.ctlz`
+  lowering to pure IR (i8→i64), `--extract-loop-bodies` (AST extraction
+  of pure segments inside dynamic loops), `--prove-inverse` (Lean 4
+  `decode(encode(x)) = x` theorem by `bv_decide`), BMI2 instructions
+  (`pext`/`pdep`/`bzhi`), memory coalescing `<2 x i64>` with `noalias`
+  align 1; Rust parser + e-graph extraction kernels **on by default**
+  (`AEGIS_RUST_PARSE`/`AEGIS_RUST_EXTRACT`, fail-soft fallback to
+  Python, `×1.9` end-to-end on large .ll); CI perf: optimal-spec
+  short-circuit (0 s), dense-spec SMT/Rust caps (15 s/60 s), per-profile
+  `engine_timeout`, `MAX_INPUTS` 4, real-time progress feedback,
+  inter-process Rust compile lock — **clang-corpus 11 min → 1 min 55 s
+  (÷6)**; hardening (unique version source, playground 413/429 guards,
+  Windows RAM detection, PyPI wheel kernels); [changelog](CHANGELOG.md);
 - 0.6.0: Python→Rust workstream, measured first — `ll_lexer.rs`
   kernel (first brick of the Rust LLVM IR parser; opt-in `AEGIS_RUST_LEX=1`,
   canary-checked, fail-soft fallback), dead-code audit (0 orphan module,

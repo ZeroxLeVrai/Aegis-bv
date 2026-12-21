@@ -245,13 +245,21 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.1 (actuelle) : kernels Rust parser + extraction (P0/P1) —
-  `ll_parser.rs` (×1.9 bout-en-bout sur gros .ll, opt-in
-  `AEGIS_RUST_PARSE=1`) et `egraph_extract.rs` (seuil mesuré 256 classes,
-  opt-in `AEGIS_RUST_EXTRACT=1`) ; durcissement (source unique de version,
-  gardes playground 413/429, détection RAM Windows, kernels dans le wheel
-  PyPI) ; CI : pas de compilation Rust à la volée sous qemu, trigger push
-  restreint à main ; [changelog](CHANGELOG.md) ;
+- 0.6.1 (actuelle) : généralisation du frontend & synthèse sur code réel —
+  labels numériques anonymes (Clang 18+ `-O0`), abaissement
+  `llvm.cttz`/`llvm.ctlz` en IR pur (i8→i64), `--extract-loop-bodies`
+  (extraction AST des segments purs dans les boucles dynamiques),
+  `--prove-inverse` (théorème Lean 4 `decode(encode(x)) = x` par
+  `bv_decide`), instructions BMI2 (`pext`/`pdep`/`bzhi`), coalescing
+  mémoire `<2 x i64>` avec `noalias` align 1 ; kernels Rust parser +
+  extraction e-graph **ON par défaut** (`AEGIS_RUST_PARSE`/`AEGIS_RUST_EXTRACT`,
+  fallback fail-soft vers Python, `×1.9` bout-en-bout sur gros .ll) ;
+  perf CI : court-circuit spec optimale (0 s), plafonds specs denses
+  SMT/Rust (15 s/60 s), `engine_timeout` par profil, `MAX_INPUTS` 4,
+  feedback temps réel, verrou compilation Rust inter-processus —
+  **clang-corpus 11 min → 1 min 55 s (÷6)** ; durcissement (source
+  unique de version, gardes playground 413/429, détection RAM Windows,
+  kernels dans le wheel PyPI) ; [changelog](CHANGELOG.md) ;
 - 0.6.0 : chantier Python→Rust, mesuré d'abord — kernel
   `ll_lexer.rs` (première brique du parser LLVM IR Rust ; opt-in
   `AEGIS_RUST_LEX=1`, canary d'équivalence, fallback fail-soft), audit
