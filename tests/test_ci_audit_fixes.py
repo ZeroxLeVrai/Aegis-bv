@@ -3,6 +3,7 @@
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -108,11 +109,14 @@ class TestProcessGroupCleanup(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "inspection POSIX via /proc")
     def test_worker_kills_its_child_process_group(self):
+        import smt_synth
         from smt_synth import SmtWatchdog
         tmp = tempfile.mkdtemp(prefix="aegis_process_group_")
         pidfile = os.path.join(tmp, "child.pid")
         child_pid = None
         wd = SmtWatchdog()
+        previous_watchdog = smt_synth._WATCHDOG
+        smt_synth._WATCHDOG = wd
         script = (
             "import json, subprocess, sys, time; "
             "child = subprocess.Popen([sys.executable, '-c', "
@@ -128,7 +132,7 @@ class TestProcessGroupCleanup(unittest.TestCase):
                 self.assertTrue(wd._spawn())
                 with open(pidfile, encoding="ascii") as handle:
                     child_pid = int(handle.read())
-                wd._kill()
+                smt_synth._shutdown_watchdog()
                 deadline = time.time() + 5
                 while time.time() < deadline:
                     try:
@@ -143,7 +147,48 @@ class TestProcessGroupCleanup(unittest.TestCase):
                 else:
                     self.fail("le processus enfant a survécu au watchdog")
         finally:
+            smt_synth._WATCHDOG = previous_watchdog
             wd._kill()
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, 9)
+                except (OSError, ProcessLookupError):
+                    pass
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "inspection POSIX via /proc")
+    def test_lean_timeout_kills_its_child_process_group(self):
+        tmp = tempfile.mkdtemp(prefix="aegis_lean_process_group_")
+        pidfile = os.path.join(tmp, "child.pid")
+        child_pid = None
+        script = (
+            "import subprocess, sys, time; "
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(120)']); "
+            "open(sys.argv[1], 'w').write(str(child.pid)); "
+            "time.sleep(120)"
+        )
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                lean_judge._run_lean_process(
+                    [sys.executable, "-c", script, pidfile], 1)
+            with open(pidfile, encoding="ascii") as handle:
+                child_pid = int(handle.read())
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    with open(f"/proc/{child_pid}/stat",
+                              encoding="ascii") as handle:
+                        state = handle.read().split()[2]
+                except FileNotFoundError:
+                    break
+                if state == "Z":
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("le processus enfant Lean a survécu au timeout")
+        finally:
             if child_pid is not None:
                 try:
                     os.kill(child_pid, 9)

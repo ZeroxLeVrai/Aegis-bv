@@ -130,7 +130,7 @@ class TestLeanBatchFailClosed(unittest.TestCase):
         fake = mock.Mock(returncode=returncode, stdout=stdout, stderr=stderr)
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "suite.lean")
-            with mock.patch.object(lean_judge.subprocess, "run",
+            with mock.patch.object(lean_judge, "_run_lean_process",
                                    return_value=fake):
                 return lean_judge.certify_batch(
                     [("t", "x", "x", 1)], path)

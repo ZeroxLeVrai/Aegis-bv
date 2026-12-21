@@ -15,6 +15,7 @@ PARTIE B intégrée :
     brisure commutative + garde code-mort, SIMD SWAR sans extracteurs indexés.
 """
 
+import atexit
 import json
 import os
 import queue
@@ -695,6 +696,20 @@ def _get_watchdog():
         if _WATCHDOG is None:
             _WATCHDOG = SmtWatchdog()
         return None if _WATCHDOG.disabled else _WATCHDOG
+
+
+def _shutdown_watchdog():
+    global _WATCHDOG
+    with _WATCHDOG_LOCK:
+        watchdog, _WATCHDOG = _WATCHDOG, None
+    if watchdog is not None:
+        try:
+            watchdog._kill()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_watchdog)
 
 
 def symbolic_equiv_ir_status(cand_prog, spec_prog, consts, n_inputs,

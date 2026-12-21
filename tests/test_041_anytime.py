@@ -79,7 +79,7 @@ class TestSorryFailClosed(unittest.TestCase):
         return mock.Mock(returncode=rc, stdout=stdout, stderr=stderr)
 
     def test_run_lean_never_ok_with_sorry(self):
-        with mock.patch("subprocess.run",
+        with mock.patch("lean_judge._run_lean_process",
                         return_value=self._fake_lean(
                             0, "'t' depends on axioms: [sorryAx]", "")):
             st, info, _dt = lean_judge.run_lean("theorem t : True := trivial",
@@ -88,14 +88,14 @@ class TestSorryFailClosed(unittest.TestCase):
         self.assertIn("sorry", info)
 
     def test_run_lean_never_ok_with_declaration_uses_sorry(self):
-        with mock.patch("subprocess.run",
+        with mock.patch("lean_judge._run_lean_process",
                         return_value=self._fake_lean(
                             0, "", "declaration uses 'sorry'")):
             st, _info, _dt = lean_judge.run_lean("x", "/tmp/t.lean")
         self.assertEqual(st, "FAIL")
 
     def test_batch_never_ok_with_declaration_uses_sorry(self):
-        with mock.patch("subprocess.run",
+        with mock.patch("lean_judge._run_lean_process",
                         return_value=self._fake_lean(
                             0, "'t' depends on axioms: []",
                             "declaration uses 'sorry'")):

@@ -378,7 +378,7 @@ class TestLoopIdioms051(unittest.TestCase):
         with mock.patch("shutil.which", return_value=None), \
                 mock.patch("lean_server.run_via_server",
                            side_effect=ServerUnavailable("sans lean")), \
-                mock.patch("subprocess.run",
+                mock.patch("lean_judge._run_lean_process",
                            side_effect=FileNotFoundError(2, "lean")):
             new, rep = ll_ast.loop_idiom_pass(_LINEAR_ACC, certify=True)
         self.assertEqual(rep["linear_acc"], 0)
@@ -447,7 +447,7 @@ class TestSlpWide051(unittest.TestCase):
         with mock.patch("shutil.which", return_value=None), \
                 mock.patch("lean_server.run_via_server",
                            side_effect=ServerUnavailable("sans lean")), \
-                mock.patch("subprocess.run",
+                mock.patch("lean_judge._run_lean_process",
                            side_effect=FileNotFoundError(2, "lean")):
             new, fused = mem_vec.vectorize_mem(sample, certify=True)
         self.assertEqual(fused, [])
