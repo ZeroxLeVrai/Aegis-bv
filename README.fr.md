@@ -15,10 +15,29 @@ un programme équivalent moins cher et **certifie** l'équivalence par
 vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 `#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.6.1`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.2`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
+
+## Aegis-bv 0.6.2 — Toolchain vérifiée, mémo Lean audité et CLI CI
+
+- **Empreinte toolchain et sel de cache.** `toolchain.py` enregistre les
+  versions du projet, de Python, Lean, Bitwuzla, Rust et Clang, et sale les
+  clés de cache de verdict avec les outils qui participent à la preuve. Un
+  changement de Lean ou de Bitwuzla provoque un cache MISS, jamais un trust ;
+  `--self-test` signale honnêtement les outils absents.
+- **Mémo Lean audité et courses plus rapides.** `AEGIS_LEAN_MEMO=1` ne rejoue
+  que les preuves Lean réellement `OK` (jamais CEX/FAIL/timeout), est désactivé
+  sous `--strict-tcb` et trace `memo_replay`. Les courses Rust ∥ SMT s'arrêtent
+  dès que `best_known <= lower_bound` ; `AEGIS_PERF_TRACE=1` active les spans
+  de temps.
+- **CLI adaptée à la CI.** `--require {proved,candidate,any}` filtre les codes
+  de sortie : un candidat peut être accepté sans écrire d'artefact non prouvé,
+  tandis que les erreurs d'intégrité et d'export restent des échecs. Les
+  rapports JSON incluent l'empreinte `toolchain`. La compilation Rust rapide,
+  le nettoyage des processus et la fixture golden `feistel1` sont aussi mis à
+  jour.
 
 ## Aegis-bv 0.6.1 — Généralisation du frontend & synthèse sur code réel
 
@@ -95,7 +114,7 @@ réutilisable, playground web temps réel, abaissage fidèle des largeurs
 `std` pur, et un job CI qui prouve le corpus C du dépôt compilé par le
 vrai clang du runner — tout est fail-closed, tout est certifié Lean 4.
 
-**Sur PyPI** (`0.5.9`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**Sur PyPI** (`0.6.2`) : [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zéro dépendance runtime, kernels Rust et locales embarqués dans le wheel ;
 chaque release GitHub est publiée sur PyPI automatiquement (Trusted
 Publishing, aucun jeton stocké).
@@ -245,7 +264,12 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.1 (actuelle) : généralisation du frontend & synthèse sur code réel —
+- 0.6.2 (actuelle) : empreinte toolchain et sel de cache de verdict, mémo
+  Lean process-local audité, arrêt précoce des courses Rust/SMT,
+  `perf_trace` opt-in, `--self-test`, `--require {proved,candidate,any}`,
+  empreintes toolchain dans les JSON, compilation Rust CI plus rapide et
+  nettoyage des workers Lean/SMT ; [changelog](CHANGELOG.md) ;
+- 0.6.1 : généralisation du frontend & synthèse sur code réel —
   labels numériques anonymes (Clang 18+ `-O0`), abaissement
   `llvm.cttz`/`llvm.ctlz` en IR pur (i8→i64), `--extract-loop-bodies`
   (extraction AST des segments purs dans les boucles dynamiques),

@@ -15,10 +15,27 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.1`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.2`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.2 — verified toolchain, audited Lean memo & CI CLI
+
+- **Toolchain fingerprint and cache salt.** `toolchain.py` records the
+  project/Python/Lean/Bitwuzla/Rust/Clang versions and salts verdict-cache
+  keys with the tools that participate in the proof. A Lean or Bitwuzla
+  change causes a cache MISS, never a trust; `--self-test` reports missing
+  tools honestly.
+- **Audited Lean memo and faster races.** `AEGIS_LEAN_MEMO=1` replays only
+  real Lean OK proofs (never CEX/FAIL/timeout), is disabled under
+  `--strict-tcb`, and traces `memo_replay`. Rust ∥ SMT races stop early when
+  `best_known <= lower_bound`; `AEGIS_PERF_TRACE=1` enables timing spans.
+- **CI-friendly CLI.** `--require {proved,candidate,any}` filters exit codes:
+  candidates can be accepted without writing an unproved artifact, while
+  integrity and export errors remain failures. JSON reports include the
+  `toolchain` fingerprint. Rust fast compilation, process cleanup and the
+  `feistel1` golden fixture are updated as well.
 
 ## Aegis-bv 0.6.1
 
@@ -92,7 +109,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.1`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.2`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -306,7 +323,12 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.1 (current): frontend generalization & synthesis on real code —
+- 0.6.2 (current): verified toolchain fingerprint and cache salt, audited
+  process-local Lean memo, early Rust/SMT race termination, opt-in
+  `perf_trace`, `--self-test`, `--require {proved,candidate,any}`, toolchain
+  fingerprints in JSON reports, faster Rust CI compilation and cleaner
+  Lean/SMT worker shutdown; [changelog](CHANGELOG.md);
+- 0.6.1: frontend generalization & synthesis on real code —
   numeric anonymous labels (Clang 18+ `-O0`), `llvm.cttz`/`llvm.ctlz`
   lowering to pure IR (i8→i64), `--extract-loop-bodies` (AST extraction
   of pure segments inside dynamic loops), `--prove-inverse` (Lean 4

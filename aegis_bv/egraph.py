@@ -913,9 +913,10 @@ def _compile_extract():
         try:
             os.makedirs(_EXTRACT_BUILD_DIR, exist_ok=True)
             fp = _extract_fingerprint()
-            if (os.path.exists(_EXTRACT_BIN) and os.path.exists(_EXTRACT_STAMP)
-                    and open(_EXTRACT_STAMP).read() == fp):
-                return _EXTRACT_BIN
+            if os.path.exists(_EXTRACT_BIN) and os.path.exists(_EXTRACT_STAMP):
+                with open(_EXTRACT_STAMP, "r", encoding="utf-8") as stamp:
+                    if stamp.read() == fp:
+                        return _EXTRACT_BIN
             subprocess.run(["rustc"] + _EXTRACT_FLAGS
                            + ["-o", _EXTRACT_BIN, _EXTRACT_RS],
                            check=True, capture_output=True, timeout=120)
