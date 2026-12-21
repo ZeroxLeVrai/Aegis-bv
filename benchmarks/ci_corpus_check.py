@@ -33,6 +33,12 @@ for _p in (ROOT, os.path.join(ROOT, "aegis_bv")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+# 0.6.1 — compilation Rust rapide en CI : -O1 sans LTO au lieu de
+# -O3+LTO fat (~30 s → ~8 s). Les flags n'affectent que la perf du
+# binaire compilé, JAMAIS sa correction (fail-closed inchangé).
+# Posé AVANT tout import de engine/ll_ast/egraph.
+os.environ.setdefault("AEGIS_FAST_COMPILE", "1")
+
 CORPUS = os.path.join(HERE, "spec_corpus")
 VALID_STATUSES = {"PROVED", "CACHED", "CACHED_EXHAUSTIVE", "FAILED",
                   "CANDIDATE", "NO_LEAN", "BUDGET_EXHAUSTED"}

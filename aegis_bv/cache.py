@@ -55,9 +55,31 @@ def canon_ir(prog, consts, n_inputs, width=64):
     return text
 
 
+def _toolchain_salt():
+    """Sel de verdict dérivé des outils de preuve (Lean/Bitwuzla/version
+    du projet), incorporé à la clé de cache. Fail-soft : si `toolchain`
+    est indisponible ou en erreur, une constante explicite est utilisée —
+    les clés restent stables dans le processus et jamais confondues avec
+    une empreinte réelle. Un changement d'outil de verdict change le sel
+    → cache MISS, jamais de trust d'une entrée produite par un autre
+    outil. Le rejeu Lean à chaque hit (défaut) est inchangé."""
+    try:
+        try:
+            from toolchain import cache_salt as _cs
+        except ImportError:
+            from aegis_bv.toolchain import cache_salt as _cs
+        salt = _cs()
+        if isinstance(salt, str) and salt:
+            return salt
+    except Exception:
+        pass
+    return "toolchain-unavailable"
+
+
 def fingerprint(prog, consts, n_inputs, width=64):
     import hashlib
-    return hashlib.sha256(canon_ir(prog, consts, n_inputs, width).encode()).hexdigest()
+    payload = canon_ir(prog, consts, n_inputs, width) + "|" + _toolchain_salt()
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _validate_prog(prog, consts, n_inputs, width=64):
