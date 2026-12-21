@@ -24,6 +24,7 @@ TARGETS = [
 ]
 SMOKE_DIR = tempfile.mkdtemp(prefix="aegis_smoke_")
 SUITE = os.path.join(SMOKE_DIR, "Optimized.lean")
+RESULTS_PATH = os.path.join(HERE, "aegis_smoke_results.json")
 
 
 def main():
@@ -107,7 +108,7 @@ def main():
     n_ok = sum(1 for r in results if r["ok"])
     print("\n" + "═" * 70)
     print(f" RÉSULTAT : {n_ok}/{len(TARGETS)} découverts + prouvés, suite : {suite_status} — {time.time() - t0:.1f}s")
-    with open(os.path.join(SMOKE_DIR, "aegis_smoke_results.json"), "w") as f:
+    with open(RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump({"results": results, "suite": suite_status}, f, indent=2)
     ok = n_ok == len(TARGETS) and suite_status == "OK"
     print(f"  {'★ SMOKE PASS' if ok else '✗ SMOKE FAIL'}")

@@ -308,7 +308,17 @@ def _prove_entry(entry, plan, use_cache):
     (ProcessPoolExecutor) : le moteur Rust et Bitwuzla sont des
     subprocess/imports natifs — l'isolation par processus évite toute
     question de thread-safety."""
-    return run_prove(entry["blocks"], entry["name"], plan, use_cache)
+    try:
+        return run_prove(entry["blocks"], entry["name"], plan, use_cache)
+    finally:
+        try:
+            import perf_trace
+            if perf_trace.enabled():
+                print("[PERF] " + json.dumps(perf_trace.snapshot(),
+                                             sort_keys=True),
+                      file=sys.stderr, flush=True)
+        except Exception:
+            pass
 
 
 def _run_proofs(queue, plan, jobs, use_cache):

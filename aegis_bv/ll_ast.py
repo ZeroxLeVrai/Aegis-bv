@@ -162,6 +162,14 @@ def _lexer_fingerprint():
     return h.hexdigest()[:16]
 
 
+def _stamp_matches(path, fingerprint):
+    try:
+        with open(path, "r", encoding="ascii") as handle:
+            return handle.read() == fingerprint
+    except OSError:
+        return False
+
+
 def _compile_lexer():
     """Compile ll_lexer.rs si nécessaire (cache par empreinte). None si
     rustc est absent ou la compilation échoue."""
@@ -169,8 +177,8 @@ def _compile_lexer():
         try:
             os.makedirs(_LEXER_BUILD_DIR, exist_ok=True)
             fp = _lexer_fingerprint()
-            if (os.path.exists(_LEXER_BIN) and os.path.exists(_LEXER_STAMP)
-                    and open(_LEXER_STAMP).read() == fp):
+            if (os.path.exists(_LEXER_BIN)
+                    and _stamp_matches(_LEXER_STAMP, fp)):
                 return _LEXER_BIN
             subprocess.run(["rustc"] + _LEXER_FLAGS
                            + ["-o", _LEXER_BIN, _LEXER_RS],
@@ -273,8 +281,8 @@ def _compile_parser():
         try:
             os.makedirs(_PARSER_BUILD_DIR, exist_ok=True)
             fp = _parser_fingerprint()
-            if (os.path.exists(_PARSER_BIN) and os.path.exists(_PARSER_STAMP)
-                    and open(_PARSER_STAMP).read() == fp):
+            if (os.path.exists(_PARSER_BIN)
+                    and _stamp_matches(_PARSER_STAMP, fp)):
                 return _PARSER_BIN
             subprocess.run(["rustc"] + _PARSER_FLAGS
                            + ["-o", _PARSER_BIN, _PARSER_RS],

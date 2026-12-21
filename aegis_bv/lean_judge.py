@@ -726,11 +726,16 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         srv_res = None
     if srv_res is not None and srv_res[0] == "OK":
         status, info, dt = srv_res
-        if os.environ.get("AEGIS_KEEP_LEAN") == "1" \
-                and not os.path.exists(path):
+        keep_eff = bool(keep) or os.environ.get("AEGIS_KEEP_LEAN") == "1"
+        if keep_eff and not os.path.exists(path):
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(lean_code)
+            except OSError as exc:
+                return ("FAIL", "artefact Lean non conservable : " + str(exc), dt)
+        elif not keep_eff and os.path.exists(path):
+            try:
+                os.remove(path)
             except OSError:
                 pass
         return (status, info, dt)

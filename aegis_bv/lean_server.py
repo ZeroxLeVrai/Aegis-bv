@@ -28,6 +28,7 @@ import os
 import atexit
 import queue
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -56,6 +57,7 @@ class LeanServer:
         self.msgs = queue.Queue()
         self.reader = None
         self._next_id = 1
+        self._process_group = False
 
     def _start(self):
         lean = shutil.which("lean")
@@ -65,7 +67,9 @@ class LeanServer:
         self.proc = subprocess.Popen(
             [lean, "--server"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={**os.environ, **_repo_lean_env()})
+            env={**os.environ, **_repo_lean_env()},
+            start_new_session=os.name == "posix")
+        self._process_group = os.name == "posix"
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
         self._initialize()
@@ -181,9 +185,16 @@ class LeanServer:
         with self.lock:
             if self.proc is not None:
                 try:
-                    self.proc.kill()
+                    if self._process_group and os.name == "posix":
+                        os.killpg(self.proc.pid, signal.SIGKILL)
+                    else:
+                        self.proc.kill()
                 except Exception:
-                    pass
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+                self._process_group = False
                 try:
                     self.proc.wait(timeout=5)
                 except Exception:
