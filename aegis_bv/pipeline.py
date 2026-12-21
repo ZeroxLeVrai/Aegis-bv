@@ -18,6 +18,7 @@ import cache as cache_mod
 import const_div
 import const_mul
 import engine
+import perf_trace
 import tcb_guard
 import uarch_twin
 from egraph import optimize_ir, record_rule
@@ -382,6 +383,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         if stage_stats.get("strict_refused"):
             return ("strict_fast_path_refused" if stage_stats.get("fast_skipped")
                     else "strict_no_tcb_audit")
+        if stage_stats.get("ct_status") == "FAILED":
+            return "ct_certificate_failed"
         ls = stage_stats.get("lean_status")
         if ls == "CEX":
             return "lean_cex"
@@ -703,6 +706,12 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
         sketch = list(eg[0])
         log(f"esquisse SMT : {len(sketch)} instr. verrouillées (e-graph)")
 
+    def _traced(label, fn, *args):
+        """0.6.2 — attribution de temps par étage (AEGIS_PERF_TRACE=1).
+        Observation pure : ne décide de rien, ne masque aucune exception."""
+        with perf_trace.span(label):
+            return fn(*args)
+
     def rust_job():
         # V24.1 : --retry-noseen autorisé aussi à gros budget (>= 200M nœuds),
         # même à max_cost 5-6 — le moteur Rust borne son passage exact au
@@ -815,8 +824,8 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                           else min(smt_time_budget, smt_bonus_s))
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=2) as ex:
-                fr = ex.submit(rust_job)
-                fs = ex.submit(smt_job, smt_cap, smt_budget)
+                fr = ex.submit(_traced, "rust", rust_job)
+                fs = ex.submit(_traced, "smt", smt_job, smt_cap, smt_budget)
                 take_rust(fr.result())
                 take_smt(fs.result())
         else:
@@ -824,7 +833,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
     if not raced:
         if do_rust:
             if _compile_engine_soft():
-                take_rust(rust_job())
+                take_rust(_traced("rust", rust_job))
             else:
                 do_rust = False
         elif not rust_ok:
@@ -835,7 +844,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             if cap >= 1:
                 budget = smt_time_budget if known is None \
                     else min(smt_time_budget, smt_bonus_s)
-                take_smt(smt_job(cap, budget))
+                take_smt(_traced("smt", smt_job, cap, budget))
 
     # ── Oracles 1+2 puis juge Lean, du meilleur coût au moins bon ──
     # 0.4.1 — optimalité dans l'espace : la Phase B Rust a ÉPUISÉ l'espace
@@ -1176,32 +1185,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                     ")" + (" — relancer sans --fast"
                            if _strict_reason == "strict_fast_path_refused"
                            else ""))
-    import sys as _sys
-    _sys.stderr.write(
-        f"[TCB] pipeline {name} | "
-            f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
-                    f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
-        f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
-        f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
-        f"lean={stage_stats.get('lean_status') or 'OK'} "
-        f"| audits={tcb_audits} | verdict=PROVED "
-        f"cost={best['cost']} (spec={spec_cost}, "
-        f"gain={_tcb_gain_pct(best['cost'], spec_cost)}) "
-        f"| t={round(time.time() - t0, 1)}s\n")
-
-    if use_cache:
-        cache_mod.store(fp, cache_mod.build_entry(
-            name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
-            best["lean"], cost=best["cost"], width=width,
-            search_mode="fast" if fast else "exhaustive"))
-    # Apprentissage : UNIQUEMENT après preuve OK — ne casse jamais la preuve.
-    try:
-        record_rule(name, spec_prog, consts, best["prog"], best["consts"],
-                    n_inputs, best["lean"], width=width,
-                    widths=rule_widths or [width],
-                    proof_scope=proof_scope or "WIDTHS_LEAN_OK")
-    except Exception:
-        pass
     # 0.4.4/0.4.7 — preuve paramétrique ∀ (w : Nat) AUTOMATIQUE :
     # dès que l'identité prouvée est candidate à l'indépendance de largeur
     # (ops en anneau/bit-à-bit purs, constantes < 256), tenter la
@@ -1233,13 +1216,6 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
             if poly_st == "OK":
                 _poly_scope = poly_mode
                 stage_stats["poly_proof"] = poly_mode
-                try:
-                    record_rule(name, spec_prog, consts, best["prog"],
-                                best["consts"], n_inputs, best["lean"],
-                                width=width, widths=list(PROOF_WIDTHS),
-                                proof_scope="PARAMETRIC_LEAN_OK")
-                except Exception:
-                    pass
         except Exception:
             pass
     # ── 0.4.7 : certificat Constant-Time (--certify-ct) ──────────────────
@@ -1254,6 +1230,7 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                                    certify_ct as _certify_ct)
         _leaks = ct_leaks(best["prog"])
         if _leaks:
+            stage_stats["ct_status"] = "FAILED"
             return fail("AEGIS_CT : fuite résiduelle " + str(_leaks))
         try:
             _t_ct = prog_to_lean(spec_prog, consts, n_inputs, None, width)
@@ -1265,15 +1242,51 @@ def optimize(spec_prog, consts, n_inputs, name="opt", max_cost=6, smt_instrs=6,
                 path=os.path.join(tempfile.gettempdir(),
                                   f"aegis_ct_{name}.lean"))
         except Exception as exc:
+            stage_stats["ct_status"] = "FAILED"
             return fail("AEGIS_CT : erreur certificat : "
                         + f"{type(exc).__name__} : {exc}")
         if _ct_st != "OK":
+            stage_stats["ct_status"] = "FAILED"
             return fail("AEGIS_CT : certificat Constant-Time refusé ("
                         + str(_ct_st) + ")")
         ct_report = {"status": "OK", "ops": ct_opcodes(best["prog"]),
                      "secret_inputs": list(secret_inputs or []),
                      "seconds": round(_ct_dt, 3)}
         stage_stats["ct_status"] = "OK"
+
+    if use_cache:
+        cache_mod.store(fp, cache_mod.build_entry(
+            name, spec_prog, consts, best["prog"], best["consts"], n_inputs,
+            best["lean"], cost=best["cost"], width=width,
+            search_mode="fast" if fast else "exhaustive"))
+    try:
+        record_rule(name, spec_prog, consts, best["prog"], best["consts"],
+                    n_inputs, best["lean"], width=width,
+                    widths=rule_widths or [width],
+                    proof_scope=proof_scope or "WIDTHS_LEAN_OK")
+    except Exception:
+        pass
+    if _poly_scope is not None:
+        try:
+            from lean_judge import PROOF_WIDTHS
+            record_rule(name, spec_prog, consts, best["prog"],
+                        best["consts"], n_inputs, best["lean"], width=width,
+                        widths=list(PROOF_WIDTHS),
+                        proof_scope="PARAMETRIC_LEAN_OK")
+        except Exception:
+            pass
+    import sys as _sys
+    _sys.stderr.write(
+        f"[TCB] pipeline {name} | "
+        f"{('cfg=' + cfg_label + ' | ') if cfg_label else ''}"
+        f"diff={stage_stats.get('diff_status') or 'SKIPPED'} "
+        f"rust={stage_stats.get('rust_status') or 'SKIPPED'} "
+        f"bz={stage_stats.get('smt_status') or 'SKIPPED'} "
+        f"lean={stage_stats.get('lean_status') or 'OK'} "
+        f"| audits={tcb_audits} | verdict=PROVED "
+        f"cost={best['cost']} (spec={spec_cost}, "
+        f"gain={_tcb_gain_pct(best['cost'], spec_cost)}) "
+        f"| t={round(time.time() - t0, 1)}s\n")
     return {"status": "PROVED", "cost": best["cost"], "spec_cost": spec_cost,
             "stage": best["stage"], "prog": best["prog"],
             "consts": best["consts"], "lean": best["lean"],
@@ -1391,6 +1404,66 @@ _tcb_orig_run_lean = run_lean
 _tcb_orig_certify_ex = certify_ex
 _tcb_hooks_installed = False
 _OMEGA_PROOF_DIR = None
+
+# ── Mémo process-local des preuves Lean OK (0.6.2, opt-in) ───────────────
+# AEGIS_LEAN_MEMO=1 active la réutilisation d'un verdict OK déjà obtenu ET
+# audité dans CE processus pour des entrées strictement identiques (même
+# théorème Lean construit de façon déterministe). Désactivé sous
+# AEGIS_STRICT_TCB=1 (le strict exige une exécution Lean fraîche).
+# Jamais persisté sur disque, jamais de CEX/FAIL/TIMEOUT mémorisés.
+# Chaque hit émet sa ligne [TCB] étiquetée `memo_replay` et incrémente le
+# compteur d'audits — aucune ligne mensongère, aucun bypass d'enveloppe.
+_LEAN_MEMO = {}
+_LEAN_MEMO_MAX = 256
+
+
+def _lean_memo_enabled():
+    return (os.environ.get("AEGIS_LEAN_MEMO") == "1"
+            and os.environ.get("AEGIS_STRICT_TCB") != "1")
+
+
+def _lean_memo_key(name, target_lean, cand_lean, arity, width, nat_facts,
+                   proof_mode):
+    import hashlib
+    payload = repr((name, target_lean, cand_lean, arity, width,
+                    nat_facts, proof_mode,
+                    os.environ.get("AEGIS_PROOF_MODE", "").strip().lower()))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _lean_memo_get(key):
+    if not _lean_memo_enabled():
+        return None
+    return _LEAN_MEMO.get(key)
+
+
+def _lean_memo_put(key, entry):
+    if not _lean_memo_enabled():
+        return
+    if len(_LEAN_MEMO) >= _LEAN_MEMO_MAX:
+        _LEAN_MEMO.pop(next(iter(_LEAN_MEMO)))  # FIFO simple
+    _LEAN_MEMO[key] = entry
+
+
+def _lean_proof_variants(name, target_lean, cand_lean, arity, width,
+                         nat_facts, mode):
+    variants = [build_lean(name, target_lean, cand_lean, arity,
+                           width=width, nat_facts=nat_facts, nat_mode=mode)]
+    if mode is None:
+        variants.append(build_lean(name, target_lean, cand_lean, arity,
+                                   width=width, boost=True))
+    return variants
+
+
+def _remove_lean_artifact(path, cleanup):
+    if cleanup and os.environ.get("AEGIS_KEEP_LEAN") != "1":
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+
 # Contrat d'observabilité TCB : compteur + dernier audit. Sans trace par
 # invocation, trois états produisent le même « PROVED » externe —
 # (1) TCB exécuté, oracles OK ; (2) fallback silencieux ; (3) bypass.
@@ -1442,6 +1515,8 @@ def _tcb_record_audit(kind, name, lean_status, audit_ok, codes, dt,
     import sys as _sys
     _line = (f"[TCB] {kind} {name} | lean={lean_status} "
              f"| audit={label} | t={dt:.3f}s")
+    if audit_ok is True and codes:
+        _line += " | codes=" + ",".join(codes)
     if lean_status == "FAIL" and _tcb_last_audit.get("detail"):
         _line += " | " + str(_tcb_last_audit["detail"])[:200]
     _sys.stderr.write(_line + "\n")
@@ -1494,55 +1569,121 @@ def _tcb_audit_run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     return status, info, dt
 
 
+def _replay_lean_memo(key, name, target_lean, cand_lean, arity, path,
+                      width, nat_facts, entry, cleanup):
+    mode = entry.get("mode")
+    artifact = entry.get("artifact")
+    info = entry.get("info")
+    if not isinstance(artifact, str) or not artifact:
+        _LEAN_MEMO.pop(key, None)
+        info = "tcb_guard proof rejected: memo_artifact_absent"
+        _tcb_record_audit("certify_ex", name, "FAIL", False,
+                          ["memo_replay", "artifact_absent"], 0.0,
+                          detail=info)
+        _remove_lean_artifact(path, cleanup)
+        return "FAIL", info, 0.0, mode
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(artifact)
+    except OSError as exc:
+        _LEAN_MEMO.pop(key, None)
+        info = "memo artifact unavailable: " + str(exc)
+        _tcb_record_audit("certify_ex", name, "FAIL", False,
+                          ["memo_replay", "artifact_unavailable"], 0.0,
+                          detail=info)
+        _remove_lean_artifact(path, cleanup)
+        return "FAIL", info, 0.0, mode
+    try:
+        verdict = tcb_guard.audit_lean_proof(
+            path, info if isinstance(info, str) else "", theorem=name,
+            lean_code=_lean_proof_variants(
+                name, target_lean, cand_lean, arity, width, nat_facts, mode),
+            width=width, store=_tcb_ledger())
+    except Exception as exc:
+        verdict = {"ok": False,
+                   "codes": ["audit_exception:" + type(exc).__name__]}
+    codes = list(verdict.get("codes") or [])
+    if "memo_replay" not in codes:
+        codes.insert(0, "memo_replay")
+    if verdict.get("ok"):
+        status = "OK"
+    else:
+        status = "FAIL"
+        info = "tcb_guard proof rejected: " + ",".join(codes)
+        _LEAN_MEMO.pop(key, None)
+    _tcb_record_audit("certify_ex", name, status, bool(verdict.get("ok")),
+                      codes, 0.0, detail=info if status == "FAIL" else None)
+    _remove_lean_artifact(path, cleanup)
+    return status, info, 0.0, mode
+
+
 def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
                           timeout=300, width=64, nat_facts=None,
                           proof_mode="auto", cleanup=True):
     """Enveloppe auditée de certify_ex : l'artefact doit être le code exécuté.
 
     `keep=True` est passé à certify_ex : l'artefact .lean doit SURVIVRE à
-    l'exécution pour être hashé par l'audit (sinon `artifact_missing` — un
-    rejet pré-écriture sans valeur de décision, cf. review 0.2.0). L'audit
-    porte sur l'artefact RÉELLEMENT soumis à Lean. `cleanup` (défaut :
-    True) décide de la suppression POST-audit : cleanup=True supprime
-    l'artefact après audit (sauf AEGIS_KEEP_LEAN=1) — comportement du
-    pipeline ; cleanup=False conserve l'artefact — utilisé par le juge Ω,
-    propriétaire de ses preuves dans _omega_proof_dir(), qui ré-audite
-    lui-même l'artefact conservé. Si l'artefact manque quand même (cas
-    défensif), l'audit est émis `PENDING(artifact_absent)` — non final, il
-    ne retourne JAMAIS le statut : REJECT reste une décision négative
-    définitive."""
+    l'exécution pour être hashé par l'audit. L'audit porte sur l'artefact
+    RÉELLEMENT soumis à Lean. `cleanup` (défaut : True) décide de la
+    suppression POST-audit : cleanup=True supprime l'artefact après audit
+    (sauf AEGIS_KEEP_LEAN=1) ; cleanup=False conserve l'artefact.
+
+    0.6.2 — mémo process-local (AEGIS_LEAN_MEMO=1, hors strict TCB) : un
+    verdict OK déjà obtenu ET audité est rejoué sans ré-exécution Lean.
+    L'artefact audité est restauré puis ré-audité à chaque hit ; un hit
+    sans artefact ou avec un audit refusé devient FAIL. Chaque hit émet
+    une ligne [TCB] avec `memo_replay` dans les codes.
+    """
     if path is None:
         path = os.path.join(os.getcwd(), f"aegis_{name}.lean")
+    memo_key = _lean_memo_key(name, target_lean, cand_lean, arity, width,
+                              nat_facts, proof_mode)
+    memo_hit = _lean_memo_get(memo_key)
+    if memo_hit is not None:
+        return _replay_lean_memo(
+            memo_key, name, target_lean, cand_lean, arity, path, width,
+            nat_facts, memo_hit, cleanup)
     status, info, dt, mode = _tcb_orig_certify_ex(
         name, target_lean, cand_lean, arity, path=path, timeout=timeout,
         width=width, nat_facts=nat_facts, proof_mode=proof_mode, keep=True)
     if status == "OK":
-        if os.path.isfile(path):
-            variants = [build_lean(name, target_lean, cand_lean, arity,
-                                   width=width, nat_facts=nat_facts,
-                                   nat_mode=mode)]
-            if mode is None:
-                variants.append(build_lean(name, target_lean, cand_lean, arity,
-                                           width=width, boost=True))
-            verdict = tcb_guard.audit_lean_proof(
-                path, info if isinstance(info, str) else "", theorem=name,
-                lean_code=variants, width=width, store=_tcb_ledger())
-            if not verdict["ok"]:
-                # Décision finale négative : seul cas légitime d'un REJECT.
-                status = "FAIL"
-                info = "tcb_guard proof rejected: " + ",".join(verdict["codes"])
-            _tcb_record_audit("certify_ex", name, "OK",
-                              verdict["ok"], verdict["codes"], dt)
+        artifact = None
+        if not os.path.isfile(path):
+            verdict = {"ok": False, "codes": ["artifact_absent"]}
         else:
-            _tcb_record_audit("certify_ex", name, status, None,
-                              ["artifact_absent"], dt,
-                              pending="PENDING")
-    if cleanup and not (os.environ.get("AEGIS_KEEP_LEAN") == "1"):
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError:
-            pass
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    artifact = handle.read()
+            except OSError:
+                verdict = {"ok": False, "codes": ["artifact_unreadable"]}
+            else:
+                try:
+                    verdict = tcb_guard.audit_lean_proof(
+                        path, info if isinstance(info, str) else "",
+                        theorem=name,
+                        lean_code=_lean_proof_variants(
+                            name, target_lean, cand_lean, arity, width,
+                            nat_facts, mode),
+                        width=width, store=_tcb_ledger())
+                except Exception as exc:
+                    verdict = {"ok": False,
+                               "codes": ["audit_exception:" + type(exc).__name__]}
+        codes = list(verdict.get("codes") or [])
+        if not verdict.get("ok"):
+            status = "FAIL"
+            info = "tcb_guard proof rejected: " + ",".join(codes)
+        _tcb_record_audit("certify_ex", name, status, bool(verdict.get("ok")),
+                          codes, dt, detail=info if status == "FAIL" else None)
+        if status == "OK":
+            _lean_memo_put(memo_key, {"info": info, "mode": mode,
+                                      "artifact": artifact})
+    else:
+        detail = None
+        if status == "FAIL" and isinstance(info, str) and info:
+            detail = " ".join(info.split())[-180:]
+        _tcb_record_audit("certify_ex", name, status, None, [], dt,
+                          detail=detail)
+    _remove_lean_artifact(path, cleanup)
     return status, info, dt, mode
 
 

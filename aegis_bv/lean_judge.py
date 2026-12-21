@@ -13,6 +13,7 @@ width=64 : signatures et théorèmes identiques à la V13 (lean_sha du cache).
 
 import os
 import re
+import signal
 import subprocess
 import time
 
@@ -710,6 +711,34 @@ def extract_cex(text, arity):
     return tuple(vals)
 
 
+def _run_lean_process(args, timeout, env=None):
+    proc = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=env, start_new_session=os.name == "posix")
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        else:
+            proc.kill()
+        proc.communicate()
+        raise
+    finally:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+
+
 def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
     """Retourne (status, info, temps). Status ∈ {OK, CEX, TIMEOUT, FAIL, NO_LEAN}."""
     import subprocess
@@ -726,20 +755,24 @@ def run_lean(lean_code, path, arity=1, keep=False, timeout=300):
         srv_res = None
     if srv_res is not None and srv_res[0] == "OK":
         status, info, dt = srv_res
-        if os.environ.get("AEGIS_KEEP_LEAN") == "1" \
-                and not os.path.exists(path):
+        keep_eff = bool(keep) or os.environ.get("AEGIS_KEEP_LEAN") == "1"
+        if keep_eff and not os.path.exists(path):
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(lean_code)
+            except OSError as exc:
+                return ("FAIL", "artefact Lean non conservable : " + str(exc), dt)
+        elif not keep_eff and os.path.exists(path):
+            try:
+                os.remove(path)
             except OSError:
                 pass
         return (status, info, dt)
     try:
         with open(path, "w") as f:
             f.write(lean_code)
-        r = subprocess.run(["lean", path], capture_output=True, text=True,
-                           timeout=timeout,
-                           env={**os.environ, **_repo_lean_env()})
+        r = _run_lean_process(["lean", path], timeout,
+                              env={**os.environ, **_repo_lean_env()})
     except FileNotFoundError:
         return ("NO_LEAN", "lean introuvable (PATH ?)", 0.0)
     except subprocess.TimeoutExpired:
@@ -938,8 +971,7 @@ def _run_batch_lean(code, path, timeout, names):
         with open(path, "w", encoding="utf-8") as f:
             f.write(code)
         import subprocess
-        r = subprocess.run(
-            ["lean", path], capture_output=True, text=True, timeout=timeout)
+        r = _run_lean_process(["lean", path], timeout)
     except FileNotFoundError:
         dt = time.time() - t0
         return {n: ("NO_LEAN", "lean introuvable (PATH ?)", dt) for n in names}

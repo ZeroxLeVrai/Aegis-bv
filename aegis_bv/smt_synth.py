@@ -15,10 +15,12 @@ PARTIE B intégrée :
     brisure commutative + garde code-mort, SIMD SWAR sans extracteurs indexés.
 """
 
+import atexit
 import json
 import os
 import queue
 import random
+import signal
 import subprocess
 import sys
 import threading
@@ -555,10 +557,13 @@ class SmtWatchdog:
         self.disabled = False
         self._id = 0
         self._lock = threading.Lock()
+        self._process_group = False
 
     def _kill(self):
         proc, self.proc, self.q, reader = (
             self.proc, None, None, self.reader)
+        process_group = self._process_group
+        self._process_group = False
         self.reader = None
         if proc is None:
             return
@@ -571,9 +576,15 @@ class SmtWatchdog:
         except (OSError, ValueError):
             pass
         try:
-            proc.kill()
+            if process_group and os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
         except OSError:
-            pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
         try:
             proc.wait(timeout=5)
         except Exception:
@@ -601,9 +612,12 @@ class SmtWatchdog:
             self.proc = subprocess.Popen(
                 self._worker_cmd(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                start_new_session=os.name == "posix")
+            self._process_group = os.name == "posix"
         except OSError:
             self.proc = None
+            self._process_group = False
             self.disabled = True
             return False
         self.q = queue.Queue()
@@ -682,6 +696,20 @@ def _get_watchdog():
         if _WATCHDOG is None:
             _WATCHDOG = SmtWatchdog()
         return None if _WATCHDOG.disabled else _WATCHDOG
+
+
+def _shutdown_watchdog():
+    global _WATCHDOG
+    with _WATCHDOG_LOCK:
+        watchdog, _WATCHDOG = _WATCHDOG, None
+    if watchdog is not None:
+        try:
+            watchdog._kill()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_watchdog)
 
 
 def symbolic_equiv_ir_status(cand_prog, spec_prog, consts, n_inputs,

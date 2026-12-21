@@ -84,6 +84,8 @@ def check(data):
         for b in f.get("results", []):
             st = b.get("status")
             if st is None:
+                errs.append(f"statut manquant : {f['name']} "
+                            f"bloc {b.get('index')}")
                 continue
             if st == "EXCEPTION":
                 errs.append(f"EXCEPTION pipeline : {f['name']} "

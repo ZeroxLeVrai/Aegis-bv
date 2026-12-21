@@ -707,7 +707,7 @@ class TestLeanServer(unittest.TestCase):
         from lean_judge import run_lean
         with mock.patch.dict(os.environ, {"AEGIS_LEAN_SERVER": "1"}):
             with mock.patch("shutil.which", return_value=None):
-                with mock.patch("subprocess.run",
+                with mock.patch("lean_judge._run_lean_process",
                                 side_effect=FileNotFoundError):
                     st, _info, _dt = run_lean(
                         "theorem t : 1 = 1 := rfl\n", "/tmp/t_srv045.lean",

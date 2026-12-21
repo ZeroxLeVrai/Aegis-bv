@@ -278,6 +278,8 @@ jobs:
           opt --version | head -1
       - name: Corpus clang réel → extraction + preuves + invariants
         run: python3 benchmarks/ci_corpus_check.py
+        env:
+          AEGIS_PERF_TRACE: "1"
       - name: Publication du rapport
         uses: actions/upload-artifact@v7
         if: always()
