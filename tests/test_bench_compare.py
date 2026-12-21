@@ -1,6 +1,8 @@
 """Tests for bounded, reproducible benchmark budgets."""
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -28,6 +30,23 @@ class TestBenchmarkBudgets(unittest.TestCase):
                                side_effect=fake_optimize):
             bench_compare.bench_one(entry, 1, 2, False, 1000, 30)
         self.assertEqual(observed["budget"], 5)
+
+    def test_json_version_uses_package_version(self):
+        entry = next(row for row in bench_compare.PANEL if row[0] == "mul73")
+        row = {"name": "mul73", "spec_cost": 5, "cost": 4,
+               "median_s": 0.1, "statuses": ["CANDIDATE"]}
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "bench.json")
+            with mock.patch.object(bench_compare, "PANEL", [entry]), \
+                 mock.patch.object(bench_compare, "bench_one", return_value=row), \
+                 mock.patch.object(bench_compare, "metadata", return_value={}):
+                code = bench_compare.main(
+                    ["--only", "mul73", "--runs", "1", "--json", path])
+            self.assertEqual(code, 0)
+            with open(path) as handle:
+                payload = json.load(handle)
+        self.assertEqual(payload["version"],
+                         f"aegis-bv-{bench_compare.__version__}")
 
     def test_single_input_keeps_requested_smt_budget(self):
         entry = next(row for row in bench_compare.PANEL if row[0] == "mul73")

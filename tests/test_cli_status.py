@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import aegis_bv  # noqa: E402
 import cli  # noqa: E402
 from ir import MASK, prog_cost, prog_to_lean  # noqa: E402
 
@@ -143,6 +145,18 @@ class TestCostMismatch(CliCase):
     def test_correct_cost_matches_prog_cost(self):
         res = proved_res()
         self.assertEqual(prog_cost(res["prog"]), res["cost"])
+
+
+class TestReleaseVersion(unittest.TestCase):
+    def test_direct_script_uses_version_source(self):
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run(
+            [sys.executable, os.path.join(AEGIS, "cli.py"), "--version"],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         f"Aegis-bv {aegis_bv.__version__}")
 
 
 class TestRelease062Cli(CliCase):

@@ -918,9 +918,9 @@ def _prove_inverse_lean(enc_f, dec_f, width):
 
 def main(argv=None):
     try:
-        from aegis_bv import __version__ as _ver
+        from ._version import __version__ as _ver
     except ImportError:
-        _ver = "0.5.0"
+        from _version import __version__ as _ver
     ap = argparse.ArgumentParser(
         description="Aegis-bv — Superoptimiseur BitVec certifié Lean 4",
         epilog="exemples :\n"
