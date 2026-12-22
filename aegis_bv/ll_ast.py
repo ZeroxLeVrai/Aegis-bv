@@ -173,6 +173,8 @@ def _stamp_matches(path, fingerprint):
 def _compile_lexer():
     """Compile ll_lexer.rs si nécessaire (cache par empreinte). None si
     rustc est absent ou la compilation échoue."""
+    if _EMULATED and not os.environ.get("AEGIS_RISCV_PREBUILT"):
+        return None
     with _LEXER_LOCK:
         try:
             os.makedirs(_LEXER_BUILD_DIR, exist_ok=True)
@@ -273,9 +275,9 @@ def _parser_fingerprint():
 def _compile_parser():
     """Compile ll_parser.rs si nécessaire (cache par empreinte). None si
     rustc est absent, la compilation échoue, ou si on est sous qemu-user
-    (AEGIS_EMULATED) : rustc émulé est trop lent pour compiler les kernels
-    à la volée — on retombe sur _parse_module_py (fail-soft, référence)."""
-    if _EMULATED:
+    (AEGIS_EMULATED) sans cache RISC-V précompilé : rustc émulé est trop
+    lent — on retombe sur _parse_module_py (fail-soft, référence)."""
+    if _EMULATED and not os.environ.get("AEGIS_RISCV_PREBUILT"):
         return None
     with _PARSER_LOCK:
         try:
