@@ -8,7 +8,7 @@ for _p in (AEGIS, ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from egraph import EGraph, extract, tree_to_prog  # noqa: E402
+from egraph import EGraph, extract, saturate, tree_to_prog  # noqa: E402
 from ir import prog_on_tests  # noqa: E402
 
 
@@ -23,6 +23,21 @@ class TestACHashConsing(unittest.TestCase):
             terms.append(g.add(("add", g.add(("add", a, b)), c)))
         self.assertEqual(len({g.find(term) for term in terms}), 1)
         self.assertLess(g.n, 10)
+
+    def test_existing_classes_merge_after_rebuild(self):
+        g = EGraph(64)
+        x, y, u, v, z = (g.add(("var", i)) for i in range(5))
+        left_inner = g.add(("add", x, y))
+        alternate_inner = g.add(("add", u, v))
+        g.union(left_inner, alternate_inner)
+        left = g.add(("add", left_inner, z))
+        right_inner = g.add(("add", y, z))
+        right = g.add(("add", x, right_inner))
+        self.assertNotEqual(g.find(left), g.find(right))
+        g.union(x, u)
+        g.union(y, v)
+        saturate(g, max_rounds=4, semantic=False)
+        self.assertEqual(g.find(left), g.find(right))
 
     def test_non_associative_ops_do_not_share(self):
         for op in ("sub", "mulhu"):

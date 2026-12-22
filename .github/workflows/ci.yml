@@ -175,23 +175,64 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - name: Cross-compil metadata des kernels Rust (riscv64gc, typecheck)
+      - name: Cross-compile les kernels Rust statiques pour RISC-V
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v rustc >/dev/null 2>&1; then
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup target add riscv64gc-unknown-linux-gnu
-          mkdir -p /tmp/aegis_rs_rv
-          for f in aegis_bv/engine.rs aegis_bv/tcb_guard_kernel.rs \
-                   aegis_bv/uarch_twin_kernel.rs; do
-            rustc --edition 2021 --crate-type lib --emit=metadata --cap-lints allow \
-              --target riscv64gc-unknown-linux-gnu \
-              -o /tmp/aegis_rs_rv/$(basename "$f" .rs).rmeta "$f"
-            echo "OK $f (riscv64gc)"
-          done
-      - name: Suite de tests cœur sous qemu-riscv64 (skips oracles automatiques)
+          rustup target add riscv64gc-unknown-linux-musl
+          mkdir -p aegis_bv/.build
+          target="--edition 2021 --target riscv64gc-unknown-linux-musl -C linker=rust-lld -C target-feature=+crt-static"
+          rustc $target -C opt-level=1 -C panic=abort \
+            -o aegis_bv/.build/aegis_engine aegis_bv/engine.rs
+          rustc $target -C opt-level=0 \
+            -o aegis_bv/.build/aegis_lexer aegis_bv/ll_lexer.rs
+          rustc $target -C opt-level=0 \
+            -o aegis_bv/.build/aegis_parser aegis_bv/ll_parser.rs
+          rustc $target -C opt-level=0 \
+            -o aegis_bv/.build/aegis_extract aegis_bv/egraph_extract.rs
+          rustc $target -C opt-level=3 -C panic=abort -C codegen-units=1 -C strip=symbols \
+            -o aegis_bv/.build/aegis_tcb_guard aegis_bv/tcb_guard_kernel.rs
+          rustc $target -C opt-level=3 -C panic=abort -C codegen-units=1 -C strip=symbols \
+            -o aegis_bv/.build/aegis_uarch_twin aegis_bv/uarch_twin_kernel.rs
+          file aegis_bv/.build/aegis_*
+      - name: Écrire les stamps du cache RISC-V
+        run: |
+          export AEGIS_EMULATED=1
+          PYTHONPATH=aegis_bv python3 - <<'PY'
+          import os
+          import egraph
+          import engine
+          import ll_ast
+          import tcb_guard
+          import uarch_twin
+
+          build = engine.BUILD_DIR
+          os.makedirs(build, exist_ok=True)
+
+          def write_stamp(path, value):
+              with open(path, "w", encoding="ascii") as handle:
+                  handle.write(value)
+
+          def write_native_stamp(module, source, path, flags):
+              with open(source, "r", encoding="utf-8") as handle:
+                  source_text = handle.read()
+              value = module.sha256_text(
+                  source_text + "\x00" + "\x00".join(flags))[:16]
+              write_stamp(path, value)
+
+          write_stamp(os.path.join(build, "engine.stamp"), engine._src_fingerprint())
+          write_stamp(ll_ast._LEXER_STAMP, ll_ast._lexer_fingerprint())
+          write_stamp(ll_ast._PARSER_STAMP, ll_ast._parser_fingerprint())
+          write_stamp(egraph._EXTRACT_STAMP, egraph._extract_fingerprint())
+          write_native_stamp(tcb_guard, tcb_guard._KERNEL_SRC,
+                             tcb_guard._NATIVE_STAMP, tcb_guard._NATIVE_FLAGS)
+          write_native_stamp(uarch_twin, uarch_twin._KERNEL_SRC,
+                             uarch_twin._STAMP, uarch_twin._FLAGS)
+          PY
+      - name: Smoke RISC-V puis suite Python cœur sous qemu-riscv64
         uses: uraimo/run-on-arch-action@v3
         with:
           arch: riscv64
@@ -199,11 +240,38 @@ jobs:
           githubToken: ${{ github.token }}
           install: |
             apt-get update -q
-            apt-get install -y -q python3 python3-pip file rustc cargo
+            apt-get install -y -q --no-install-recommends python3
           run: |
             python3 --version
-            rustc --version
             export AEGIS_EMULATED=1
+            export AEGIS_RISCV_PREBUILT=1
+            PYTHONPATH=aegis_bv python3 - <<'PY'
+            import subprocess
+            import egraph
+            import engine
+            import ll_ast
+            import tcb_guard
+            import uarch_twin
+
+            paths = {
+                "engine": engine.compile_engine(),
+                "lexer": ll_ast._compile_lexer(),
+                "parser": ll_ast._compile_parser(),
+                "extract": egraph._compile_extract(),
+                "tcb": tcb_guard._compile_native(),
+                "uarch": uarch_twin.compile_native(),
+            }
+            assert all(paths.values()), paths
+            proc = subprocess.run(
+                [paths["engine"], "--spec", "add:0,1", "--n-inputs", "2",
+                 "--consts", "0,1", "--max-cost", "2", "--node-budget", "1000",
+                 "--dedup", "candidate_only"],
+                capture_output=True, text=True, timeout=60)
+            assert proc.returncode == 0, proc.stderr
+            assert "STATUS " in proc.stdout, proc.stdout
+            print("RISC-V prebuilt kernels: OK")
+            PY
+            unset AEGIS_RISCV_PREBUILT
             python3 -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
             python3 -m unittest discover -s tests
 

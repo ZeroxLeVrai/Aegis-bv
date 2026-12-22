@@ -664,9 +664,6 @@ def _compile_native() -> Optional[str]:
             return None
         if _native_state["bin"]:
             return _native_state["bin"]
-        if shutil.which("rustc") is None:
-            disable_native("rustc_missing")
-            return None
         try:
             with open(_KERNEL_SRC, "r", encoding="utf-8") as handle:
                 kernel_src = handle.read()
@@ -679,6 +676,9 @@ def _compile_native() -> Optional[str]:
                     if handle.read().strip() == stamp_value:
                         _native_state["bin"] = binary
                         return binary
+            if shutil.which("rustc") is None:
+                disable_native("rustc_missing")
+                return None
             fd, tmp_bin = tempfile.mkstemp(prefix="tcb_kernel_", dir=_BUILD_DIR)
             os.close(fd)
             os.unlink(tmp_bin)

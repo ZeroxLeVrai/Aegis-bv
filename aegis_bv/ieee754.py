@@ -8,6 +8,7 @@ change aucun verdict de l'optimiseur.
 """
 
 from fractions import Fraction
+from math import isqrt
 
 
 def _pow2(exponent):
@@ -33,6 +34,15 @@ def _round_even(value):
     twice = 2 * remainder
     if twice > value.denominator or (twice == value.denominator
                                      and quotient & 1):
+        quotient += 1
+    return quotient
+
+
+def _round_sqrt_ratio(numerator, denominator):
+    quotient = isqrt(numerator // denominator)
+    midpoint = 4 * numerator
+    threshold = denominator * (2 * quotient + 1) ** 2
+    if midpoint > threshold or (midpoint == threshold and quotient & 1):
         quotient += 1
     return quotient
 
@@ -145,6 +155,10 @@ class IEEESemantics:
             return self._encode(sign_b, value_b - value_a)
         return 0
 
+    def sub(self, left, right):
+        self._check(right)
+        return self.add(left, right ^ self.sign_bit)
+
     def mul(self, left, right):
         kind_a, sign_a, value_a = self._decode(left)
         kind_b, sign_b, value_b = self._decode(right)
@@ -158,6 +172,78 @@ class IEEESemantics:
         if "zero" in (kind_a, kind_b):
             return sign << (self.width - 1)
         return self._encode(sign, value_a * value_b)
+
+    def div(self, left, right):
+        kind_a, sign_a, value_a = self._decode(left)
+        kind_b, sign_b, value_b = self._decode(right)
+        sign = sign_a ^ sign_b
+        sign_bit = sign << (self.width - 1)
+        if "nan" in (kind_a, kind_b):
+            return self.canonical_nan
+        if kind_a == kind_b == "inf":
+            return self.canonical_nan
+        if kind_a == "inf":
+            return sign_bit | self.inf
+        if kind_b == "inf":
+            return sign_bit
+        if kind_b == "zero":
+            if kind_a == "zero":
+                return self.canonical_nan
+            return sign_bit | self.inf
+        if kind_a == "zero":
+            return sign_bit
+        return self._encode(sign, value_a / value_b)
+
+    def _encode_sqrt(self, sign, magnitude):
+        sign_bit = sign << (self.width - 1)
+        if magnitude == 0:
+            return sign_bit
+
+        def encode_normal(exponent, significand):
+            if significand == 1 << (self.frac_bits + 1):
+                exponent += 1
+                significand = 1 << self.frac_bits
+            if exponent > self.emax:
+                return sign_bit | self.inf
+            return (sign_bit | ((exponent + self.bias) << self.frac_bits)
+                    | (significand - (1 << self.frac_bits)))
+
+        exponent = _floor_log2(magnitude) // 2
+        if exponent >= self.emin:
+            radicand = magnitude * _pow2(2 * (self.frac_bits - exponent))
+            significand = _round_sqrt_ratio(
+                radicand.numerator, radicand.denominator)
+            return encode_normal(exponent, significand)
+        quantum = self.emin - self.frac_bits
+        radicand = magnitude * _pow2(-2 * quantum)
+        significand = _round_sqrt_ratio(
+            radicand.numerator, radicand.denominator)
+        if significand == 0:
+            return sign_bit
+        if significand <= 1 << self.frac_bits:
+            return sign_bit | significand
+        return encode_normal(self.emin, significand)
+
+    def sqrt(self, value):
+        kind, sign, magnitude = self._decode(value)
+        if kind == "nan":
+            return self.canonical_nan
+        if kind == "zero":
+            return value
+        if kind == "inf":
+            return self.canonical_nan if sign else value
+        if sign:
+            return self.canonical_nan
+        return self._encode_sqrt(0, magnitude)
+
+    def hypot(self, left, right):
+        kind_a, _sign_a, value_a = self._decode(left)
+        kind_b, _sign_b, value_b = self._decode(right)
+        if "inf" in (kind_a, kind_b):
+            return self.inf
+        if "nan" in (kind_a, kind_b):
+            return self.canonical_nan
+        return self._encode_sqrt(0, value_a * value_a + value_b * value_b)
 
     def fma(self, left, right, addend):
         """FMA exacte avant l'unique arrondi final, y compris les cas spéciaux."""
@@ -196,6 +282,22 @@ def add(left, right, width=32):
 
 def mul(left, right, width=32):
     return IEEESemantics(width).mul(left, right)
+
+
+def sub(left, right, width=32):
+    return IEEESemantics(width).sub(left, right)
+
+
+def div(left, right, width=32):
+    return IEEESemantics(width).div(left, right)
+
+
+def sqrt(value, width=32):
+    return IEEESemantics(width).sqrt(value)
+
+
+def hypot(left, right, width=32):
+    return IEEESemantics(width).hypot(left, right)
 
 
 def fma(left, right, addend, width=32):

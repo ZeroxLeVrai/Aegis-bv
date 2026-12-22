@@ -1173,9 +1173,6 @@ def compile_native(force: bool = False) -> Optional[str]:
             return None
         if _state["bin"] and not force:
             return _state["bin"]
-        if shutil.which("rustc") is None:
-            disable_native("rustc_missing")
-            return None
         try:
             with open(_KERNEL_SRC, "r", encoding="utf-8") as fh:
                 kernel_src = fh.read()
@@ -1187,6 +1184,9 @@ def compile_native(force: bool = False) -> Optional[str]:
                     if fh.read().strip() == stamp:
                         _state["bin"] = binary
                         return binary
+            if shutil.which("rustc") is None:
+                disable_native("rustc_missing")
+                return None
             fd, tmp = tempfile.mkstemp(prefix="uarch_", dir=_BUILD_DIR)
             os.close(fd)
             os.unlink(tmp)

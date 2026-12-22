@@ -149,6 +149,26 @@ class EGraph:
                 index.setdefault(signature, self.find(cid))
         self._ac_index = index
 
+    def _merge_ac_classes(self):
+        index = {}
+        merged = False
+        for key, cid in list(self.enodes.items()):
+            root = self.find(cid)
+            signature = self._ac_signature(key, frozenset({root}))
+            if signature is None:
+                continue
+            previous = index.get(signature)
+            if previous is None:
+                index[signature] = root
+                continue
+            previous = self.find(previous)
+            if previous != root:
+                self.union(previous, root)
+                merged = True
+                root = self.find(previous)
+            index[signature] = root
+        return merged
+
     def add(self, enode):
         if enode[0] in ("var", "const"):
             key = enode
@@ -764,13 +784,15 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
                     extra_union = True
                 normalized[new_key] = g.find(root_id)
             g.enodes = {key: g.find(cid) for key, cid in normalized.items()}
-            if not extra_union:
-                break
-        rebuilt = {}
-        for key, cid in g.enodes.items():
-            rebuilt.setdefault(g.find(cid), []).append(key)
-        g.classes = rebuilt
-        g._rebuild_ac_index()
+            rebuilt = {}
+            for key, cid in g.enodes.items():
+                rebuilt.setdefault(g.find(cid), []).append(key)
+            g.classes = rebuilt
+            if g._merge_ac_classes():
+                added = True
+                continue
+            g._rebuild_ac_index()
+            break
         if os.environ.get("AEGIS_KB") == "1":
             from kb_analysis import fold_known
             if fold_known(g):
@@ -952,9 +974,11 @@ def _extract_fingerprint():
 
 def _compile_extract():
     """Compile egraph_extract.rs si nécessaire. None si rustc absent,
-    compilation échouée, ou sous qemu-user (AEGIS_EMULATED) : rustc émulé
-    est trop lent — repli sur extract_dag_exact Python (fail-soft)."""
-    if os.environ.get("AEGIS_EMULATED"):
+    compilation échouée, ou sous qemu-user (AEGIS_EMULATED) sans cache
+    RISC-V précompilé : rustc émulé est trop lent — repli sur
+    extract_dag_exact Python (fail-soft)."""
+    if (os.environ.get("AEGIS_EMULATED")
+            and not os.environ.get("AEGIS_RISCV_PREBUILT")):
         return None
     with _EXTRACT_LOCK:
         try:

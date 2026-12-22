@@ -216,6 +216,73 @@ def _pointer_address_key(ptr, geps, param_names, memo, visiting):
         visiting.remove(name)
 
 
+def _memory_typed_index_key(operand, defined_types):
+    match = re.fullmatch(
+        r"(i\d+)\s+(%[\w.$]+|-?(?:0x[0-9a-fA-F]+|\d+))",
+        operand.strip())
+    if match is None:
+        return None
+    type_name, value = match.groups()
+    if value.startswith("%"):
+        name = value[1:]
+        defined = defined_types.get(name)
+        if defined is None or repr(defined) != type_name:
+            return None
+        return type_name, ("var", name)
+    try:
+        number = int(value, 0)
+    except ValueError:
+        try:
+            number = int(value, 10)
+        except ValueError:
+            return None
+    return type_name, ("const", number)
+
+
+def _pointer_symbolic_key(ptr, geps, param_names, defined_types, memo,
+                          visiting):
+    name = ptr[1:] if ptr.startswith("%") else ptr
+    if not name:
+        return None
+    if name in param_names:
+        return "param", name
+    if name in memo:
+        return memo[name]
+    if name in visiting:
+        return None
+    inst = geps.get(name)
+    if inst is None:
+        return None
+    base = _gep_ptr_name(inst)
+    if base is None:
+        return None
+    visiting.add(name)
+    try:
+        base_key = _pointer_symbolic_key(
+            base, geps, param_names, defined_types, memo, visiting)
+        if base_key is None:
+            base_key = _pointer_address_key(
+                base, geps, param_names, {}, set())
+        if base_key is None:
+            return None
+        indices = []
+        symbolic = False
+        for operand in inst.ops[1:]:
+            index = _memory_typed_index_key(operand, defined_types)
+            if index is None:
+                return None
+            symbolic = symbolic or index[1][0] == "var"
+            indices.append(index)
+        if not symbolic:
+            return None
+        key = ("symbolic", base_key, repr(inst.type),
+               tuple(sorted(inst.flags)), tuple(indices))
+        memo[name] = key
+        return key
+    finally:
+        visiting.remove(name)
+
+
 def memory_candidates(func):
     """Candidats de réécriture mémoire d'une fonction (un bloc à la fois,
     aucune hypothèse inter-blocs) : store-load forwarding et élimination de
@@ -232,10 +299,10 @@ def memory_candidates(func):
     inconnue, même base) reste conservative : invalidation.
 
     Les GEP scalaires à un seul indice entier constant sont canonicalisés
-    en `(racine, offset_en_octets)`, y compris en chaîne. Cette clé prouve
-    uniquement l'égalité d'adresse : indices symboliques, indices multiples,
-    types agrégés ou vectoriels et bases inconnues restent sans clé et ne
-    peuvent pas débloquer de forwarding."""
+    en `(racine, offset_en_octets)`, y compris en chaîne. Les indices SSA
+    typés sont admis seulement lorsqu'ils sont identiques, avec la même base,
+    le même type de GEP et les mêmes flags ; les indices différents et les types
+    incompatibles sont refusés, et des bases différentes ne sont jamais fusionnées."""
     out = []
     for b in func.blocks:
         valid_stores = []
@@ -244,7 +311,9 @@ def memory_candidates(func):
         geps = _block_geps(b)
         param_names = {name for name, ty in func.params
                        if name and ty.kind == "ptr"}
+        defined_types = func.def_types()
         address_memo = {}
+        symbolic_memo = {}
         for inst in b.insts:
             if inst.op == "load":
                 if inst.line_first != inst.line_last:
@@ -260,10 +329,16 @@ def memory_candidates(func):
                 dst, w, ptr = m.group(1), m.group(2), m.group(3)
                 ptr_key = _pointer_address_key(
                     ptr, geps, param_names, address_memo, set())
+                ptr_symbolic_key = _pointer_symbolic_key(
+                    ptr, geps, param_names, defined_types, symbolic_memo, set())
                 fwd = None
-                for q, val, sw, _base, store_key in reversed(valid_stores):
-                    if sw == w and (q == ptr or ptr_key is not None
-                                    and ptr_key == store_key):
+                for q, val, sw, _base, store_key, store_symbolic_key in reversed(
+                        valid_stores):
+                    same_address = q == ptr or (
+                        ptr_key is not None and ptr_key == store_key) or (
+                        ptr_symbolic_key is not None
+                        and ptr_symbolic_key == store_symbolic_key)
+                    if sw == w and same_address:
                         fwd = (val, w)
                         break
                 if fwd:
@@ -271,18 +346,20 @@ def memory_candidates(func):
                                 "line": inst.line_first, "dst": dst,
                                 "repl": fwd[0], "ptr": ptr,
                                 "w": w})
-                    valid_load = (ptr, dst, w, ptr_key)
+                    valid_load = (ptr, dst, w, ptr_key, ptr_symbolic_key)
                     continue
                 if valid_load and valid_load[2] == w and (
-                        valid_load[0] == ptr or ptr_key is not None
-                        and valid_load[3] == ptr_key):
+                        valid_load[0] == ptr
+                        or ptr_key is not None and valid_load[3] == ptr_key
+                        or ptr_symbolic_key is not None
+                        and valid_load[4] == ptr_symbolic_key):
                     out.append({"kind": "redundant",
                                 "line": inst.line_first, "dst": dst,
                                 "repl": "%" + valid_load[1], "ptr": ptr,
                                 "w": w})
-                    valid_load = (ptr, dst, w, ptr_key)
+                    valid_load = (ptr, dst, w, ptr_key, ptr_symbolic_key)
                     continue
-                valid_load = (ptr, dst, w, ptr_key)
+                valid_load = (ptr, dst, w, ptr_key, ptr_symbolic_key)
             elif inst.op == "store":
                 norm = re.sub(r"\s+", " ", inst.text).strip()
                 m = _STORE_RE.match(norm)
@@ -295,6 +372,9 @@ def memory_candidates(func):
                 new_base = _ptr_base(new_ptr, bases, func.noalias_params)
                 new_key = _pointer_address_key(
                     new_ptr, geps, param_names, address_memo, set())
+                new_symbolic_key = _pointer_symbolic_key(
+                    new_ptr, geps, param_names, defined_types, symbolic_memo,
+                    set())
                 if new_base is not None:
                     valid_stores = [s for s in valid_stores
                                     if s[3] is not None
@@ -302,7 +382,8 @@ def memory_candidates(func):
                 else:
                     valid_stores = []
                 valid_stores.append(
-                    (new_ptr, new_val, new_w, new_base, new_key))
+                    (new_ptr, new_val, new_w, new_base, new_key,
+                     new_symbolic_key))
                 valid_load = None
             elif inst.op in _MEM_BARRIERS:
                 valid_stores = []
