@@ -1449,11 +1449,11 @@ _tcb_orig_certify_ex = certify_ex
 _tcb_hooks_installed = False
 _OMEGA_PROOF_DIR = None
 
-# ── Mémo process-local des preuves Lean OK (0.6.2, opt-in) ───────────────
-# AEGIS_LEAN_MEMO=1 active la réutilisation d'un verdict OK déjà obtenu ET
-# audité dans CE processus pour des entrées strictement identiques (même
-# théorème Lean construit de façon déterministe). Désactivé sous
-# AEGIS_STRICT_TCB=1 (le strict exige une exécution Lean fraîche).
+# ── Mémo process-local des preuves Lean OK (0.6.6, actif par défaut) ─────
+# La réutilisation d'un verdict OK déjà obtenu ET audité dans CE processus
+# est active par défaut pour des entrées strictement identiques (même
+# théorème Lean construit de façon déterministe). AEGIS_LEAN_MEMO=0 la
+# désactive ; AEGIS_STRICT_TCB=1 impose toujours une exécution Lean fraîche.
 # Jamais persisté sur disque, jamais de CEX/FAIL/TIMEOUT mémorisés.
 # Chaque hit émet sa ligne [TCB] étiquetée `memo_replay` et incrémente le
 # compteur d'audits — aucune ligne mensongère, aucun bypass d'enveloppe.
@@ -1462,7 +1462,8 @@ _LEAN_MEMO_MAX = 256
 
 
 def _lean_memo_enabled():
-    return (os.environ.get("AEGIS_LEAN_MEMO") == "1"
+    value = os.environ.get("AEGIS_LEAN_MEMO", "1").strip().lower()
+    return (value not in ("", "0", "false", "off", "no")
             and os.environ.get("AEGIS_STRICT_TCB") != "1")
 
 
@@ -1672,8 +1673,9 @@ def _tcb_audit_certify_ex(name, target_lean, cand_lean, arity, path=None,
     suppression POST-audit : cleanup=True supprime l'artefact après audit
     (sauf AEGIS_KEEP_LEAN=1) ; cleanup=False conserve l'artefact.
 
-    0.6.2 — mémo process-local (AEGIS_LEAN_MEMO=1, hors strict TCB) : un
-    verdict OK déjà obtenu ET audité est rejoué sans ré-exécution Lean.
+    0.6.6 — mémo process-local actif par défaut (AEGIS_LEAN_MEMO=0 pour le
+    désactiver, hors strict TCB) : un verdict OK déjà obtenu ET audité est
+    rejoué sans ré-exécution Lean.
     L'artefact audité est restauré puis ré-audité à chaque hit ; un hit
     sans artefact ou avec un audit refusé devient FAIL. Chaque hit émet
     une ligne [TCB] avec `memo_replay` dans les codes.
