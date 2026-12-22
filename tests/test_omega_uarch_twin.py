@@ -315,7 +315,10 @@ class TestParityNative(Base):
         self.assertEqual(rows[0]["engine"], "python")
 
     def test_fail_soft_without_rustc(self):
-        with mock.patch.object(ut.shutil, "which", return_value=None):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ut.shutil, "which", return_value=None), \
+                mock.patch.object(ut, "_BIN", os.path.join(tmp, "missing")), \
+                mock.patch.object(ut, "_STAMP", os.path.join(tmp, "missing.stamp")):
             ut._state.update(bin=None, disabled=False)
             r = ut.evaluate(scalar_prog(), [0, 1, 1], 1, 64)
         self.assertTrue(r["ok"])
