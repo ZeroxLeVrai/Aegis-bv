@@ -3,6 +3,30 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.7 — cap ambitieux : mémoire symbolique, IEEE-754 et SIMD
+
+- **Roadmap explicite.** `docs/ROADMAP-0.6.7.md` fixe cinq horizons et marque
+  les livrables `IMPLEMENTED`, `PARTIAL` ou `PLANNED`. La mémoire mutable
+  complète, le front-end Lean IEEE-754, les shuffles à deux sources, Gröbner/
+  LRAT et les backends natifs certifiés ne sont pas revendiqués comme livrés.
+- **Forwarding mémoire à indices symboliques.** `mem_sym.py` reconnaît des GEP
+  avec le même indice SSA typé, la même base, le même type et les mêmes flags
+  pour le store→load forwarding et l’élimination des lectures redondantes.
+  Les indices différents, types incompatibles et franchissements de blocs sont
+  refusés ; les tests couvrent également les refus de flags.
+- **IEEE-754 exact étendu.** `ieee754.py` ajoute `sub`, `div` et `sqrt` pour
+  binary32/binary64 avec rationnels exacts, arrondi unique au pair le plus
+  proche, sous-normaux, zéros signés, infinis et NaN. Les tests couvrent les cas
+  spéciaux, les points milieu et des échantillons différentiels Python. Ce noyau
+  de référence ne change pas les verdicts et n’est pas encore un front-end Lean.
+- **SIMD `vperm32` canonicalisé.** `ir.py` normalise les bits de remplissage des
+  masques et `emit_simd.py` réutilise cette canonicalisation dans les constantes
+  et les instructions C/Rust. Les 256 masques 128 bits sont testés exhaustivement,
+  avec des samples lane-crossing 256/512 et les intrinsèques natifs.
+- **Métadonnées.** `_version.py`, `pyproject.toml`, la CLI, les README, le
+  changelog et les tests de release sont alignés sur `0.6.7`. Les invariants
+  Lean 4, TCB, `#print axioms`, oracles et fail-closed sont inchangés.
+
 ## 0.6.6 — performance certifiée du cœur
 
 - **Hash-consing associatif/commutatif.** `EGraph` partage les classes AC équivalentes

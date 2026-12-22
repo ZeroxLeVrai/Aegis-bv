@@ -143,12 +143,32 @@ def _perm_indices(mask, lanes):
     """Indices compacts d'un masque vperm32 pour 4, 8 ou 16 voies."""
     if lanes not in (4, 8, 16):
         raise SimdEmitRefused(f"vperm32 : nombre de voies invalide ({lanes})")
-    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
-        raise SimdEmitRefused("vperm32 : masque constant invalide")
+    from ir import canonical_vperm32_mask
+    try:
+        mask = canonical_vperm32_mask(mask, lanes * 32)
+    except ValueError as exc:
+        raise SimdEmitRefused(str(exc))
     index_bits = (lanes - 1).bit_length()
     field_mask = (1 << index_bits) - 1
     return [(mask >> (index_bits * k)) & field_mask
             for k in range(lanes)]
+
+
+def _canonical_vperm_consts(prog, consts, n_inputs, n_base, width):
+    from ir import canonical_vperm32_mask
+    out = list(consts)
+    for inst in prog:
+        if inst[0] != "vperm32":
+            continue
+        r2 = inst[2]
+        if r2 < n_inputs or r2 >= n_base:
+            continue
+        index = r2 - n_inputs
+        try:
+            out[index] = canonical_vperm32_mask(out[index], width)
+        except ValueError as exc:
+            raise SimdEmitRefused(str(exc))
+    return out
 
 
 def _perm_control(width, idx, lang):
@@ -313,6 +333,7 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
     n_base = _guard(res, n_inputs)
     width = res.get("width", 128)
     prog, consts = res["prog"], res["consts"]
+    consts = _canonical_vperm_consts(prog, consts, n_inputs, n_base, width)
     I = _intrinsics(width)
     sha = hashlib.sha256((res.get("lean") or "").encode()).hexdigest()
     arch = {128: "SSE", 256: "AVX2", 512: "AVX-512"}[width]
@@ -386,8 +407,11 @@ def emit_simd_c(res, n_inputs, name="aegis_simd"):
                 raise SimdEmitRefused("vperm32 exige un masque constant")
             mask = consts[r2 - n_inputs]
             if width == 128:
+                idx = _perm_indices(mask, 4)
+                immediate = sum(index << (2 * k)
+                                for k, index in enumerate(idx))
                 body.append(f"    {I['ty']} {v} = _mm_shuffle_epi32("
-                            f"{a}, {mask & 0xFF});")
+                            f"{a}, {immediate});")
             else:
                 idx = _perm_indices(mask, width // 32)
                 control = _perm_control(width, idx, 'c')
@@ -509,6 +533,7 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
     n_base = _guard(res, n_inputs)
     width = res.get("width", 128)
     prog, consts = res["prog"], res["consts"]
+    consts = _canonical_vperm_consts(prog, consts, n_inputs, n_base, width)
     I = _intrinsics(width)
     sha = hashlib.sha256((res.get("lean") or "").encode()).hexdigest()
     neon = _neon_eligible(prog, consts, n_inputs, width)
@@ -579,8 +604,11 @@ def emit_simd_rust(res, n_inputs, name="aegis_simd"):
                 raise SimdEmitRefused("vperm32 exige un masque constant")
             mask = consts[r2 - n_inputs]
             if width == 128:
+                idx = _perm_indices(mask, 4)
+                immediate = sum(index << (2 * k)
+                                for k, index in enumerate(idx))
                 body.append(f"    let {v} = _mm_shuffle_epi32("
-                            f"{a}, {mask & 0xFF});")
+                            f"{a}, {immediate});")
             else:
                 idx = _perm_indices(mask, width // 32)
                 control = _perm_control(width, idx, 'rust')

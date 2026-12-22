@@ -15,10 +15,48 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.6`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.7`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.7 — Ambitious Memory, IEEE-754 Reference & SIMD
+
+### What's new
+
+- **Symbolic memory forwarding.** `mem_sym.py` now forwards stores and removes
+  redundant loads when two GEPs have the same base, identical typed SSA index,
+  GEP type and flags. Different indices, incompatible types and cross-block
+  candidates remain conservatively refused.
+- **Extended IEEE-754 reference kernel.** `ieee754.py` adds exact `sub`, `div`
+  and `sqrt` operations for binary32/binary64, with single round-to-nearest-even,
+  subnormals, signed zeros, infinities and NaNs. This is a reference kernel, not
+  yet a Lean-certified IR frontend.
+- **Canonical SIMD permutations.** `vperm32` padding bits are canonicalized in
+  one shared implementation used by the C and Rust emitters. All 256 128-bit
+  masks are tested, with wide lane-crossing samples and native intrinsics.
+- **0.6.7 roadmap.** `docs/ROADMAP-0.6.7.md` separates delivered work from
+  `PLANNED` horizons: full mutable memory, Lean IEEE-754 frontend, two-source
+  shuffles, Gröbner/LRAT and native certified backends are not claimed as done.
+
+### PyPI
+
+```bash
+pip install aegis-bv==0.6.7
+```
+
+### Verification
+
+- 1383 tests run — **OK (62 environment-dependent skips)**.
+- Memory tests cover identical/different symbolic indices, type and flag
+  mismatches, and cross-block refusal.
+- IEEE-754 tests cover special values, subnormals, midpoint rounding and
+  randomized differential samples.
+- SIMD tests cover every 128-bit mask and representative 256/512-bit masks.
+- Lean 4 and Bitwuzla integration checks remain required in CI.
+
+All transformations remain generators re-verified against the original
+specification. Lean 4, the TCB and the proof/oracle chain are not weakened.
 
 ## Aegis-bv 0.6.6 — Certified Core Performance
 
@@ -220,7 +258,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.6`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.7`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -434,7 +472,10 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.6 (current): AC hash-consing, byte-sliced Kernighan proofs, persistent
+- 0.6.7 (current): symbolic memory forwarding, exact IEEE-754 sub/div/sqrt
+  reference kernels and canonical SIMD permutations; larger horizons remain
+  explicitly `PLANNED` in [the roadmap](docs/ROADMAP-0.6.7.md);
+- 0.6.6: AC hash-consing, byte-sliced Kernighan proofs, persistent
   Rust extraction, final-state LSB cutting and contextual uarch fusion; all
   candidates remain Lean-certified and fail-closed;
 - 0.6.4: unified memory/polynomial preprocessing, linear `omega`

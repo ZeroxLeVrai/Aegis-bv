@@ -1,6 +1,6 @@
 ---
 name: Rapport de bug (pré-alpha)
-about: Signaler un comportement inattendu — le projet est en 0.6.6 (pré-alpha)
+about: Signaler un comportement inattendu — le projet est en 0.6.7 (pré-alpha)
 title: ''
 labels: bug
 assignees: ''

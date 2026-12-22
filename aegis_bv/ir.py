@@ -174,6 +174,17 @@ def simd_width_ok(op, width):
     return False
 
 
+def canonical_vperm32_mask(mask, width):
+    """Masque canonique : seuls les bits de sélection de voies sont conservés."""
+    if width not in (128, 256, 512):
+        raise ValueError(f"vperm32 : largeur non vectorielle : {width}")
+    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
+        raise ValueError("vperm32 : masque constant entier non négatif requis")
+    lanes = width // 32
+    index_bits = (lanes - 1).bit_length()
+    return mask & ((1 << (index_bits * lanes)) - 1)
+
+
 def vperm32_indices(mask, width):
     """Indices compacts d'une permutation de voies 32 bits.
 
@@ -181,10 +192,7 @@ def vperm32_indices(mask, width):
     de remplissage au-dessus du masque utile sont ignorés, comme les bits
     de contrôle inutilisés des intrinsèques x86.
     """
-    if width not in (128, 256, 512):
-        raise ValueError(f"vperm32 : largeur non vectorielle : {width}")
-    if not isinstance(mask, int) or isinstance(mask, bool) or mask < 0:
-        raise ValueError("vperm32 : masque constant entier non négatif requis")
+    mask = canonical_vperm32_mask(mask, width)
     lanes = width // 32
     index_bits = (lanes - 1).bit_length()
     field_mask = (1 << index_bits) - 1
