@@ -14,8 +14,11 @@ Historique des versions. La version courante est documentée dans
   pour le store→load forwarding et l’élimination des lectures redondantes.
   Les indices différents, types incompatibles et franchissements de blocs sont
   refusés ; les tests couvrent également les refus de flags.
-- **IEEE-754 exact étendu.** `ieee754.py` ajoute `sub`, `div` et `sqrt` pour
-  binary32/binary64 avec rationnels exacts, arrondi unique au pair le plus
+- **Fusion AC au rebuild.** `EGraph._merge_ac_classes` unionise les classes AC
+  déjà présentes dont les signatures deviennent identiques après normalisation,
+  avec garde anti-cycle et test de non-régression dédié.
+- **IEEE-754 exact étendu.** `ieee754.py` ajoute `sub`, `div`, `sqrt` et `hypot`
+  pour binary32/binary64 avec rationnels exacts, arrondi unique au pair le plus
   proche, sous-normaux, zéros signés, infinis et NaN. Les tests couvrent les cas
   spéciaux, les points milieu et des échantillons différentiels Python. Ce noyau
   de référence ne change pas les verdicts et n’est pas encore un front-end Lean.

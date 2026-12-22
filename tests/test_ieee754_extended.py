@@ -65,6 +65,38 @@ class TestExtendedIEEESemantics(unittest.TestCase):
         self.assertEqual(sem64.sqrt(tiny64),
                          f64_bits(math.sqrt(f64_value(tiny64))))
 
+    def test_hypot_special_values_and_differential(self):
+        sem = IEEESemantics(32)
+        self.assertEqual(sem.hypot(f32_bits(3.0), f32_bits(4.0)),
+                         f32_bits(5.0))
+        self.assertEqual(sem.hypot(f32_bits(-3.0), f32_bits(4.0)),
+                         f32_bits(5.0))
+        self.assertEqual(sem.hypot(0x7F800000, sem.canonical_nan), 0x7F800000)
+        self.assertEqual(sem.hypot(sem.canonical_nan, f32_bits(1.0)),
+                         sem.canonical_nan)
+        self.assertEqual(sem.hypot(0, 0x80000000), 0)
+        tiny = f32_bits(2.0 ** -149)
+        self.assertEqual(sem.hypot(tiny, 0), tiny)
+        rng = random.Random(0x67)
+        for _ in range(100):
+            left_bits = rng.getrandbits(32)
+            right_bits = rng.getrandbits(32)
+            left = f32_value(left_bits)
+            right = f32_value(right_bits)
+            if math.isfinite(left) and math.isfinite(right):
+                self.assertEqual(sem.hypot(left_bits, right_bits),
+                                 f32_bits(math.hypot(left, right)))
+        sem64 = IEEESemantics(64)
+        rng64 = random.Random(0x68)
+        for _ in range(100):
+            left_bits = rng64.getrandbits(64)
+            right_bits = rng64.getrandbits(64)
+            left = f64_value(left_bits)
+            right = f64_value(right_bits)
+            if math.isfinite(left) and math.isfinite(right):
+                self.assertEqual(sem64.hypot(left_bits, right_bits),
+                                 f64_bits(math.hypot(left, right)))
+
     def test_sqrt_midpoint_rounding_is_ties_to_even(self):
         self.assertEqual(_round_sqrt_ratio(9, 4), 2)
         self.assertEqual(_round_sqrt_ratio(25, 4), 2)

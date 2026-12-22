@@ -28,8 +28,11 @@ No Mathlib, no `sorry`.
   redundant loads when two GEPs have the same base, identical typed SSA index,
   GEP type and flags. Different indices, incompatible types and cross-block
   candidates remain conservatively refused.
-- **Extended IEEE-754 reference kernel.** `ieee754.py` adds exact `sub`, `div`
-  and `sqrt` operations for binary32/binary64, with single round-to-nearest-even,
+- **AC rebuild fusion.** `EGraph._merge_ac_classes` merges existing classes when
+  normalization makes their AC signatures identical, with cycle guards and a
+  dedicated regression test.
+- **Extended IEEE-754 reference kernel.** `ieee754.py` adds exact `sub`, `div`,
+  `sqrt` and `hypot` operations for binary32/binary64, with single round-to-nearest-even,
   subnormals, signed zeros, infinities and NaNs. This is a reference kernel, not
   yet a Lean-certified IR frontend.
 - **Canonical SIMD permutations.** `vperm32` padding bits are canonicalized in
@@ -47,7 +50,7 @@ pip install aegis-bv==0.6.7
 
 ### Verification
 
-- 1383 tests run — **OK (62 environment-dependent skips)**.
+- 1385 tests run — **OK (62 environment-dependent skips)**.
 - Memory tests cover identical/different symbolic indices, type and flag
   mismatches, and cross-block refusal.
 - IEEE-754 tests cover special values, subnormals, midpoint rounding and
@@ -472,8 +475,9 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.7 (current): symbolic memory forwarding, exact IEEE-754 sub/div/sqrt
-  reference kernels and canonical SIMD permutations; larger horizons remain
+- 0.6.7 (current): symbolic memory forwarding, AC rebuild fusion, exact
+  IEEE-754 sub/div/sqrt/hypot reference kernels and canonical SIMD permutations;
+  larger horizons remain
   explicitly `PLANNED` in [the roadmap](docs/ROADMAP-0.6.7.md);
 - 0.6.6: AC hash-consing, byte-sliced Kernighan proofs, persistent
   Rust extraction, final-state LSB cutting and contextual uarch fusion; all

@@ -194,17 +194,10 @@ class IEEESemantics:
             return sign_bit
         return self._encode(sign, value_a / value_b)
 
-    def sqrt(self, value):
-        kind, sign, magnitude = self._decode(value)
+    def _encode_sqrt(self, sign, magnitude):
         sign_bit = sign << (self.width - 1)
-        if kind == "nan":
-            return self.canonical_nan
-        if kind == "zero":
-            return value
-        if kind == "inf":
-            return self.canonical_nan if sign else value
-        if sign:
-            return self.canonical_nan
+        if magnitude == 0:
+            return sign_bit
 
         def encode_normal(exponent, significand):
             if significand == 1 << (self.frac_bits + 1):
@@ -230,6 +223,27 @@ class IEEESemantics:
         if significand <= 1 << self.frac_bits:
             return sign_bit | significand
         return encode_normal(self.emin, significand)
+
+    def sqrt(self, value):
+        kind, sign, magnitude = self._decode(value)
+        if kind == "nan":
+            return self.canonical_nan
+        if kind == "zero":
+            return value
+        if kind == "inf":
+            return self.canonical_nan if sign else value
+        if sign:
+            return self.canonical_nan
+        return self._encode_sqrt(0, magnitude)
+
+    def hypot(self, left, right):
+        kind_a, _sign_a, value_a = self._decode(left)
+        kind_b, _sign_b, value_b = self._decode(right)
+        if "inf" in (kind_a, kind_b):
+            return self.inf
+        if "nan" in (kind_a, kind_b):
+            return self.canonical_nan
+        return self._encode_sqrt(0, value_a * value_a + value_b * value_b)
 
     def fma(self, left, right, addend):
         """FMA exacte avant l'unique arrondi final, y compris les cas spéciaux."""
@@ -280,6 +294,10 @@ def div(left, right, width=32):
 
 def sqrt(value, width=32):
     return IEEESemantics(width).sqrt(value)
+
+
+def hypot(left, right, width=32):
+    return IEEESemantics(width).hypot(left, right)
 
 
 def fma(left, right, addend, width=32):

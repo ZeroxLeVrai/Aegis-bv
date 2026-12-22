@@ -28,8 +28,11 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
   une lecture redondante lorsque deux GEP ont la même base, le même indice SSA
   typé, le même type et les mêmes flags. Les indices différents, les types
   incompatibles et les candidats inter-blocs restent conservativement refusés.
-- **Noyau de référence IEEE-754 étendu.** `ieee754.py` ajoute `sub`, `div` et
-  `sqrt` exacts pour binary32/binary64, avec un arrondi unique au pair le plus
+- **Fusion AC au rebuild.** `EGraph._merge_ac_classes` unionise les classes AC
+  déjà présentes lorsque la normalisation rend leurs signatures identiques, avec
+  garde anti-cycle et test de non-régression dédié.
+- **Noyau de référence IEEE-754 étendu.** `ieee754.py` ajoute `sub`, `div`,
+  `sqrt` et `hypot` exacts pour binary32/binary64, avec un arrondi unique au pair le plus
   proche, les sous-normaux, zéros signés, infinis et NaN. Il s'agit d'un noyau de
   référence, pas encore d'un front-end IR certifié Lean.
 - **Permutations SIMD canonicalisées.** Les bits de remplissage de `vperm32` sont
@@ -49,7 +52,7 @@ pip install aegis-bv==0.6.7
 
 ### Vérification
 
-- 1383 tests exécutés — **OK (62 skips dépendants de l’environnement)**.
+- 1385 tests exécutés — **OK (62 skips dépendants de l’environnement)**.
 - Les tests mémoire couvrent indices identiques/différents, types et flags
   incompatibles, et refus inter-blocs.
 - Les tests IEEE-754 couvrent valeurs spéciales, sous-normaux, points milieu et
@@ -425,8 +428,8 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.7 (actuelle) : forwarding mémoire symbolique, noyaux IEEE-754 `sub/div/sqrt`
-  exacts et permutations SIMD canonicalisées ; les horizons plus larges restent
+- 0.6.7 (actuelle) : forwarding mémoire symbolique, fusion AC au rebuild, noyaux
+  IEEE-754 `sub/div/sqrt/hypot` exacts et permutations SIMD canonicalisées ; les horizons plus larges restent
   `PLANNED` dans [la roadmap](docs/ROADMAP-0.6.7.md) ;
 - 0.6.6 : hash-consing AC, preuves Kernighan par octets, extraction
   Rust persistante, coupe LSB finale et fusion uarch contextuelle ; chaque

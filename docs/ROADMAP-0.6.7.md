@@ -30,8 +30,8 @@ frontière restante) et **PLANNED** (aucun comportement revendiqué).
 
 ## Horizon 2 — IEEE-754 et arithmétique mixte
 
-- **IMPLEMENTED — noyau de référence étendu.** `ieee754.py` fournit `sub`, `div`
-  et `sqrt` pour binary32/binary64 avec rationnels exacts, arrondi unique au pair
+- **IMPLEMENTED — noyau de référence étendu.** `ieee754.py` fournit `sub`, `div`,
+  `sqrt` et `hypot` pour binary32/binary64 avec rationnels exacts, arrondi unique au pair
   le plus proche, sous-normaux, zéros signés, infinis et NaN. Les tests couvrent
   les cas spéciaux, les points milieu et des échantillons différentiels Python.
 - **PARTIAL — référence, pas front-end certifié.** Ce noyau ne prouve pas à lui
@@ -56,6 +56,9 @@ frontière restante) et **PLANNED** (aucun comportement revendiqué).
 
 - **BASE EXISTANTE — AC, worker Rust et uarch.** Le hash-consing AC, le worker
   persistant et les fusions `shl/add` de 0.6.6 restent la base de performance.
+- **IMPLEMENTED — fusion AC au rebuild.** `EGraph._merge_ac_classes` unionise les
+  classes déjà présentes dont les signatures AC deviennent identiques après
+  normalisation, avec garde anti-cycle et test de non-régression.
 - **PLANNED — bases de Gröbner et certificats LRAT/DRAT.** Remplacement progressif
   du bit-blasting sur les multiplications denses, avec ré-vérification Lean 4.
 - **PLANNED — guidage micro-architectural cycle-exact.** Intégration du modèle de
@@ -72,9 +75,10 @@ frontière restante) et **PLANNED** (aucun comportement revendiqué).
 
 1. `docs/ROADMAP-0.6.7.md` et statuts explicites.
 2. Forwarding mémoire à indices symboliques typés identiques avec refus conservateurs.
-3. `sub`, `div`, `sqrt` IEEE-754 exacts avec tests différentiels.
-4. Canonicalisation `vperm32` partagée et tests SIMD exhaustifs/échantillonnés.
-5. Version, README, README.fr et CHANGELOG alignés sur `0.6.7`.
+3. `sub`, `div`, `sqrt` et `hypot` IEEE-754 exacts avec tests différentiels.
+4. Fusion des classes AC existantes au rebuild avec garde anti-cycle.
+5. Canonicalisation `vperm32` partagée et tests SIMD exhaustifs/échantillonnés.
+6. Version, README, README.fr et CHANGELOG alignés sur `0.6.7`.
 
 Les horizons `PLANNED` ne doivent pas être présentés comme des fonctionnalités
 livrées dans les notes de release ou les diagnostics.
