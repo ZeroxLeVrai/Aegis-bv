@@ -149,13 +149,13 @@ class TestVersionAlignement(unittest.TestCase):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                         ".."))
         from aegis_bv import __version__
-        self.assertEqual(__version__, "0.6.4")
+        self.assertEqual(__version__, "0.6.6")
 
     def test_pyproject_version(self):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
         with open(os.path.join(root, "pyproject.toml")) as f:
             content = f.read()
-        self.assertIn('version = "0.6.4"', content)
+        self.assertIn('version = "0.6.6"', content)
 
     def test_package_data_includes_new_kernels(self):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

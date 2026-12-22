@@ -15,12 +15,51 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.4`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.6`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.6.4 — Final Release: Unified Architectural Pivot
+## Aegis-bv 0.6.6 — Certified Core Performance
+
+### What's new
+
+- **AC hash-consing.** Associative/commutative e-nodes share classes without
+  changing their binary IR representation. In the focused six-permutation
+  measurement, the graph dropped from 10 to 8 classes and all terms shared one
+  root; this is a local measurement, not a universal 10× promise.
+- **Kernighan 64-bit proofs by bytes.** The popcount loop now uses eight isolated
+  byte slices, a proved 8→64-bit lift and `toNat + omega` assembly instead of the
+  monolithic 64-bit SAT certificate that timed out. The complete certificate was
+  accepted by Lean 4.28.0 with the existing axiom whitelist.
+- **Fail-closed search and proof caching.** The LSB cut is restricted to final
+  states, and the Lean memo is enabled by default except under strict TCB mode.
+  The Rust extractor also supports a persistent framed worker with subprocess
+  and Python fail-soft fallbacks (`AEGIS_RUST_SERVER=0` disables it).
+- **Contextual micro-architectural fusion.** `--uarch-extract` accounts for a
+  single-use `shl 1/2/3 + add` pattern as a fused LEA/shNadd/add-lsl heuristic;
+  multiple uses and other shift amounts keep separate costs.
+- **Consistent release metadata.** Package, CLI, README, changelog and release
+  tests are aligned on `0.6.6`.
+
+### PyPI
+
+```bash
+pip install aegis-bv==0.6.6
+```
+
+### Verification
+
+- 1369 tests pass locally, with 62 environment-dependent skips.
+- The 64-bit Kernighan certificate is checked with Lean 4.28.0.
+- Rust extraction is checked against the Python reference, including persistent
+  worker and uarch modes. Lean 4 and Bitwuzla integration checks remain required
+  in CI.
+
+All transformations remain generators re-verified against the original
+specification. Lean 4, the TCB and the proof/oracle chain are not weakened.
+
+## Aegis-bv 0.6.4 — Unified Architectural Pivot
 
 ### What's new
 
@@ -181,7 +220,7 @@ an open pure-std Rust benchmark harness, and a CI job that proves the
 repo's own C corpus compiled by the runner's real clang — everything
 fail-closed, everything Lean 4-certified.
 
-**On PyPI** (`0.6.4`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
+**On PyPI** (`0.6.6`): [`pip install aegis-bv`](https://pypi.org/project/aegis-bv/) —
 zero runtime dependencies, Rust kernels and locales shipped in the wheel;
 every GitHub release publishes to PyPI automatically (Trusted Publishing,
 no stored token).
@@ -395,7 +434,10 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.4 (current): unified memory/polynomial preprocessing, linear `omega`
+- 0.6.6 (current): AC hash-consing, byte-sliced Kernighan proofs, persistent
+  Rust extraction, final-state LSB cutting and contextual uarch fusion; all
+  candidates remain Lean-certified and fail-closed;
+- 0.6.4: unified memory/polynomial preprocessing, linear `omega`
   routing for multi-input batches, `poly → constmul` chaining and optional
   micro-architectural e-graph extraction; all candidates remain Lean-certified;
 - 0.6.3: source patches and counterexample-driven assumptions,

@@ -274,7 +274,8 @@ def _table(ai: int, cls: int) -> Tuple[int, int, int, int, int]:
 
 _UARCH_OP_CLASSES = {
     "add": "add", "sub": "sub", "xor": "logic", "and": "logic",
-    "or": "logic", "shl": "shift", "lshr": "shift", "ashr": "shift",
+    "or": "logic", "lea": "lea", "shl": "shift", "lshr": "shift",
+    "ashr": "shift",
     "rotl": "shift", "rotr": "shift", "mul": "mul", "mulhu": "mulhu",
     "udiv": "div", "urem": "rem", "icmpeq": "cmp", "icmpult": "cmp",
     "icmpslt": "cmp", "select": "cmov", "zext": "movreg",

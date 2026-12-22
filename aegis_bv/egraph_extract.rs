@@ -198,19 +198,7 @@ impl<'a> Extractor<'a> {
     }
 }
 
-fn main() {
-    let mut uarch_extract = false;
-    for arg in std::env::args().skip(1) {
-        if arg == "--uarch-extract" {
-            uarch_extract = true;
-        } else {
-            bail();
-        }
-    }
-    let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        bail();
-    }
+fn run_once(input: &str, uarch_extract: bool) -> Vec<u8> {
     let mut lines = input.lines();
 
     let header = lines.next().unwrap_or("");
@@ -288,9 +276,9 @@ fn main() {
     ex.compute_lower_bounds(root);
     let cost = ex.solve(root);
 
-    let mut stdout = std::io::stdout();
+    let mut output = Vec::new();
     if cost == INF {
-        if writeln!(stdout, "BUDGET_EXHAUSTED").is_err() { bail(); }
+        if writeln!(output, "BUDGET_EXHAUSTED").is_err() { bail(); }
     } else {
         // Reconstruire les paires (cid, node_idx) choisies atteignables.
         let mut chosen_pairs = Vec::new();
@@ -306,10 +294,57 @@ fn main() {
                 }
             }
         }
-        if writeln!(stdout, "OK {} {}", cost, chosen_pairs.len()).is_err() { bail(); }
+        if writeln!(output, "OK {} {}", cost, chosen_pairs.len()).is_err() { bail(); }
         for (cid, idx) in chosen_pairs {
-            if writeln!(stdout, "{} {}", cid, idx).is_err() { bail(); }
+            if writeln!(output, "{} {}", cid, idx).is_err() { bail(); }
         }
     }
-    if stdout.flush().is_err() { bail(); }
+    output
+}
+
+fn main() {
+    let mut uarch_extract = false;
+    let mut server = false;
+    for arg in std::env::args().skip(1) {
+        if arg == "--uarch-extract" {
+            uarch_extract = true;
+        } else if arg == "--server" {
+            server = true;
+        } else {
+            bail();
+        }
+    }
+    if !server {
+        let mut input = String::new();
+        if std::io::stdin().read_to_string(&mut input).is_err() { bail(); }
+        let output = run_once(&input, uarch_extract);
+        let mut stdout = std::io::stdout();
+        if stdout.write_all(&output).and_then(|_| stdout.flush()).is_err() {
+            bail();
+        }
+        return;
+    }
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    loop {
+        let mut len_bytes = [0u8; 8];
+        if input.read_exact(&mut len_bytes).is_err() { break; }
+        let len = u64::from_le_bytes(len_bytes);
+        if len > 64 * 1024 * 1024 { bail(); }
+        let mut payload = vec![0u8; len as usize];
+        if input.read_exact(&mut payload).is_err() { break; }
+        let text = String::from_utf8(payload).unwrap_or_else(|_| bail());
+        let response = run_once(&text, uarch_extract);
+        let response_len = (response.len() as u64).to_le_bytes();
+        if output.write_all(&response_len)
+            .and_then(|_| output.write_all(&response))
+            .and_then(|_| output.flush())
+            .is_err()
+        {
+            bail();
+        }
+    }
 }
