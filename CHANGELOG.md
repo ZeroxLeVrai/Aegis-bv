@@ -3,6 +3,33 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.6 — performance certifiée du cœur
+
+- **Hash-consing associatif/commutatif.** `EGraph` partage les classes AC équivalentes
+  sans changer l’arité binaire des e-nœuds. Mesure ciblée : six permutations de
+  trois termes passent de 10 à 8 classes et partagent une racine ; aucun gain
+  universel de 10× n’est revendiqué. Les opérations non associatives comme `sub`
+  et `mulhu` ne sont pas fusionnées.
+- **Kernighan 64 bits par tranches d’octets.** Le certificat monolithique SAT,
+  qui expire, est remplacé par un lemme octet `bv_decide` réutilisé huit fois,
+  un levage 8→64 bits et un assemblage `toNat + omega`. Le certificat complet est validé avec
+  Lean 4.28.0 et la liste d’axiomes existante ; les tests différentiels couvrent
+  le nouveau circuit `i64`.
+- **Coupe LSB et mémo Lean.** Le rejet sur le bit 0 est limité aux états
+  finaux pour ne pas rejeter à tort les états intermédiaires. `AEGIS_LEAN_MEMO`
+  est actif par défaut, avec opt-out et désactivation sous `AEGIS_STRICT_TCB=1`.
+- **Worker Rust persistant.** `egraph_extract.rs --server` utilise un protocole
+  binaire préfixé par la longueur. Le client Python réutilise le processus, borne
+  les cadres à 64 Mio et retombe sur le subprocess puis sur l’extracteur Python
+  en cas d’incident (`AEGIS_RUST_SERVER=0` désactive le worker).
+- **Fusions micro-architecturales.** `--uarch-extract` applique une remise de
+  coût contextuelle à `shl 1/2/3 + add` à usage unique, avec opérandes distincts.
+  Les usages multiples et les autres montants conservent les coûts séparés ;
+  Python et Rust restent différentiels.
+- **Métadonnées.** `_version.py`, `pyproject.toml`, CLI, README, changelog et
+  tests de release sont alignés sur `0.6.6`. Les invariants Lean 4, TCB,
+  `#print axioms` et fail-closed sont inchangés.
+
 ## 0.6.4 — pivot architectural unifié
 
 - **Prétraitement amont fail-closed.** Levage des loads `noalias` en lecture

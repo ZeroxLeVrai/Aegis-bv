@@ -98,9 +98,9 @@ def eval_ll_module(text, env):
 
 class TestVersion051(unittest.TestCase):
     def test_version_aligned(self):
-        self.assertEqual(aegis_bv.__version__, "0.6.4")
+        self.assertEqual(aegis_bv.__version__, "0.6.6")
         with open(os.path.join(ROOT, "pyproject.toml")) as f:
-            self.assertIn('version = "0.6.4"', f.read())
+            self.assertIn('version = "0.6.6"', f.read())
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
             self.assertIn("## 0.5.1", f.read())
         # La doc doit référencer la version COURANTE (lue dynamiquement,
@@ -392,6 +392,12 @@ class TestLoopIdioms051(unittest.TestCase):
         st, info, _dt = run_lean(code, "aegis_t051_lin.lean", 0,
                                  keep=True, timeout=300)
         self.assertEqual(st, "OK", info)
+
+    @unittest.skipUnless(HAVE_LEAN, "Lean 4 absent — preuve en CI")
+    def test_kernighan_swar64_lean_certificate(self):
+        code = ll_ast.loop_idiom_lean("kernighan", 64)
+        self.assertNotIn("sorry", code)
+        self.assertTrue(ll_ast.certify_loop_idiom("kernighan", 64))
 
 
 def _slp_sample(ty, lanes, align="16", op="add"):

@@ -128,8 +128,21 @@ class TestLeanMemo(unittest.TestCase):
                 "t", "ta", "ca", 1, path=self.path, cleanup=False)
         self.assertEqual(calls["n"], 2)
 
-    def test_memo_disabled_by_default(self):
+    def test_memo_enabled_by_default(self):
         os.environ.pop("AEGIS_LEAN_MEMO", None)
+        calls = {"n": 0}
+        pipeline._tcb_orig_certify_ex = self._fake_orig(calls)
+        with self._audit(), mock.patch.object(pipeline, "_tcb_ledger",
+                                               return_value=None), \
+                mock.patch("sys.stderr", new=io.StringIO()):
+            pipeline._tcb_audit_certify_ex(
+                "t", "ta", "ca", 1, path=self.path, cleanup=False)
+            pipeline._tcb_audit_certify_ex(
+                "t", "ta", "ca", 1, path=self.path, cleanup=False)
+        self.assertEqual(calls["n"], 1)
+
+    def test_memo_can_be_disabled_explicitly(self):
+        os.environ["AEGIS_LEAN_MEMO"] = "0"
         calls = {"n": 0}
         pipeline._tcb_orig_certify_ex = self._fake_orig(calls)
         with self._audit(), mock.patch.object(pipeline, "_tcb_ledger",

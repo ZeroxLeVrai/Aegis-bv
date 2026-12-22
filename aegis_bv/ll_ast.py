@@ -2754,9 +2754,40 @@ def _kernighan_scan(func, blocks, h):
             "last": exit_b.insts[-1].line_last}
 
 
+def _swar_popcount64_lines(x, res, indent="  "):
+    lines = []
+    popcounts = []
+    for i in range(8):
+        byte = f"{res}.b{i}"
+        if i == 0:
+            lines.append(f"{indent}%{byte} = and i64 {x}, 0xFF")
+        else:
+            lines.append(f"{indent}%{byte}.shift = lshr i64 {x}, {8 * i}")
+            lines.append(f"{indent}%{byte} = and i64 %{byte}.shift, 0xFF")
+        lines.append(f"{indent}%{res}.s{i}1 = lshr i64 %{byte}, 1")
+        lines.append(f"{indent}%{res}.s{i}2 = and i64 %{res}.s{i}1, 0x55")
+        lines.append(f"{indent}%{res}.s{i}3 = sub i64 %{byte}, %{res}.s{i}2")
+        lines.append(f"{indent}%{res}.s{i}4 = and i64 %{res}.s{i}3, 0x33")
+        lines.append(f"{indent}%{res}.s{i}5 = lshr i64 %{res}.s{i}3, 2")
+        lines.append(f"{indent}%{res}.s{i}6 = and i64 %{res}.s{i}5, 0x33")
+        lines.append(f"{indent}%{res}.s{i}7 = add i64 %{res}.s{i}4, %{res}.s{i}6")
+        lines.append(f"{indent}%{res}.s{i}8 = lshr i64 %{res}.s{i}7, 4")
+        lines.append(f"{indent}%{res}.s{i}9 = add i64 %{res}.s{i}7, %{res}.s{i}8")
+        lines.append(f"{indent}%{res}.p{i} = and i64 %{res}.s{i}9, 0x0F")
+        popcounts.append(f"%{res}.p{i}")
+    acc = popcounts[0]
+    for i in range(1, 8):
+        dst = res if i == 7 else f"{res}.sum{i}"
+        lines.append(f"{indent}%{dst} = add i64 {acc}, {popcounts[i]}")
+        acc = f"%{dst}"
+    return lines
+
+
 def _swar_popcount_lines(x, width, res, indent="  "):
     """Chaîne SWAR pure (add/sub/and/lshr/mul, zéro call) calculant
     popcount(x) — noyau prouvé par bv_decide (certify_loop_idiom)."""
+    if width == 64:
+        return _swar_popcount64_lines(x, res, indent=indent)
     f = f"i{width}"
     m55 = _hexc(0x5555, width // 4)
     m33 = _hexc(0x3333, width // 4)
@@ -2895,9 +2926,93 @@ theorem linear_acc_{width} (N : Nat) (acc0 C : BitVec {width}) :
 """
 
 
+def _kernighan_swar64_lean_code():
+    return """def aegis_swar8 (x : BitVec 8) : BitVec 8 :=
+  let v1 := (x >>> 1) &&& (0x55 : BitVec 8)
+  let v2 := x - v1
+  let v3 := (v2 &&& (0x33 : BitVec 8)) + ((v2 >>> 2) &&& (0x33 : BitVec 8))
+  (v3 + (v3 >>> 4)) &&& (0x0F : BitVec 8)
+
+def aegis_bit_sum8 (x : BitVec 8) : BitVec 8 :=
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 0 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 1 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 2 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 3 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 4 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 5 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 6 1 x)) +
+  (BitVec.zeroExtend 8 (BitVec.extractLsb' 7 1 x))
+
+theorem kernighan_swar_8 (x : BitVec 8) : aegis_swar8 x = aegis_bit_sum8 x := by
+  dsimp [aegis_swar8, aegis_bit_sum8]
+  bv_decide
+
+#print axioms kernighan_swar_8
+
+def aegis_swar8_64 (x : BitVec 64) : BitVec 64 :=
+  let v1 := (x >>> 1) &&& (0x55 : BitVec 64)
+  let v2 := x - v1
+  let v3 := (v2 &&& (0x33 : BitVec 64)) + ((v2 >>> 2) &&& (0x33 : BitVec 64))
+  (v3 + (v3 >>> 4)) &&& (0x0F : BitVec 64)
+
+theorem kernighan_swar8_lift_64 (x : BitVec 8) :
+    aegis_swar8_64 (BitVec.zeroExtend 64 x) =
+      BitVec.zeroExtend 64 (aegis_swar8 x) := by
+  dsimp [aegis_swar8_64, aegis_swar8]
+  bv_decide
+
+theorem kernighan_swar8_64 (x : BitVec 8) :
+    aegis_swar8_64 (BitVec.zeroExtend 64 x) =
+      BitVec.zeroExtend 64 (aegis_bit_sum8 x) := by
+  rw [kernighan_swar8_lift_64, kernighan_swar_8]
+
+#print axioms kernighan_swar8_64
+
+def aegis_swar64_bytes (x : BitVec 64) : BitVec 64 :=
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 0 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 8 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 16 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 24 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 32 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 40 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 48 8 x))) +
+  (aegis_swar8_64 (BitVec.zeroExtend 64 (BitVec.extractLsb' 56 8 x)))
+
+def aegis_bit_sum64 (x : BitVec 64) : BitVec 64 :=
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 0 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 8 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 16 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 24 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 32 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 40 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 48 8 x))) +
+  (BitVec.zeroExtend 64 (aegis_bit_sum8 (BitVec.extractLsb' 56 8 x)))
+
+theorem kernighan_swar_64 (x : BitVec 64) :
+    aegis_swar64_bytes x = aegis_bit_sum64 x := by
+  have h0 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 0 8 x))
+  have h1 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 8 8 x))
+  have h2 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 16 8 x))
+  have h3 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 24 8 x))
+  have h4 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 32 8 x))
+  have h5 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 40 8 x))
+  have h6 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 48 8 x))
+  have h7 := congrArg BitVec.toNat (kernighan_swar8_64 (BitVec.extractLsb' 56 8 x))
+  apply BitVec.eq_of_toNat_eq
+  dsimp [aegis_swar64_bytes, aegis_bit_sum64]
+  simp only [BitVec.toNat_setWidth_of_le (by omega : 8 ≤ 64)] at *
+  rw [h0, h1, h2, h3, h4, h5, h6, h7]
+  all_goals omega
+
+#print axioms kernighan_swar_64
+"""
+
+
 def _kernighan_swar_lean_code(width):
     """Certificat Lean 4 du noyau SWAR du popcount : la chaîne émise est
     exactement la somme des bits de x (bv_decide, 32/64 bits)."""
+    if width == 64:
+        return _kernighan_swar64_lean_code()
     w = width
     m55, m33, m0f, mmul = (_hexc(0x5555, w // 4), _hexc(0x3333, w // 4),
                            _hexc(0x0F0F, w // 4), _hexc(0x0101, w // 4))

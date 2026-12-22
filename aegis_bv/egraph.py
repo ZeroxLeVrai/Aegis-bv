@@ -18,6 +18,7 @@ PARTIE B intégrée :
      (x>>1)+(y>>1)+(x&y&1), égale à (x&y)+((x^y)>>1) sur Z/2^w.
 """
 
+import atexit
 import json
 import heapq
 import os
@@ -38,6 +39,7 @@ MAX_RULES = 512
 SEMANTIC_POINTS = 32
 SEMANTIC_MAX_PAIRS = 24
 SEMANTIC_MAX_NODES = 400
+_AC_OPS = frozenset(op for op in COMMUTATIVE_ALL if op != "mulhu")
 
 # ── Kernel extraction Rust (0.6.1 — roadmap P1) ─────────────────────────────
 #
@@ -61,6 +63,11 @@ _EXTRACT_FLAGS = (["-C", "opt-level=0"]
                   ["-C", "opt-level=3", "-C", "lto=fat", "-C", "codegen-units=1",
                    "-C", "panic=abort", "-C", "strip=symbols"])
 _EXTRACT_LOCK = threading.Lock()
+_EXTRACT_SERVER_OPT_IN = os.environ.get("AEGIS_RUST_SERVER", "1").lower() not in (
+    "0", "false", "off", "no", "")
+_EXTRACT_WORKER = None
+_EXTRACT_WORKER_LOCK = threading.Lock()
+_EXTRACT_MAX_FRAME = 64 * 1024 * 1024
 # 0.6.1 : kernel Rust ON par défaut (fallback fail-soft vers Python).
 # Désactiver avec AEGIS_RUST_EXTRACT=0.
 _EXTRACT_OPT_IN = os.environ.get("AEGIS_RUST_EXTRACT", "1").lower() not in (
@@ -93,6 +100,7 @@ class EGraph:
         self.classes = {}
         self.n = 0
         self.n_inputs = 1
+        self._ac_index = {}
 
     def find(self, c):
         p = self.parent
@@ -112,6 +120,35 @@ class EGraph:
         del self.classes[rb]
         return ra
 
+    def _ac_signature(self, enode, stack=frozenset()):
+        op = enode[0]
+        if op not in _AC_OPS or len(enode) != 3:
+            return None
+        flat = []
+        for kid in enode[1:]:
+            kid = self.find(kid)
+            if kid in stack:
+                return None
+            candidates = self.classes.get(kid, ())
+            if len(candidates) == 1:
+                child = candidates[0]
+                if child[0] == op and len(child) == 3:
+                    nested = self._ac_signature(child, stack | {kid})
+                    if nested is None:
+                        return None
+                    flat.extend(nested[1])
+                    continue
+            flat.append(kid)
+        return (op, tuple(sorted(flat)))
+
+    def _rebuild_ac_index(self):
+        index = {}
+        for key, cid in self.enodes.items():
+            signature = self._ac_signature(key, frozenset({self.find(cid)}))
+            if signature is not None:
+                index.setdefault(signature, self.find(cid))
+        self._ac_index = index
+
     def add(self, enode):
         if enode[0] in ("var", "const"):
             key = enode
@@ -123,11 +160,20 @@ class EGraph:
             key = (op,) + kids
         if key in self.enodes:
             return self.enodes[key]
+        signature = self._ac_signature(key)
+        if signature is not None and signature in self._ac_index:
+            root = self.find(self._ac_index[signature])
+            self._ac_index[signature] = root
+            self.enodes[key] = root
+            self.classes.setdefault(root, []).append(key)
+            return root
         cid = self.n
         self.parent.append(cid)
         self.enodes[key] = cid
         self.classes[cid] = [key]
         self.n += 1
+        if signature is not None:
+            self._ac_index.setdefault(signature, cid)
         return cid
 
     def canon_enode(self, enode):
@@ -724,6 +770,7 @@ def saturate(g, max_nodes=MAX_NODES, max_rounds=MAX_ROUNDS, semantic=True):
         for key, cid in g.enodes.items():
             rebuilt.setdefault(g.find(cid), []).append(key)
         g.classes = rebuilt
+        g._rebuild_ac_index()
         if os.environ.get("AEGIS_KB") == "1":
             from kb_analysis import fold_known
             if fold_known(g):
@@ -927,8 +974,89 @@ def _compile_extract():
             return None
 
 
+def _read_exact(stream, size):
+    chunks = []
+    while size:
+        chunk = stream.read(size)
+        if not chunk:
+            raise IOError("flux Rust incomplet")
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
+def _close_extract_worker():
+    global _EXTRACT_WORKER
+    worker = _EXTRACT_WORKER
+    _EXTRACT_WORKER = None
+    if worker is None:
+        return
+    proc = worker[1]
+    try:
+        if proc.stdin is not None:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=1)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=1)
+        except Exception:
+            pass
+    try:
+        if proc.stdout is not None:
+            proc.stdout.close()
+    except Exception:
+        pass
+
+
+def _stop_extract_worker():
+    with _EXTRACT_WORKER_LOCK:
+        _close_extract_worker()
+
+
+def _worker_request(binary, uarch, payload):
+    global _EXTRACT_WORKER
+    key = (binary, bool(uarch))
+    with _EXTRACT_WORKER_LOCK:
+        try:
+            if _EXTRACT_WORKER is not None and _EXTRACT_WORKER[0] != key:
+                _close_extract_worker()
+            if _EXTRACT_WORKER is None:
+                command = [binary, "--server"]
+                if uarch:
+                    command.append("--uarch-extract")
+                proc = subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, bufsize=0)
+                _EXTRACT_WORKER = (key, proc)
+            proc = _EXTRACT_WORKER[1]
+            frame = len(payload).to_bytes(8, "little") + payload
+            proc.stdin.write(frame)
+            proc.stdin.flush()
+            header = _read_exact(proc.stdout, 8)
+            size = int.from_bytes(header, "little")
+            if size > _EXTRACT_MAX_FRAME:
+                raise IOError("réponse Rust trop grande")
+            return _read_exact(proc.stdout, size)
+        except Exception:
+            _close_extract_worker()
+            return None
+
+
+atexit.register(_stop_extract_worker)
+
+
+def _uarch_node_cost(node, costs):
+    if node in costs:
+        return costs[node]
+    return costs[node[0]]
+
+
 def _uarch_costs(g, arch=None):
-    """Poids de latence uarch_twin par opcode, ou None si incomplet."""
+    """Poids uarch par opcode, avec remise contextuelle shl+add fusionné."""
     try:
         import uarch_twin
     except Exception:
@@ -948,6 +1076,41 @@ def _uarch_costs(g, arch=None):
             if cost is None or cost <= 0:
                 return None
             costs[op] = cost
+    uses = {}
+    for nodes in g.classes.values():
+        for node in nodes:
+            for kid in node[1:]:
+                root = g.find(kid)
+                uses[root] = uses.get(root, 0) + 1
+    try:
+        lea_cost = uarch_twin.op_uarch_latency("lea", arch=arch)
+    except Exception:
+        lea_cost = None
+    if lea_cost is not None and lea_cost > 0 and g.width in (32, 64):
+        for nodes in g.classes.values():
+            for node in nodes:
+                if node[0] != "add" or len(node) != 3:
+                    continue
+                left, right = node[1:]
+                if g.find(left) == g.find(right):
+                    continue
+                for shift_side in (left, right):
+                    shift_root = g.find(shift_side)
+                    shift_nodes = g.classes.get(shift_root, ())
+                    if len(shift_nodes) != 1 or uses.get(shift_root, 0) != 1:
+                        continue
+                    shift = shift_nodes[0]
+                    if shift[0] != "shl" or len(shift) != 3:
+                        continue
+                    const_nodes = g.classes.get(g.find(shift[2]), ())
+                    if len(const_nodes) != 1 or const_nodes[0][0] != "const":
+                        continue
+                    amount = const_nodes[0][1] & (g.width - 1)
+                    if amount not in (1, 2, 3):
+                        continue
+                    shift_cost = costs.get("shl")
+                    if shift_cost is not None:
+                        costs[node] = max(0, lea_cost - shift_cost)
     return costs
 
 
@@ -987,11 +1150,13 @@ def _serialize_egraph(g, root, max_states, uarch_costs=None):
                         f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
                         + " ".join(str(k) for k in kids))
                 else:
-                    if node[0] not in uarch_costs:
+                    try:
+                        uarch_cost = _uarch_node_cost(node, uarch_costs)
+                    except KeyError:
                         raise ValueError("coût uarch manquant")
                     enodes.append(
                         f"{rcid} {idx} {op_cost(node[0])} "
-                        f"{uarch_costs[node[0]]} {len(kids)} "
+                        f"{uarch_cost} {len(kids)} "
                         + " ".join(str(k) for k in kids))
     lines.append(str(len(enodes)))
     lines.extend(enodes)
@@ -1010,14 +1175,19 @@ def _run_extract_rust(g, root, max_states, uarch=False, arch=None):
         payload, cid_map, rel_list = _serialize_egraph(
             g, root, max_states, uarch_costs=costs)
         command = [binary] + (["--uarch-extract"] if uarch else [])
-        r = subprocess.run(command, input=payload.encode("utf-8"),
-                           capture_output=True, timeout=60)
+        output = None
+        if _EXTRACT_SERVER_OPT_IN:
+            output = _worker_request(binary, uarch, payload.encode("utf-8"))
+        if output is None:
+            r = subprocess.run(command, input=payload.encode("utf-8"),
+                               capture_output=True, timeout=60)
+            if r.returncode != 0:
+                return None
+            output = r.stdout
     except Exception:
         return None
-    if r.returncode != 0:
-        return None
     try:
-        out_lines = r.stdout.decode("utf-8").strip().split("\n")
+        out_lines = output.decode("utf-8").strip().split("\n")
         if not out_lines:
             return None
         header = out_lines[0].split()
@@ -1105,7 +1275,7 @@ def _extract_dag_exact_py(g, root, max_states=4096, uarch_costs=None):
         if node[0] in ("var", "const"):
             return 0
         if uarch_costs is not None:
-            return uarch_costs[node[0]]
+            return _uarch_node_cost(node, uarch_costs)
         return op_cost(node[0])
 
     # Fermeture descendante des classes atteignables.

@@ -583,6 +583,15 @@ fn observably_duplicate(cur: usize, hk: u64, next: &Vec64,
     false
 }
 
+#[inline(always)]
+fn lsb_mismatch16(values: &[u64; N_BASE_TESTS], target: &Vec64) -> bool {
+    let mut diff = 0u64;
+    for lane in 0..N_BASE_TESTS {
+        diff |= (values[lane] ^ target.0[lane]) & 1;
+    }
+    diff != 0
+}
+
 // try_step : applique TOUTES les coupes, écrit regs/kz/ko/rh/prog, rend le hash.
 #[inline(always)]
 fn try_step(depth: usize, new_cost: usize, max_cost: usize, inst: Inst, cfg: &Cfg,
@@ -623,6 +632,10 @@ fn try_step(depth: usize, new_cost: usize, max_cost: usize, inst: Inst, cfg: &Cf
 
     let a = &regs[r1]; let b = &regs[r2]; let c = &regs[r3];
     if cfg.lane_filter && last {
+        let f16 = op.eval16(a, b, c);
+        if (cfg.demanded & 1) != 0 && lsb_mismatch16(&f16, target) {
+            return None;
+        }
         // A6-ii : condition nécessaire EXACTE sur la lane 0 (tous opérateurs).
         let v0 = op.eval1(a.0[0], b.0[0], c.0[0]);
         if ((v0 ^ target.0[0]) & cfg.demanded) != 0 { return None; }
@@ -631,7 +644,6 @@ fn try_step(depth: usize, new_cost: usize, max_cost: usize, inst: Inst, cfg: &Cf
             let v1 = op.eval1(a.0[1], b.0[1], c.0[1]);
             if ((v1 ^ target.0[1]) & 0xF & cfg.demanded) != 0 { return None; }
         }
-        let f16 = op.eval16(a, b, c);
         if !masked_eq16(&f16, target, cfg.demanded) { return None; }
     }
 
