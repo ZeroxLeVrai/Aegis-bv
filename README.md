@@ -15,10 +15,34 @@ search) and certifies the equivalence with formal verification: Lean 4
 `bv_decide`, followed by a `#print axioms` audit on a strict whitelist.
 No Mathlib, no `sorry`.
 
-> **Status: pre-alpha (`0.6.7`).** The API, CLI surface and output formats
+> **Status: pre-alpha (`0.6.8`).** The API, CLI surface and output formats
 > are still unstable and may change at any time. Every `PROVED` result is a
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
+
+## Aegis-bv 0.6.8 — Measured Foundations & Honest Frontiers
+
+### What's new
+
+- **Real `uops.info` XML import.** `uops_info.py` reads measured latency,
+  throughput, uops, ports and operands, while keeping IACA data distinct from
+  hardware measurements. `uarch_twin.load_uops_info()` feeds measured costs
+  into the existing heuristic extraction path; missing or incompatible entries
+  return `None` instead of inventing a value.
+- **Reproducible corpus harness.** `benchmarks/corpus_suite.py` reports frontend
+  coverage, real Lean proof counts and cost regressions. Nanosecond gains are
+  calculated only when baseline and candidate `aegis_bench` JSON files are both
+  supplied; otherwise they remain explicitly unavailable.
+- **0.6.8 roadmap.** `docs/ROADMAP-0.6.8.md` records the remaining work. The
+  complete IEEE-754 Lean frontend and mutable bounded-loop proofs are still
+  `PARTIAL`, not claimed as implemented.
+
+### Verification
+
+- 1392 tests run — **OK (62 environment-dependent skips)**.
+- Real `uops.info` XML validation and `aegis_bench` JSON comparison checks pass.
+- Lean 4 memory-model certificate remains valid; no IEEE-754 or loop proof is
+  claimed without an actual Lean certificate.
 
 ## Aegis-bv 0.6.7 — Ambitious Memory, IEEE-754 Reference & SIMD
 
@@ -475,7 +499,9 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.7 (current): symbolic memory forwarding, AC rebuild fusion, exact
+- 0.6.8 (current): real `uops.info` XML import, reproducible corpus/benchmark
+  reporting and explicit remaining frontiers in [the roadmap](docs/ROADMAP-0.6.8.md);
+- 0.6.7: symbolic memory forwarding, AC rebuild fusion, exact
   IEEE-754 sub/div/sqrt/hypot reference kernels and canonical SIMD permutations;
   larger horizons remain
   explicitly `PLANNED` in [the roadmap](docs/ROADMAP-0.6.7.md);

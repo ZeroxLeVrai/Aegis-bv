@@ -3,6 +3,23 @@
 Historique des versions. La version courante est documentée dans
 [README.md](README.md) / [README.fr.md](README.fr.md).
 
+## 0.6.8 — fondations mesurées et frontières explicites
+
+- **uops.info réel.** Import XML des mesures matérielles, distinction IACA,
+  lookup fail-closed par architecture/largeur/forme et transmission du coût
+  heuristique à `egraph._uarch_costs`. La saturation des ports et la validation
+  silicium restent `PARTIAL`.
+- **Harnais de corpus.** `benchmarks/corpus_suite.py` produit des rapports JSON
+  et Markdown de couverture, preuves et régressions de coût. Les gains en
+  nanosecondes exigent deux JSON aegis_bench baseline/candidate ; aucun gain
+  n'est inventé sinon.
+- **Limites assumées.** Le front-end IEEE-754 Lean complet et les boucles
+  mutable bornées ne sont pas implémentés de bout en bout ; ils restent
+  `PARTIAL` dans `docs/ROADMAP-0.6.8.md`. La revue par les pairs et l'adoption
+  externe restent `PLANNED`.
+- **Métadonnées.** Version alignée sur `0.6.8` ; invariants Lean 4, TCB,
+  `#print axioms`, oracles et fail-closed inchangés.
+
 ## 0.6.7 — cap ambitieux : mémoire symbolique, IEEE-754 et SIMD
 
 - **Roadmap explicite.** `docs/ROADMAP-0.6.7.md` fixe cinq horizons et marque
