@@ -232,7 +232,7 @@ jobs:
           write_native_stamp(uarch_twin, uarch_twin._KERNEL_SRC,
                              uarch_twin._STAMP, uarch_twin._FLAGS)
           PY
-      - name: Suite de tests cœur sous qemu-riscv64 (skips oracles automatiques)
+      - name: Smoke RISC-V puis suite Python cœur sous qemu-riscv64
         uses: uraimo/run-on-arch-action@v3
         with:
           arch: riscv64
@@ -240,12 +240,38 @@ jobs:
           githubToken: ${{ github.token }}
           install: |
             apt-get update -q
-            apt-get install -y -q python3 python3-pip file rustc cargo
+            apt-get install -y -q python3 python3-pip file
           run: |
             python3 --version
-            rustc --version
             export AEGIS_EMULATED=1
             export AEGIS_RISCV_PREBUILT=1
+            PYTHONPATH=aegis_bv python3 - <<'PY'
+            import subprocess
+            import egraph
+            import engine
+            import ll_ast
+            import tcb_guard
+            import uarch_twin
+
+            paths = {
+                "engine": engine.compile_engine(),
+                "lexer": ll_ast._compile_lexer(),
+                "parser": ll_ast._compile_parser(),
+                "extract": egraph._compile_extract(),
+                "tcb": tcb_guard._compile_native(),
+                "uarch": uarch_twin.compile_native(),
+            }
+            assert all(paths.values()), paths
+            proc = subprocess.run(
+                [paths["engine"], "--spec", "add:0,1", "--n-inputs", "2",
+                 "--consts", "0,1", "--max-cost", "2", "--node-budget", "1000",
+                 "--dedup", "candidate_only"],
+                capture_output=True, text=True, timeout=60)
+            assert proc.returncode == 0, proc.stderr
+            assert "STATUS " in proc.stdout, proc.stdout
+            print("RISC-V prebuilt kernels: OK")
+            PY
+            unset AEGIS_RISCV_PREBUILT
             python3 -m py_compile aegis_bv/*.py menu.py colab_setup.py boot.py tests/*.py
             python3 -m unittest discover -s tests
 
