@@ -1,8 +1,9 @@
-# 0.6.8 — chantiers certifiés, mesures réelles et limites explicites
+# 0.6.8 — finalisation certifiée, mesures réelles et limites explicites
 
-Cette roadmap suit les quatre chantiers techniques demandés pour 0.6.8. Les
-statuts décrivent uniquement le code et les preuves réellement présents dans
+Cette roadmap décrit uniquement le code et les preuves réellement présents dans
 cette PR. `IMPLEMENTED` ne vaut pas validation externe ou calibration silicium.
+Les statuts sont scoped : un sous-ensemble prouvé ne rend pas le chantier
+complet `IMPLEMENTED`.
 
 ## Invariants non négociables
 
@@ -11,124 +12,114 @@ cette PR. `IMPLEMENTED` ne vaut pas validation externe ou calibration silicium.
 - Un diagnostic ne change jamais un verdict. Une fonction non prouvée n'est
   ni une optimisation ni une régression prouvée.
 - Les mesures de temps et de ports sont distinguées des coûts IR analytiques.
-- La revue par les pairs et l'adoption externe restent `PLANNED` : elles ne
-  peuvent pas être décrétées par ce dépôt.
+- La revue par les pairs et l'adoption externe restent `PLANNED`.
 
-## 1. IEEE-754 de bout en bout — PARTIAL
+## 1. IEEE-754 — PARTIAL, avec sous-ensembles IMPLEMENTED
 
-### Livré dans 0.6.7 et conservé
+### IMPLEMENTED dans cette finalisation
 
-- `ieee754.py` fournit une référence binary32/binary64 pour `add`, `sub`,
-  `mul`, `div`, `sqrt`, `hypot` et `fma`, avec rationnels exacts et arrondi
-  unique au pair le plus proche.
-- Le parseur AST reconnaît les types `float`/`double` et les opérations
-  flottantes, mais ce reconnaissance ne constitue pas un front-end certifié.
-
-### Frontière restante — non revendiquée comme IMPLEMENTED
-
-- Relier `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt` et `fma` du LLVM IR à une
-  sémantique IR flottante commune.
-- Produire une réécriture et son théorème Lean 4 bit-précis, avec audit
-  `#print axioms` réel pour binary32 et binary64. Lean 4.28 expose les
-  opérations `Float` comme `opaque` dans le kernel et ne fournit pas de lemmes
-  IEEE-754 prêts à l'emploi ; cette frontière doit être comblée par un modèle
-  et des lemmes propres, pas par une tactique supposée.
-- Couvrir les NaN, infinis, zéros signés, sous-normaux et les flags LLVM.
-- Ajouter une synthèse de réécriture effectivement utilisée par le pipeline.
-
-**Critère de passage à IMPLEMENTED :** un exemple LLVM `fadd/fmul/fma` complet
-passe parseur → IR → réécriture → preuve Lean 4 → audit des axiomes, avec un
-test négatif qui refuse toute entrée non modelingée. Tant que ce chaîne n'existe
-pas, le noyau Python reste une référence de test, pas une brique certifiée.
-
-## 2. Mémoire mutable et boucles bornées — PARTIAL
-
-### Livré
-
-- `mem_sym.py` conserve le modèle store/load, la non-aliasing et les refus
-  conservateurs pour les indices/types/flags incompatibles.
-- Le certificat Lean existant prouve les identités store/load et non-alias du
-  modèle mémoire de base.
+- `llvm.fabs`, `fneg` unaire et `llvm.copysign` sont abaissés en bitcasts et
+  opérations entières pour binary16, binary32 et binary64.
+- `aegis_bv/ieee754_lean.py` construit une référence pure BitVec avec les champs
+  `sign`, `exp` et `mant`, puis prouve les abaissements génériques par
+  `bv_decide` et audit `#print axioms`.
+- Les cas constants normaux `fadd`/`fmul` binary16/binary32 sont acceptés
+  uniquement lorsque le résultat est exactement représentable sans arrondi.
+  Le modèle Python est comparé à la référence IEEE indépendante et chaque cas
+  réécrit a son théorème Lean concret avec audit des axiomes.
+- Les cas avec NaN, infinis, zéros, sous-normaux, exposants incompatibles ou
+  arrondi nécessaire ne sont pas réécrits. Les constantes décimales doivent
+  être exactement représentables dans le format cible ; les flags non
+  supportés et les formes décimales non exactes sont refusés.
 
 ### Frontière restante — non revendiquée comme IMPLEMENTED
 
-- Modéliser des buffers mutables bornés et des boucles avec accumulation
-  inductive dans Lean 4.
-- Parser et optimiser une boucle complète lisant/écrivant un `uint8_t *`, par
-  exemple CRC32 ou la boucle principale de xxHash.
-- Prouver les invariants de boucle par induction et conserver les preconditions
-  d'aliasing et de bornage dans le théorème.
+- Le front-end complet pour opérandes variables `fadd/fsub/fmul/fdiv/fsqrt/fma`
+  et la couverture complète des flags LLVM restent `PARTIAL`.
+- Aucun théorème IEEE général binary32/binary64 n'est revendiqué à partir des
+  cas constants ou des intrinsèques bit à bit.
 
-**Critère de passage à IMPLEMENTED :** une boucle CRC32/xxHash bornée passe le
-front-end, produit une réécriture et une preuve Lean d'induction avec audit des
-axiomes. Les boucles à borne dynamique et les alias inconnus restent refusés.
+**Critère de passage du chantier complet à IMPLEMENTED :** une chaîne variable
+LLVM → IR → réécriture → théorème Lean bit-précis → audit des axiomes, avec
+refus des entrées non modélisées et couverture des cas spéciaux.
+
+## 2. Mémoire mutable et boucles bornées — PARTIAL, avec motif canonique IMPLEMENTED
+
+### IMPLEMENTED dans cette finalisation
+
+- `aegis_bv/mem_loops.py` reconnaît un motif canonique à trois blocs, un compteur,
+  un GEP `inbounds`, un load/store de 8 ou 32 bits et un pas pur à constante.
+- Les itérations sont bornées à 4–16 et le chemin transformé doit porter une
+  garde `len == N`; sans cette preuve de borne, la boucle reste intacte.
+- Le buffer est modélisé en Lean par un `BitVec` d'exactement N éléments. Le
+  certificat prouve l'égalité entre la récurrence à indice variable et le
+  déroulage à indices constants, avec `#print axioms`.
+- Les indices constants permettent au forwarding `memory_candidates` existant
+  de réutiliser les stores des itérations précédentes après déroulage. Les
+  flags arithmétiques/GEP et les métadonnées sont refusés plutôt que ignorés.
+
+### Frontière restante — non revendiquée comme IMPLEMENTED
+
+- Les boucles CRC32/xxHash complètes, les alias inconnus, les bornes dynamiques
+  et les invariants d'induction généraux restent `PARTIAL`.
+- Le modèle certifié est un buffer d'éléments borné, pas une preuve pour toute
+  mémoire mutable ou tout programme lisant/écrivant un `uint8_t *` arbitraire.
+
+**Critère de passage du chantier complet à IMPLEMENTED :** une boucle CRC32 ou
+xxHash bornée passe le front-end, produit une réécriture et une preuve
+Lean d'induction avec audit des axiomes.
 
 ## 3. uops.info et modèle micro-architectural — PARTIAL
 
-### IMPLEMENTED dans cette PR
+### IMPLEMENTED
 
-- `aegis_bv/uops_info.py` parse le XML réel `instructions.xml` avec flux
-  `ElementTree`, date, mesures matérielles, IACA, latence, débit, uops, ports,
-  opérandes et mnemonics fusions.
-- `lookup_uops` refuse les largeurs incompatibles et ne retourne pas de mesure
-  IACA lorsqu'une mesure matérielle est demandée.
-- `uarch_twin.load_uops_info()` active ces données ; `op_uarch_cost()` fournit
-  un débit ou une latence mesurée au chemin heuristique existant.
-- `egraph._uarch_costs()` transmet ce coût à l'extracteur Rust via le protocole
-  `--uarch-extract` déjà existant. Le modèle analytique reste le défaut sans
-  XML chargé.
-- Tests sur fixture XML et validation sur le XML réel uops.info du 2026-03-29.
+- `aegis_bv/uops_info.py` importe le XML réel avec distinction matériel/IACA,
+  latence, débit, uops, ports, opérandes et largeurs.
+- `--uarch-xml CHEMIN` est disponible dans `cli.py` et `opt_aegis.py`; un chemin
+  absent, un XML invalide ou un XML sans mesure produit `UNAVAILABLE`.
+- Les coûts sont transportés en milli-unités entières. Le kernel Rust
+  `--uarch-extract` calcule une pression de port sur les e-nœuds accessibles et
+  ajoute une pénalité déterministe aux nœuds partageant un port.
+- Le repli Python utilise les mêmes coûts ajustés; le test différentiel
+  Python/Rust vérifie l'arbre extrait, pas seulement le format du protocole.
 
 ### Frontière restante — non revendiquée comme IMPLEMENTED
 
-- Modéliser la saturation simultanée des ports dans le Branch-and-Bound Rust.
-- Valider chaque réécriture sur Zen 4, Golden Cove ou Apple M4 avec des mesures
-  physiques reproductibles.
-- Les données uops.info ne sont pas une mesure locale du silicium et les ports
-  absents ne sont pas inventés.
+- La pénalité est une heuristique de graphe, pas un ordonnanceur port-aware
+  complet avec état de saturation simultanée dans le Branch-and-Bound.
+- La validation physique sur Zen 4, Golden Cove ou Apple M4 reste `PARTIAL`.
+- Les données uops.info ne sont pas une mesure locale du silicium.
 
 ## 4. Harnais de corpus industriel reproductible — PARTIAL
 
-### IMPLEMENTED dans cette PR
+### IMPLEMENTED
 
-- `benchmarks/corpus_suite.py` accepte des fichiers ou répertoires `.ll`/`.c`,
-  compile les sources C avec Clang et réutilise l'extraction et le pipeline de
-  preuve existants.
-- Le rapport JSON/Markdown distingue fonctions candidates, blocs prouvés,
-  blocs non prouvés et régressions de coût **parmi les preuves réelles**.
-- `run_aegis_bench()` exécute le binaire sans shell et lit son JSON.
-- `compare_benchmarks()` compare deux documents aegis_bench baseline/candidate
-  et calcule `gain_ns = baseline_median_ns - candidate_median_ns` uniquement
-  lorsque les deux médianes existent.
-- Sans les deux JSON, le rapport marque les gains ns `UNAVAILABLE` au lieu
-d'inventer une amélioration.
+- `benchmarks/corpus_suite.py` accepte des fichiers ou répertoires LLVM/C,
+  compile les sources C avec Clang et réutilise l'extraction et les preuves.
+- Les rapports JSON/Markdown distinguent fonctions candidates, blocs prouvés,
+  blocs non prouvés et régressions de coût parmi les preuves effectives.
+- `compare_benchmarks()` calcule `gain_ns` seulement avec deux médianes
+  `aegis_bench` présentes; sinon le résultat est `UNAVAILABLE`.
 
 ### Frontière restante — non revendiquée comme IMPLEMENTED
 
-- Générer automatiquement les binaires baseline et optimisés à chronométrer.
-- Compiler 100 % de LLVM Test Suite ou SPEC CPU 2017 sous licence et publier
-  le taux exact de fonctions optimisées.
-- Mesurer SQLite, Zstd et Linux kernel avec zéro régression démontrée.
-- Les chiffres SPEC propriétaires ne sont pas publiés sans licence.
+- La génération automatique des binaires baseline/optimisés et la campagne
+  complète LLVM Test Suite/SPEC/industrielle restent `PARTIAL`.
+- Aucun gain SQLite, Zstd ou Linux kernel n'est revendiqué sans campagne mesurée.
 
 ## 5. Revue par les pairs et adoption externe — PLANNED
 
 - Contributions à LLVM InstCombine, Cranelift ou Lean 4.
 - Plugin officiel ou backend utilisé par des développeurs tiers.
-- Ces éléments nécessitent une revue et une adoption externes ; aucune PR ne
-  peut les déclarer accomplis unilatéralement.
+- Ces éléments nécessitent une revue et une adoption externes.
 
 ## Validation de cette PR
 
-- Suite complète locale : **1392 tests, OK (62 skips)**.
-- Tests ciblés `test_uops_info`, `test_omega_uarch_twin`, `test_v066_uarch` et
-  `test_corpus_suite`.
-- Certificat Lean 4.28 du modèle mémoire existant : `OK` avec audit des axiomes.
-- Parseur vérifié sur le XML uops.info réel de 142 716 664 octets, date
-  `2026-03-29`, 217 530 enregistrements ; les lookups `ADD`, `XOR` et
-  `VPADDD` ZEN4 retournent des mesures matérielles, pas des estimations IACA.
-- Harnais exécuté avec le vrai binaire aegis_bench : 8 kernels lus et deux
-  JSON baseline/candidate comparés ; les différences de bruit sont rapportées,
-  pas masquées.
-- La suite Lean/Bitwuzla complète reste à exécuter avant tout merge ; aucun gain
-  industriel n'est revendiqué sans rapport mesuré.
+- Suite complète avec Lean 4.28.0 et Bitwuzla 0.11.1 : **1415 tests, OK (4 skips)**.
+- Tests IEEE-754, boucles mémoire bornées, CLI/ports et tests uarch historiques :
+  **OK**, y compris les certificats Lean et le différentiel Python/Rust.
+- `benchmarks/golden.py` : **verdicts dorés conformes**.
+- `python3 aegis_bv/cli.py --version` : **Aegis-bv 0.6.8**.
+- `py_compile` sur les sources et tests, et `git diff --check` : **OK**.
+- La CI Lean 4/Bitwuzla reste requise avant tout merge; aucun gain industriel
+  ou de silicium n'est revendiqué sans rapport mesuré.

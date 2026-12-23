@@ -31,7 +31,7 @@
 //   OK <cost> <n_chosen>\n puis n_chosen lignes <cid> <node_idx>\n
 //   ou BUDGET_EXHAUSTED\n
 // Toute entrée mal formée → exit(2) sans sortie.
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::io::{Read, Write};
 
 fn bail() -> ! { std::process::exit(2) }
@@ -58,6 +58,7 @@ struct Graph {
     node_cid: Vec<usize>,       // classe du e-nœud
     node_idx: Vec<usize>,       // index du e-nœud dans sa classe (pour la sortie)
     node_cost: Vec<u64>,
+    node_ports: Vec<Vec<(String, u64)>>,
     node_kids: Vec<Vec<usize>>, // enfants triés + dédupliqués (parsing)
     node_leaf: Vec<bool>,
     class_nodes: Vec<Vec<usize>>, // node_gid par classe
@@ -215,6 +216,7 @@ fn run_once(input: &str, uarch_extract: bool) -> Vec<u8> {
     let mut node_cid = Vec::with_capacity(n_enodes);
     let mut node_idx = Vec::with_capacity(n_enodes);
     let mut node_cost = Vec::with_capacity(n_enodes);
+    let mut node_ports: Vec<Vec<(String, u64)>> = Vec::with_capacity(n_enodes);
     let mut node_kids: Vec<Vec<usize>> = Vec::with_capacity(n_enodes);
     let mut node_leaf = Vec::with_capacity(n_enodes);
     let mut class_nodes: Vec<Vec<usize>> = vec![Vec::new(); n_classes];
@@ -226,14 +228,26 @@ fn run_once(input: &str, uarch_extract: bool) -> Vec<u8> {
         let cid: usize = p[0].parse().unwrap_or_else(|_| bail());
         let idx: usize = p[1].parse().unwrap_or_else(|_| bail());
         let abstract_cost: u64 = p[2].parse().unwrap_or_else(|_| bail());
-        let (cost, n_children, kids_start) = if uarch_extract {
-            if p.len() < 5 { bail(); }
+        let (cost, n_children, kids_start, ports) = if uarch_extract {
+            if p.len() < 6 { bail(); }
             let cost: u64 = p[3].parse().unwrap_or_else(|_| bail());
-            let n_children: usize = p[4].parse().unwrap_or_else(|_| bail());
-            (cost, n_children, 5)
+            let n_ports: usize = p[4].parse().unwrap_or_else(|_| bail());
+            let children_at = 5 + n_ports;
+            if p.len() <= children_at { bail(); }
+            let mut ports = Vec::with_capacity(n_ports);
+            for index in 0..n_ports {
+                let token = p[5 + index];
+                let (port, weight) = token.split_once(':').unwrap_or_else(|| bail());
+                if port.is_empty() { bail(); }
+                let weight: u64 = weight.parse().unwrap_or_else(|_| bail());
+                if ports.iter().any(|(seen, _)| seen == port) { bail(); }
+                ports.push((port.to_string(), weight));
+            }
+            let n_children: usize = p[children_at].parse().unwrap_or_else(|_| bail());
+            (cost, n_children, children_at + 1, ports)
         } else {
             let n_children: usize = p[3].parse().unwrap_or_else(|_| bail());
-            (abstract_cost, n_children, 4)
+            (abstract_cost, n_children, 4, Vec::new())
         };
         if p.len() != kids_start + n_children || cid >= n_classes { bail(); }
         let mut kids = Vec::with_capacity(n_children);
@@ -249,20 +263,41 @@ fn run_once(input: &str, uarch_extract: bool) -> Vec<u8> {
         node_cid.push(cid);
         node_idx.push(idx);
         node_cost.push(if is_leaf { 0 } else { cost });
+        node_ports.push(ports);
         node_kids.push(kids);
         node_leaf.push(is_leaf);
         class_nodes[cid].push(gid);
     }
 
-    let g = Graph {
+    let mut g = Graph {
         n_classes,
         node_cid,
         node_idx,
         node_cost,
+        node_ports,
         node_kids,
         node_leaf,
         class_nodes,
     };
+
+    let mut port_count: HashMap<String, u64> = HashMap::new();
+    for ports in &g.node_ports {
+        for (port, _weight) in ports {
+            *port_count.entry(port.clone()).or_insert(0) += 1;
+        }
+    }
+    for gid in 0..g.node_cost.len() {
+        if g.node_leaf[gid] {
+            continue;
+        }
+        let mut penalty = 0u64;
+        for (port, weight) in &g.node_ports[gid] {
+            let pressure = port_count.get(port).copied().unwrap_or(0)
+                .saturating_sub(1);
+            penalty = penalty.saturating_add(weight.saturating_mul(pressure));
+        }
+        g.node_cost[gid] = g.node_cost[gid].saturating_add(penalty);
+    }
 
     let mut ex = Extractor {
         g: &g,

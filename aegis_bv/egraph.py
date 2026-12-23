@@ -1079,6 +1079,70 @@ def _uarch_node_cost(node, costs):
     return costs[node[0]]
 
 
+_UARCH_SCALE = 1000
+
+
+def _protocol_cost(value):
+    return max(0, int(round(float(value) * _UARCH_SCALE)))
+
+
+def _reachable_nodes(g, root):
+    root = g.find(root)
+    seen = set()
+    stack = [root]
+    nodes = []
+    while stack:
+        cid = g.find(stack.pop())
+        if cid in seen:
+            continue
+        seen.add(cid)
+        for node in g.classes.get(cid, ()):
+            if node[0] in ("var", "const"):
+                continue
+            nodes.append(node)
+            stack.extend(g.find(kid) for kid in node[1:])
+    return nodes
+
+
+def _uarch_ports(g, root, arch=None):
+    try:
+        import uarch_twin
+    except Exception:
+        return {}
+    arch = arch or os.environ.get("AEGIS_UARCH_ARCH") \
+        or uarch_twin.DEFAULT_ARCH
+    out = {}
+    for node in _reachable_nodes(g, root):
+        try:
+            usage = uarch_twin.op_uarch_port_usage(
+                node[0], arch=arch, width=g.width)
+        except Exception:
+            usage = {}
+        if usage:
+            out[node] = {str(port): _protocol_cost(weight)
+                         for port, weight in usage.items()}
+    return out
+
+
+def _uarch_scaled_costs(g, root, costs, ports):
+    """Coûts entiers partagés par le repli Python et le kernel Rust."""
+    nodes = _reachable_nodes(g, root)
+    pressure = {}
+    for node in nodes:
+        for port in ports.get(node, {}):
+            pressure[port] = pressure.get(port, 0) + 1
+    scaled = {}
+    for key, value in costs.items():
+        if not isinstance(key, tuple):
+            scaled[key] = _protocol_cost(value)
+    for node in nodes:
+        penalty = 0
+        for port, weight in ports.get(node, {}).items():
+            penalty += weight * max(0, pressure.get(port, 0) - 1)
+        scaled[node] = _protocol_cost(_uarch_node_cost(node, costs)) + penalty
+    return scaled
+
+
 def _uarch_costs(g, arch=None):
     """Poids uarch par opcode, avec remise contextuelle shl+add fusionné."""
     try:
@@ -1138,12 +1202,9 @@ def _uarch_costs(g, arch=None):
     return costs
 
 
-def _serialize_egraph(g, root, max_states, uarch_costs=None):
-    """Sérialise l'e-graph accessible depuis root au protocole texte Rust.
-    Retourne (payload_str, cid_map, rel_list). Si uarch_costs est fourni,
-    chaque e-nœud porte aussi son poids de latence approximatif."""
+def _serialize_egraph(g, root, max_states, uarch_costs=None, uarch_ports=None):
+    """Sérialise l'e-graph et, en mode uarch, les coûts et ports mis à l'échelle."""
     root = g.find(root)
-    # Fermeture descendante
     rel = set()
     stack = [root]
     while stack:
@@ -1154,7 +1215,6 @@ def _serialize_egraph(g, root, max_states, uarch_costs=None):
         for node in g.classes.get(g.find(cid), ()):
             if node[0] not in ("var", "const"):
                 stack.extend(g.find(k) for k in node[1:])
-    # Mapping cid Python → index Rust compact
     rel_list = sorted(rel)
     cid_map = {c: i for i, c in enumerate(rel_list)}
     lines = [f"{len(rel_list)} {cid_map[root]} {max_states}"]
@@ -1166,22 +1226,27 @@ def _serialize_egraph(g, root, max_states, uarch_costs=None):
                 if uarch_costs is None:
                     enodes.append(f"{rcid} {idx} 0 0")
                 else:
-                    enodes.append(f"{rcid} {idx} 0 0 0")
-            else:
-                kids = [cid_map[g.find(k)] for k in node[1:]]
-                if uarch_costs is None:
-                    enodes.append(
-                        f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
-                        + " ".join(str(k) for k in kids))
-                else:
-                    try:
-                        uarch_cost = _uarch_node_cost(node, uarch_costs)
-                    except KeyError:
-                        raise ValueError("coût uarch manquant")
-                    enodes.append(
-                        f"{rcid} {idx} {op_cost(node[0])} "
-                        f"{uarch_cost} {len(kids)} "
-                        + " ".join(str(k) for k in kids))
+                    enodes.append(f"{rcid} {idx} 0 0 0 0")
+                continue
+            kids = [cid_map[g.find(k)] for k in node[1:]]
+            if uarch_costs is None:
+                enodes.append(
+                    f"{rcid} {idx} {op_cost(node[0])} {len(kids)} "
+                    + " ".join(str(k) for k in kids))
+                continue
+            try:
+                uarch_cost = _uarch_node_cost(node, uarch_costs)
+            except KeyError:
+                raise ValueError("coût uarch manquant")
+            port_map = (uarch_ports or {}).get(node, {})
+            port_tokens = [f"{port}:{weight}"
+                           for port, weight in sorted(port_map.items())]
+            fields = [str(rcid), str(idx), str(op_cost(node[0])),
+                      str(_protocol_cost(uarch_cost)), str(len(port_tokens))]
+            fields.extend(port_tokens)
+            fields.append(str(len(kids)))
+            fields.extend(str(kid) for kid in kids)
+            enodes.append(" ".join(fields))
     lines.append(str(len(enodes)))
     lines.extend(enodes)
     return "\n".join(lines) + "\n", cid_map, rel_list
@@ -1196,8 +1261,9 @@ def _run_extract_rust(g, root, max_states, uarch=False, arch=None):
         costs = _uarch_costs(g, arch) if uarch else None
         if uarch and costs is None:
             return None
+        ports = _uarch_ports(g, root, arch) if uarch and costs is not None else None
         payload, cid_map, rel_list = _serialize_egraph(
-            g, root, max_states, uarch_costs=costs)
+            g, root, max_states, uarch_costs=costs, uarch_ports=ports)
         command = [binary] + (["--uarch-extract"] if uarch else [])
         output = None
         if _EXTRACT_SERVER_OPT_IN:
@@ -1272,6 +1338,9 @@ def extract_dag_exact(g, root, max_states=4096, uarch=False, arch=None):
     poids de recherche. Lean 4 reste l'unique juge des candidats ; tout
     échec du modèle ou du kernel rétablit le coût abstrait fail-soft."""
     costs = _uarch_costs(g, arch) if uarch else None
+    if costs is not None:
+        ports = _uarch_ports(g, root, arch)
+        costs = _uarch_scaled_costs(g, root, costs, ports)
     if _EXTRACT_OPT_IN and len(g.classes) >= _EXTRACT_MIN_CLASSES:
         tree = _run_extract_rust(g, root, max_states, uarch=uarch, arch=arch)
         if tree is not None:

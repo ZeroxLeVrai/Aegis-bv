@@ -306,8 +306,13 @@ def _uops_api():
 
 def load_uops_info(path: str) -> Dict[str, Any]:
     """Charge un XML uops.info pour les prochains coûts heuristiques."""
+    if not path or not os.path.isfile(path):
+        raise ValueError(f"fichier uops.info absent : {path!r}")
+    data = _uops_api().parse_uops_xml(path)
+    if not data.get("records"):
+        raise ValueError("XML uops.info sans mesure exploitable")
     global _UOPS_TABLE
-    _UOPS_TABLE = _uops_api().parse_uops_xml(path)
+    _UOPS_TABLE = data
     return _UOPS_TABLE
 
 
