@@ -15,10 +15,34 @@ un programme équivalent moins cher et **certifie** l'équivalence par
 vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 `#print axioms` en liste blanche. Zéro Mathlib, zéro `sorry`.
 
-> **Statut : pré-alpha (`0.6.7`).** L'API, la CLI et les formats de sortie
+> **Statut : pré-alpha (`0.6.8`).** L'API, la CLI et les formats de sortie
 > sont encore instables et peuvent changer à tout moment. Tout résultat
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
+
+## Aegis-bv 0.6.8 — Fondations mesurées et frontières honnêtes
+
+### Nouveautés
+
+- **Import XML réel d'uops.info.** `uops_info.py` lit latence, débit, uops,
+  ports et opérandes des mesures matérielles, en distinguant les données IACA.
+  `uarch_twin.load_uops_info()` alimente le chemin heuristique d'extraction ;
+  une entrée absente ou incompatible retourne `None` au lieu d'inventer une
+  valeur.
+- **Harnais de corpus reproductible.** `benchmarks/corpus_suite.py` rapporte la
+  couverture du frontend, les preuves Lean réellement obtenues et les
+  régressions de coût. Les gains en nanosecondes ne sont calculés que si les
+  JSON baseline et candidate d'`aegis_bench` sont tous deux fournis.
+- **Roadmap 0.6.8.** `docs/ROADMAP-0.6.8.md` documente le travail restant. Le
+  front-end Lean IEEE-754 complet et les preuves de boucles bornées mutables
+  restent `PARTIAL`, non présentés comme implémentés.
+
+### Vérification
+
+- 1392 tests exécutés — **OK (62 skips dépendants de l'environnement)**.
+- Validation du XML réel uops.info et des comparaisons JSON aegis_bench.
+- Le certificat Lean du modèle mémoire reste valide ; aucune preuve IEEE-754 ou
+  de boucle n'est revendiquée sans certificat Lean effectif.
 
 ## Aegis-bv 0.6.7 — Mémoire symbolique, référence IEEE-754 et SIMD
 
@@ -428,7 +452,9 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.7 (actuelle) : forwarding mémoire symbolique, fusion AC au rebuild, noyaux
+- 0.6.8 (actuelle) : import XML réel d'uops.info, rapport de corpus/benchmark
+  reproductible et frontières restantes dans [la roadmap](docs/ROADMAP-0.6.8.md) ;
+- 0.6.7 : forwarding mémoire symbolique, fusion AC au rebuild, noyaux
   IEEE-754 `sub/div/sqrt/hypot` exacts et permutations SIMD canonicalisées ; les horizons plus larges restent
   `PLANNED` dans [la roadmap](docs/ROADMAP-0.6.7.md) ;
 - 0.6.6 : hash-consing AC, preuves Kernighan par octets, extraction

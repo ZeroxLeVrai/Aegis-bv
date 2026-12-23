@@ -56,6 +56,7 @@ except ImportError:  # pragma: no cover - contexte paquet pur
 __all__ = [
     "ARCHES", "CLASSES", "DEFAULT_WEIGHTS", "NATIVE_ARCHES",
     "bench_before_after", "compile_native", "disable_native", "emit_llvm",
+    "load_uops_info", "reset_uops_info", "op_uarch_cost", "op_uarch_port_usage",
     "emit_asm", "evaluate", "evaluate_bulk", "mca_metrics",
     "native_available", "op_uarch_latency", "pareto_front", "parse_mca_output",
     "rank_key_fn", "register_pressure", "refine_with_mca", "score_candidate",
@@ -290,6 +291,61 @@ _UARCH_OP_CLASSES = {
     "vsaddsat32": "add", "vssubsat32": "sub", "vsaddsat8": "add",
     "vssubsat8": "sub", "vsaddsat16": "add", "vssubsat16": "sub",
 }
+
+
+_UOPS_TABLE = None
+
+
+def _uops_api():
+    try:
+        import uops_info as api
+    except ImportError:
+        from aegis_bv import uops_info as api
+    return api
+
+
+def load_uops_info(path: str) -> Dict[str, Any]:
+    """Charge un XML uops.info pour les prochains coûts heuristiques."""
+    global _UOPS_TABLE
+    _UOPS_TABLE = _uops_api().parse_uops_xml(path)
+    return _UOPS_TABLE
+
+
+def reset_uops_info() -> None:
+    """Réactive le modèle analytique par défaut."""
+    global _UOPS_TABLE
+    _UOPS_TABLE = None
+
+
+def op_uarch_cost(op, arch=DEFAULT_ARCH, width=64, memory=False):
+    """Coût heuristique issu d'uops.info si chargé, sinon du modèle historique."""
+    if _UOPS_TABLE is None:
+        return op_uarch_latency(op, arch=arch)
+    try:
+        arch = resolve_arch(arch)
+    except (TypeError, ValueError):
+        return None
+    record = _uops_api().lookup_uops(_UOPS_TABLE, op, arch, width=width,
+                                     memory=memory)
+    if record is None:
+        return None
+    value = record.get("throughput")
+    if value is None or value <= 0:
+        value = record.get("latency")
+    return value if value is not None and value > 0 else None
+
+
+def op_uarch_port_usage(op, arch=DEFAULT_ARCH, width=64, memory=False):
+    """Ports d'une mesure uops.info, ou dictionnaire vide si absent."""
+    if _UOPS_TABLE is None:
+        return {}
+    try:
+        arch = resolve_arch(arch)
+    except (TypeError, ValueError):
+        return {}
+    record = _uops_api().lookup_uops(_UOPS_TABLE, op, arch, width=width,
+                                     memory=memory)
+    return _uops_api().port_usage(record)
 
 
 def op_uarch_latency(op, arch=DEFAULT_ARCH):

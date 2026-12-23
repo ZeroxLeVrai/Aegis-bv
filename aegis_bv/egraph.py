@@ -1094,7 +1094,7 @@ def _uarch_costs(g, arch=None):
             if op in ("var", "const") or op in costs:
                 continue
             try:
-                cost = uarch_twin.op_uarch_latency(op, arch=arch)
+                cost = uarch_twin.op_uarch_cost(op, arch=arch, width=g.width)
             except Exception:
                 return None
             if cost is None or cost <= 0:
