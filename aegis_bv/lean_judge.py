@@ -1029,14 +1029,14 @@ def certify_suite(entries, path, timeout=600, width=64):
                     timeout=timeout)
 
 
-def _run_batch_lean(code, path, timeout, names):
+def _run_batch_lean(code, path, timeout, names, env=None):
     """Exécute la suite Lean et mappe {name: (status, info, dt)} (fail-closed)."""
     t0 = time.time()
     try:
         with open(path, "w", encoding="utf-8") as f:
             f.write(code)
         import subprocess
-        r = _run_lean_process(["lean", path], timeout)
+        r = _run_lean_process(["lean", path], timeout, env=env)
     except FileNotFoundError:
         dt = time.time() - t0
         return {n: ("NO_LEAN", "lean introuvable (PATH ?)", dt) for n in names}

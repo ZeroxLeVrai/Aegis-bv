@@ -19,6 +19,22 @@ Historique des versions. La version courante est documentée dans
   externe restent `PLANNED`.
 - **Métadonnées.** Version alignée sur `0.6.8` ; invariants Lean 4, TCB,
   `#print axioms`, oracles et fail-closed inchangés.
+- **Finalisation certifiée IEEE-754 partielle.** Abaissement prouvé de
+  `llvm.fabs`, `fneg` unaire et `llvm.copysign` en binary16/32/64, plus les cas
+  constants normaux `fadd`/`fmul` binary16/binary32 à résultat exact. Les
+  constantes décimales non exactement représentables et les flags non supportés
+  sont refusés. Les preuves Lean `bv_decide` et les audits `#print axioms` sont
+  effectifs ; le front-end IEEE général reste `PARTIAL`.
+- **Boucles mémoire bornées certifiées.** Déroulage de 4 à 16 itérations pour
+  le motif canonique `noalias` avec garde de borne, éléments 8/32 bits et certificat
+  Lean d'état final. Le forwarding store→load inter-itérations est réutilisé après
+  déroulage ; les alias inconnus et bornes dynamiques restent refusés.
+- **CLI et extracteur conscient des ports.** `--uarch-xml` dans `cli.py` et
+  `opt_aegis.py`, diagnostic `UNAVAILABLE` si absent/invalide, coûts entiers
+  partagés et pénalité de congestion des ports dans `egraph_extract.rs`, avec
+  test différentiel Python/Rust.
+- **Validation complète.** **1415 tests, OK (4 skips)** avec Lean 4.28.0 et
+  Bitwuzla 0.11.1 ; verdicts dorés conformes et CLI `Aegis-bv 0.6.8`.
 
 ## 0.6.7 — cap ambitieux : mémoire symbolique, IEEE-754 et SIMD
 

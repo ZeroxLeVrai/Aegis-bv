@@ -302,3 +302,113 @@ def hypot(left, right, width=32):
 
 def fma(left, right, addend, width=32):
     return IEEESemantics(width).fma(left, right, addend)
+
+
+def binary_format(width):
+    """Décrit les champs d'un format binaire supporté par le modèle exact."""
+    if width == 16:
+        return {"width": 16, "exp_bits": 5, "frac_bits": 10, "bias": 15}
+    if width == 32:
+        return {"width": 32, "exp_bits": 8, "frac_bits": 23, "bias": 127}
+    raise ValueError("modèle exact supporté : binary16 ou binary32")
+
+
+def _binary_fields(width, bits):
+    fmt = binary_format(width)
+    if not isinstance(bits, int) or isinstance(bits, bool) \
+            or not 0 <= bits < (1 << width):
+        raise ValueError("motif binaire hors du format")
+    frac = fmt["frac_bits"]
+    return ((bits >> (width - 1)) & 1,
+            (bits >> frac) & ((1 << fmt["exp_bits"]) - 1),
+            bits & ((1 << frac) - 1))
+
+
+def _normal_fields(width, bits):
+    sign, exponent, mantissa = _binary_fields(width, bits)
+    fmt = binary_format(width)
+    if exponent == 0 or exponent == (1 << fmt["exp_bits"]) - 1:
+        return None
+    return sign, exponent, mantissa
+
+
+def exact_add_model(width, left, right):
+    """Addition normale exacte à signe et exposant identiques, ou ``None``.
+
+    Le résultat doit tenir sans arrondi après normalisation. Les autres
+    cas (opposés, exposants différents, zéros, sous-normaux, NaN, infinis
+    et débordement) sont délibérément hors du modèle.
+    """
+    a = _normal_fields(width, left)
+    b = _normal_fields(width, right)
+    if a is None or b is None:
+        return None
+    sign_a, exp_a, mant_a = a
+    sign_b, exp_b, mant_b = b
+    fmt = binary_format(width)
+    exp_max = (1 << fmt["exp_bits"]) - 1
+    if sign_a != sign_b or exp_a != exp_b or exp_a >= exp_max - 1:
+        return None
+    frac = fmt["frac_bits"]
+    hidden = 1 << frac
+    total = (hidden + mant_a) + (hidden + mant_b)
+    if total & 1:
+        return None
+    normalized = total >> 1
+    if not hidden <= normalized < (hidden << 1):
+        return None
+    result_exp = exp_a + 1
+    if result_exp >= exp_max:
+        return None
+    return ((sign_a << (width - 1)) | (result_exp << frac)
+            | (normalized - hidden))
+
+
+def exact_mul_model(width, left, right):
+    """Multiplication normale exacte sans bits perdus, ou ``None``.
+
+    Le produit est normalisé exactement ; les cas avec arrondi, zéro,
+    sous-normal, NaN, infini ou exposant resultant invalide sont refusés.
+    """
+    a = _normal_fields(width, left)
+    b = _normal_fields(width, right)
+    if a is None or b is None:
+        return None
+    sign_a, exp_a, mant_a = a
+    sign_b, exp_b, mant_b = b
+    fmt = binary_format(width)
+    frac = fmt["frac_bits"]
+    hidden = 1 << frac
+    product = (hidden + mant_a) * (hidden + mant_b)
+    shift = frac if product < (1 << (2 * frac + 1)) else frac + 1
+    if product & ((1 << shift) - 1):
+        return None
+    normalized = product >> shift
+    if not hidden <= normalized < (hidden << 1):
+        return None
+    exponent_sum = exp_a + exp_b
+    minimum_sum = fmt["bias"] + 1 if shift == frac else fmt["bias"]
+    if exponent_sum < minimum_sum:
+        return None
+    result_exp = exponent_sum - fmt["bias"] - frac + shift
+    if not 1 <= result_exp < (1 << fmt["exp_bits"]) - 1:
+        return None
+    return (((sign_a ^ sign_b) << (width - 1)) | (result_exp << frac)
+            | (normalized - hidden))
+
+
+def reference_binary_op(width, op, left, right):
+    """Référence indépendante utilisée pour vérifier le modèle exact."""
+    if width == 32:
+        return getattr(IEEESemantics(32), op)(left, right)
+    if width != 16 or op not in ("add", "mul"):
+        raise ValueError("référence supportée : binary16 add/mul et binary32")
+    import struct
+    fmt = binary_format(16)
+    try:
+        a = struct.unpack(">e", left.to_bytes(2, "big"))[0]
+        b = struct.unpack(">e", right.to_bytes(2, "big"))[0]
+        value = a + b if op == "add" else a * b
+        return int.from_bytes(struct.pack(">e", value), "big")
+    except (OverflowError, struct.error, ValueError):
+        return None

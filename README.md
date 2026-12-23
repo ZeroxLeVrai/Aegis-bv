@@ -20,29 +20,39 @@ No Mathlib, no `sorry`.
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
-## Aegis-bv 0.6.8 — Measured Foundations & Honest Frontiers
+## Aegis-bv 0.6.8 — Certified Finalization & Measured Frontiers
 
 ### What's new
 
-- **Real `uops.info` XML import.** `uops_info.py` reads measured latency,
-  throughput, uops, ports and operands, while keeping IACA data distinct from
-  hardware measurements. `uarch_twin.load_uops_info()` feeds measured costs
-  into the existing heuristic extraction path; missing or incompatible entries
-  return `None` instead of inventing a value.
+- **Real `uops.info` XML import and port-aware extraction.** `uops_info.py`
+  reads measured latency, throughput, uops, ports and operands, keeping IACA
+  data distinct from hardware measurements. `--uarch-xml` is available in the
+  CLI and `opt-aegis`; invalid or missing files report `UNAVAILABLE`. The
+  `--uarch-extract` kernel charges a deterministic port-congestion heuristic
+  using scaled integer costs, with a Python/Rust differential regression test.
+- **Certified IEEE-754 subset.** `llvm.fabs`, unary `fneg` and `llvm.copysign`
+  are lowered to bitcasts and masks for binary16/32/64, with generic Lean
+  `bv_decide` proofs over `sign/exp/mant`. Constant normal `fadd`/`fmul` cases
+  in binary16/binary32 are also certified when their result is exact. Decimal
+  constants must be exactly representable in the target format; unsupported
+  flags and non-exact decimal forms are refused. The general variable
+  IEEE-754 frontend remains `PARTIAL`.
+- **Bounded `noalias` memory loops.** Guarded constant-trip loops of 4–16
+  iterations over 8/32-bit elements can be unrolled with a Lean final-buffer
+  certificate. Constant-index loops then reuse the existing inter-iteration
+  store→load forwarding. Dynamic bounds and unknown aliases remain refused.
 - **Reproducible corpus harness.** `benchmarks/corpus_suite.py` reports frontend
   coverage, real Lean proof counts and cost regressions. Nanosecond gains are
   calculated only when baseline and candidate `aegis_bench` JSON files are both
   supplied; otherwise they remain explicitly unavailable.
-- **0.6.8 roadmap.** `docs/ROADMAP-0.6.8.md` records the remaining work. The
-  complete IEEE-754 Lean frontend and mutable bounded-loop proofs are still
-  `PARTIAL`, not claimed as implemented.
 
 ### Verification
 
-- 1392 tests run — **OK (62 environment-dependent skips)**.
-- Real `uops.info` XML validation and `aegis_bench` JSON comparison checks pass.
-- Lean 4 memory-model certificate remains valid; no IEEE-754 or loop proof is
-  claimed without an actual Lean certificate.
+- **1415 tests run — OK (4 skips)** with Lean 4.28.0 and Bitwuzla 0.11.1.
+- Real `uops.info` XML validation, Python/Rust port-aware extraction and
+  `aegis_bench` JSON comparison checks pass.
+- IEEE-754 and bounded-memory certificates are checked by Lean with
+  `#print axioms`; no general IEEE or CRC32/xxHash proof is claimed.
 
 ## Aegis-bv 0.6.7 — Ambitious Memory, IEEE-754 Reference & SIMD
 
@@ -499,8 +509,9 @@ One-command Colab demo:
 
 ## Roadmap
 
-- 0.6.8 (current): real `uops.info` XML import, reproducible corpus/benchmark
-  reporting and explicit remaining frontiers in [the roadmap](docs/ROADMAP-0.6.8.md);
+- 0.6.8 (current): certified IEEE-754 and bounded-memory subsets, port-aware
+  `uops.info` extraction, reproducible corpus reporting and explicit remaining
+  frontiers in [the roadmap](docs/ROADMAP-0.6.8.md);
 - 0.6.7: symbolic memory forwarding, AC rebuild fusion, exact
   IEEE-754 sub/div/sqrt/hypot reference kernels and canonical SIMD permutations;
   larger horizons remain

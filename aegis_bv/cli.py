@@ -293,6 +293,21 @@ def _format_lean_info(info, limit=400):
     return "\n".join(out)[:limit]
 
 
+def _load_uarch_xml(path):
+    if not path:
+        return True
+    try:
+        try:
+            from .uarch_twin import load_uops_info
+        except ImportError:
+            from uarch_twin import load_uops_info
+        load_uops_info(path)
+        return True
+    except Exception:
+        print("uarch.xml: UNAVAILABLE (chemin absent ou XML invalide)")
+        return False
+
+
 def _run_llvm_pass(args):
     """0.4.4 — passe module complet (opt-aegis) : scan multi-fonctions,
     optimisation des DAGs purs, réécriture in-place après preuve Lean 4,
@@ -303,12 +318,16 @@ def _run_llvm_pass(args):
                                max_cost=args.max_cost,
                                smt_instrs=args.smt_instrs,
                                width=args.width,
-                               hot_only=getattr(args, "hot_only", False))
+                               hot_only=getattr(args, "hot_only", False),
+                               uarch_xml=getattr(args, "uarch_xml", None))
     except Exception as e:
         print(tr("cli.llvm_pass_error", e=e))
         return 2
     if out is None:
-        print(tr("cli.llvm_pass_verify_fail"))
+        if report.get("uarch_xml") == "UNAVAILABLE":
+            print("uarch.xml: UNAVAILABLE (chemin absent ou XML invalide)")
+        else:
+            print(tr("cli.llvm_pass_verify_fail"))
         return 2
     print(tr("cli.llvm_pass_done", out=out, proved=report["proved"],
              blocks=report["blocks"], verify=report["verify"]))
@@ -620,6 +639,14 @@ def _compile_c_mode(args):
     from ll_ast import lower_llvm_intrinsics, fold_constant_luts
     try:
         ll = lower_llvm_intrinsics(ll)
+    except Exception:
+        pass
+    try:
+        try:
+            from .ieee754_lean import ieee754_pass
+        except ImportError:
+            from ieee754_lean import ieee754_pass
+        ll, _ieee_report = ieee754_pass(ll)
     except Exception:
         pass
     ll, n_lut = fold_constant_luts(ll)
@@ -1091,6 +1118,9 @@ def main(argv=None):
                     choices=("x86_64_zen4", "x86_64_golden_cove",
                              "arm64_neoverse_v2", "riscv64_u74"),
                     help=tr("cli.flag_arch"))
+    ap.add_argument("--uarch-xml", default=None, metavar="CHEMIN",
+                    help="charge les mesures uops.info XML pour le classement "
+                         "micro-architectural ; UNAVAILABLE si absent/invalide")
     ap.add_argument("--omega-brain", default=None, metavar="CHEMIN",
                     help="Aegis-bv 0.4.8 : boucle méta-cognitive sur un fichier "
                          "IR source (JSON du rapport sur stdout ; code 0 "
@@ -1173,6 +1203,8 @@ def main(argv=None):
                     help="0.4.8 : vérifier un pack PCC (intégrité SHA-256 "
                          "+ rejeu du juge Lean 4), puis sortir")
     args = ap.parse_args(argv)
+    if not _load_uarch_xml(getattr(args, "uarch_xml", None)):
+        return 2
     if args.ai_command:
         os.environ["AEGIS_AI_COMMAND"] = args.ai_command
     if args.smt_portfolio:

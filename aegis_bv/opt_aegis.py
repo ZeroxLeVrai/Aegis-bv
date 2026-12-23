@@ -116,6 +116,28 @@ def _intrinsic_prepass(text, timeout=30):
     return out, n
 
 
+def _ieee_prepass(text):
+    """Abaisse les intrinsèques et cas IEEE prouvés, sans altérer les autres."""
+    try:
+        try:
+            from .ieee754_lean import ieee754_pass
+        except ImportError:
+            from ieee754_lean import ieee754_pass
+        out, report = ieee754_pass(text)
+        if out == text:
+            return text, 0, report.get("status", "SKIPPED")
+        try:
+            from .ll_ast import parse_module
+        except ImportError:
+            from ll_ast import parse_module
+        parse_module(out)
+    except Exception:
+        return text, 0, "ERROR"
+    if llvm_verify(out) == "FAIL":
+        return text, 0, "VERIFY_FAIL"
+    return out, report.get("rewritten", 0), report.get("status", "OK")
+
+
 def mem2reg_prepass(text, timeout=30):
     """0.4.6 — pré-passe `opt -passes=mem2reg` OPTIONNELLE et FAIL-SOFT.
 
@@ -183,6 +205,7 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
         from pipeline import optimize as optimize_fn
     text, m2r = mem2reg_prepass(text)
     text, n_intr = _intrinsic_prepass(text)
+    text, n_ieee, ieee_status = _ieee_prepass(text)
     # 0.5.1 — inlining sélectif des fonctions pures du module (avant la
     # détection d'îlots purs et l'optimisation). FAIL-CLOSED : rejet de la
     # récursion directe/mutuelle par construction ; si `opt -passes=verify`
@@ -268,11 +291,13 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                       "skipped": skipped, "rows": rows, "verify": "FAIL",
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
+                      "ieee": n_ieee, "ieee_cert": ieee_status,
                       "inlined": n_inlined,
                       "diamonds": n_diamonds, "unrolled": n_unrolled,
                       "loops": {"linear_acc": 0, "kernighan": 0,
                                 "rejected": 0}}
-    mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED"}
+    mem = {"forward": 0, "redundant": 0, "cert": "SKIPPED",
+           "bounded_unroll": 0, "bounded_cert": "SKIPPED"}
     if new_text != text:
         try:
             from mem_sym import memory_pass
@@ -309,6 +334,7 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
               f"sroa:{mem.get('sroa', 0)} ({mem['cert']}), îlots={n_islands}, "
               f"drapeaux={n_flags_blocks}, mem2reg={m2r}, "
               f"inlinés={n_inlined}, intrinsèques={n_intr}, "
+              f"ieee={n_ieee}({ieee_status}), "
               f"losanges={n_diamonds}, déroulés={n_unrolled}, "
               f"boucles=lin:{loops['linear_acc']} ker:{loops['kernighan']}")
     return new_text, {"blocks": len(blocks), "proved": len(omap),
@@ -317,14 +343,25 @@ def optimize_module(text, optimize_fn=None, max_cost=6, smt_instrs=6,
                       "memory": mem,
                       "islands": n_islands, "flags_blocks": n_flags_blocks,
                       "mem2reg": m2r, "intrinsics": n_intr,
+                      "ieee": n_ieee, "ieee_cert": ieee_status,
                       "inlined": n_inlined,
                       "diamonds": n_diamonds, "unrolled": n_unrolled,
                       "loops": loops}
 
 
 def run_file(path, out=None, max_cost=6, smt_instrs=6, width=64,
-             verbose=True, hot_only=False):
+             verbose=True, hot_only=False, uarch_xml=None):
     """Lit un module, applique la passe, écrit le résultat (atomique)."""
+    if uarch_xml:
+        try:
+            try:
+                from .uarch_twin import load_uops_info
+            except ImportError:
+                from uarch_twin import load_uops_info
+            load_uops_info(uarch_xml)
+        except Exception:
+            return None, {"verify": "UNAVAILABLE",
+                          "uarch_xml": "UNAVAILABLE"}
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     new_text, report = optimize_module(text, max_cost=max_cost,
@@ -362,12 +399,17 @@ def main(argv=None):
     ap.add_argument("--smt-instrs", type=int, default=6)
     ap.add_argument("--width", type=int, default=64, choices=(8, 16, 32, 64))
     ap.add_argument("--hot-only", action="store_true")
+    ap.add_argument("--uarch-xml", default=None, metavar="CHEMIN",
+                    help="mesures uops.info XML pour le classement uarch")
     args = ap.parse_args(argv)
     out, report = run_file(args.module, out=args.out,
                            max_cost=args.max_cost,
                            smt_instrs=args.smt_instrs, width=args.width,
-                           hot_only=args.hot_only)
+                           hot_only=args.hot_only, uarch_xml=args.uarch_xml)
     if out is None:
+        if report.get("uarch_xml") == "UNAVAILABLE":
+            print("✗ opt-aegis : uarch.xml UNAVAILABLE")
+            return 2
         print(f"✗ opt-aegis : vérification SSA échouée "
               f"(opt -passes=verify) — module original conservé")
         return 2

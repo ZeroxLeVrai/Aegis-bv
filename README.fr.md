@@ -20,29 +20,42 @@ vérification formelle : Lean 4 v4.28.0, `bv_decide` natif + audit
 > `PROVED` est une preuve Lean 4 complète — mais attendez-vous à des
 > aspérités, et figez la version exacte si vous en dépendez.
 
-## Aegis-bv 0.6.8 — Fondations mesurées et frontières honnêtes
+## Aegis-bv 0.6.8 — Finalisation certifiée et mesures réelles
 
 ### Nouveautés
 
-- **Import XML réel d'uops.info.** `uops_info.py` lit latence, débit, uops,
-  ports et opérandes des mesures matérielles, en distinguant les données IACA.
-  `uarch_twin.load_uops_info()` alimente le chemin heuristique d'extraction ;
-  une entrée absente ou incompatible retourne `None` au lieu d'inventer une
-  valeur.
+- **Import XML réel d'uops.info et extraction consciente des ports.**
+  `uops_info.py` lit latence, débit, uops, ports et opérandes en distinguant les
+  mesures matérielles des données IACA. `--uarch-xml` est disponible dans la
+  CLI et `opt-aegis`; un fichier absent ou invalide produit `UNAVAILABLE`.
+  Le kernel `--uarch-extract` applique une heuristique déterministe de
+  congestion des ports avec des coûts entiers mis à l'échelle, validée par un
+  test différentiel Python/Rust.
+- **Sous-ensemble IEEE-754 certifié.** `llvm.fabs`, `fneg` unaire et
+  `llvm.copysign` sont abaissés en bitcasts et masques pour binary16/32/64,
+  avec des preuves Lean `bv_decide` génériques sur `sign/exp/mant`. Les cas
+  constants normaux `fadd`/`fmul` binary16/binary32 à résultat exact sont
+  également certifiés. Les constantes décimales doivent être exactement
+  représentables dans le format cible ; les flags non supportés et les formes
+  décimales non exactes sont refusés. Le front-end IEEE-754 général reste
+  `PARTIAL`.
+- **Boucles mémoire bornées `noalias`.** Les boucles à borne constante gardée
+  de 4 à 16 itérations sur éléments 8/32 bits peuvent être déroulées avec un
+  certificat Lean d'état final du buffer. Les indices constants permettent le
+  forwarding store→load inter-itérations existant. Les bornes dynamiques et
+  les alias inconnus sont refusés.
 - **Harnais de corpus reproductible.** `benchmarks/corpus_suite.py` rapporte la
   couverture du frontend, les preuves Lean réellement obtenues et les
   régressions de coût. Les gains en nanosecondes ne sont calculés que si les
   JSON baseline et candidate d'`aegis_bench` sont tous deux fournis.
-- **Roadmap 0.6.8.** `docs/ROADMAP-0.6.8.md` documente le travail restant. Le
-  front-end Lean IEEE-754 complet et les preuves de boucles bornées mutables
-  restent `PARTIAL`, non présentés comme implémentés.
 
 ### Vérification
 
-- 1392 tests exécutés — **OK (62 skips dépendants de l'environnement)**.
-- Validation du XML réel uops.info et des comparaisons JSON aegis_bench.
-- Le certificat Lean du modèle mémoire reste valide ; aucune preuve IEEE-754 ou
-  de boucle n'est revendiquée sans certificat Lean effectif.
+- **1415 tests exécutés — OK (4 skips)** avec Lean 4.28.0 et Bitwuzla 0.11.1.
+- Validation du XML réel uops.info, extraction Python/Rust consciente des ports
+  et comparaisons JSON aegis_bench.
+- Les certificats IEEE-754 et mémoire bornée sont vérifiés par Lean avec
+  `#print axioms`; aucune preuve IEEE générale ou CRC32/xxHash n'est revendiquée.
 
 ## Aegis-bv 0.6.7 — Mémoire symbolique, référence IEEE-754 et SIMD
 
@@ -452,8 +465,9 @@ Démo Colab en une commande :
 
 ## Feuille de route
 
-- 0.6.8 (actuelle) : import XML réel d'uops.info, rapport de corpus/benchmark
-  reproductible et frontières restantes dans [la roadmap](docs/ROADMAP-0.6.8.md) ;
+- 0.6.8 (actuelle) : sous-ensembles IEEE-754 et mémoire bornée certifiés,
+  extraction `uops.info` consciente des ports, rapport de corpus reproductible
+  et frontières restantes dans [la roadmap](docs/ROADMAP-0.6.8.md) ;
 - 0.6.7 : forwarding mémoire symbolique, fusion AC au rebuild, noyaux
   IEEE-754 `sub/div/sqrt/hypot` exacts et permutations SIMD canonicalisées ; les horizons plus larges restent
   `PLANNED` dans [la roadmap](docs/ROADMAP-0.6.7.md) ;

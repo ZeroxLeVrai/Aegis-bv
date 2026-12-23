@@ -628,6 +628,15 @@ def lut_fold_pass(text, verbose=False):
     return new_text, n
 
 
+def bounded_memory_loops_pass(text, certifier=None, verbose=False):
+    """Expose la passe de déroulage borné sans changer les autres passes."""
+    try:
+        from .mem_loops import bounded_memory_pass
+    except ImportError:
+        from mem_loops import bounded_memory_pass
+    return bounded_memory_pass(text, certifier=certifier, verbose=verbose)
+
+
 def memory_pass(text, certify=None, verbose=False):
     """Passe mémoire complète : certificat Lean du modèle mémoire, puis
     candidats (forwarding + lectures redondantes) et réécriture.
@@ -638,6 +647,7 @@ def memory_pass(text, certify=None, verbose=False):
     est rendu INCHANGÉ avec cert="NO_LEAN" ou le statut d'échec. Retourne
     (nouveau_texte, rapport)."""
     report = {"forward": 0, "redundant": 0, "lut": 0, "sroa": 0,
+              "bounded_unroll": 0, "bounded_cert": "SKIPPED",
               "cert": "SKIPPED"}
     if certify is None:
         import os
@@ -652,6 +662,12 @@ def memory_pass(text, certify=None, verbose=False):
                       f"({report['cert']}) — aucune réécriture mémoire")
             return text, report
     report["cert"] = "OK"
+    try:
+        text, bounded = bounded_memory_loops_pass(text, verbose=verbose)
+        report["bounded_unroll"] = bounded.get("unrolled", 0)
+        report["bounded_cert"] = bounded.get("status", "ERROR")
+    except Exception:
+        report["bounded_cert"] = "ERROR"
     text, report["lut"] = lut_fold_pass(text, verbose=verbose)
     text, sroa_rep = sroa_pass(text, certify=True, verbose=verbose)
     report["sroa"] = sroa_rep["sroa"]
