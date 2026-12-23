@@ -20,6 +20,17 @@ No Mathlib, no `sorry`.
 > complete Lean 4 proof — but expect rough edges, and pin the exact version
 > if you depend on it.
 
+## Quickstart
+
+```bash
+pip install aegis-bv
+aegis-bv --expr "(x * 73)" --consts 0,1,3,73 --max-cost 4
+```
+
+This runs the superoptimizer on a small bitvector expression. For LLVM IR,
+solver settings, and Lean proof artifacts, see [Installation](#installation)
+and [Usage](#usage).
+
 ## Aegis-bv 0.6.8 — Certified Finalization & Measured Frontiers
 
 ### What's new
